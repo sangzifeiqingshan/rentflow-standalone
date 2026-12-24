@@ -1,0 +1,82 @@
+{% extends 'base.html' %}
+{% block title %}邮件回复提取 · MailPilot{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><h1>邮件回复提取</h1><p class="muted">仅展示已收到回信的联系人，按收件邮箱和发件人汇总问题、所需资料和可用信息。</p></div>
+  <a class="button secondary" href="{{ url_for('main.inbox') }}">返回收件箱</a>
+</header>
+<p class="muted" data-follow-up-refresh role="status">看板每 5 秒自动更新</p>
+<section class="stat-grid" data-follow-up-live="counts">
+  <article class="stat"><span>已收到回复</span><strong>{{ counts.replied }}</strong></article>
+  <article class="stat"><span>已获得可用信息</span><strong>{{ counts.useful }}</strong></article>
+</section>
+<section class="panel form-panel" data-follow-up-live="task">
+  <p class="muted">自动整理已启用 · 待处理或重试 {{ sync_pending }} 封{% if sync_failed %} · {{ sync_failed }} 封整理未完成，可点击下方按钮重新整理{% endif %}{% if sync_errors %} · {{ sync_errors }} 个邮箱连接异常，后台正在重试{% endif %}</p>
+  <form method="post" action="{{ url_for('main.inbox_export_start') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="button primary" type="submit">整理最新回信并更新看板</button>
+    {% if latest_export and latest_export.status == 'done' %}
+    <a class="button secondary" href="{{ url_for('main.inbox_export_download', export_id=latest_export.id) }}">下载上次整理导出文件</a>
+    {% endif %}
+  </form>
+  <p class="muted">后台自动同步新回信并整理正文和附件，看板每 5 秒显示最新进度及结果，无需手动点击。只整理房源知识库中邮箱的来信；可用信息指对方明确给出的租金、面积、是否可租、服务或费用等业务事实。</p>
+  {% if latest_export %}<p class="muted">最近任务创建于 {{ local_time(latest_export.created_at) }}{% if latest_export.status != 'done' %}，正在整理。{% endif %}</p>{% endif %}
+</section>
+<form class="panel inbox-picker top-gap" method="get">
+  <label>发件邮箱<select name="account_id"><option value="">全部邮箱</option>{% for account in accounts %}<option value="{{ account.id }}" {{ 'selected' if account_id == account.id }}>{{ account.email_address }}</option>{% endfor %}</select></label>
+  <label>可用信息<select name="information"><option value="">全部</option>{% for value,label in [('yes','已获得'),('no','暂未获得'),('unknown','待整理或待核对')] %}<option value="{{ value }}" {{ 'selected' if information == value }}>{{ label }}</option>{% endfor %}</select></label>
+  <label>邮箱搜索<input name="q" value="{{ search }}" placeholder="客户或发件邮箱"></label>
+  <button class="button primary" type="submit">筛选</button>
+</form>
+<div data-follow-up-live="contacts">
+<p class="muted">共 {{ result_count }} 组联系人</p>
+<div class="follow-up-list">
+{% for contact in contacts %}
+<article class="panel follow-up-card" data-contact="{{ contact.account_id }}:{{ contact.peer }}">
+  <header class="follow-up-header">
+    <div><h2>{{ contact.peer }}</h2><p class="muted">我方邮箱 {{ contact.account }}</p></div>
+    <span class="badge {{ 'sent' if contact.state == 'replied' else 'queued' }}">{{ '已回复' if contact.state == 'replied' else '已发送待回复' if contact.state == 'waiting' else '尚未发送' }}</span>
+  </header>
+  <dl class="inbox-meta">
+    <div><dt>最近发送</dt><dd>{{ local_time(contact.latest_sent) }}</dd></div>
+    <div><dt>最近回复</dt><dd>{{ local_time(contact.latest_reply) }}{% if contact.reply_count %} · {{ contact.reply_count }} 封已同步来信{% endif %}</dd></div>
+    <div><dt>可用信息</dt><dd>{{ '已获得' if contact.information_state == 'yes' else '暂未提取到明确业务信息' if contact.information_state == 'no' else '待整理或待核对' }}</dd></div>
+  </dl>
+  {% if contact.state == 'replied' %}
+  <div class="follow-up-columns">
+    {% for key,title in [('questions','对方提出的问题'),('materials','需要提供的资料'),('information','已获得的可用信息')] %}
+    <section><h3>{{ title }}</h3>
+      {% if contact[key] %}<ul>{% for item in contact[key] %}
+        <li>{{ item.text }}
+          <details><summary>查看依据</summary><p class="muted">{{ item.source or '邮件正文' }} · {{ local_time(item.date) }}</p><blockquote>{{ item.evidence_zh }}</blockquote></details>
+        </li>
+      {% endfor %}</ul>
+      {% else %}<p class="muted">{{ '正在自动整理或等待重试' if contact.unprocessed else '本次未提取到明确内容' }}</p>{% endif %}
+    </section>
+    {% endfor %}
+  </div>
+  {% if contact.warnings %}<p class="error-detail">{{ contact.warnings|unique|join('；') }}</p>{% endif %}
+  <details><summary>查看回复记录</summary>{% for reply in contact.replies %}
+    <p>{{ local_time(reply.date) }} · {{ reply.subject_zh or reply.subject }}
+    <a href="{{ url_for('main.inbox', account_id=contact.account_id, uid=reply.uid, validity=reply.validity) }}#inbox-message">打开原邮件</a></p>
+    {% if reply.attachment_analysis %}<ul>{% for attachment in reply.attachment_analysis %}
+      <li>{{ attachment.filename }} · {{ attachment.detected_type or '未知类型' }} · {{ {'text':'文字提取','ocr':'图片OCR','mixed':'图文混合识别'}.get(attachment.method,'未识别') }} · {{ {'success':'成功','partial':'部分完成','failed':'失败'}.get(attachment.status,'待核对') }}</li>
+    {% endfor %}</ul>{% endif %}
+  {% endfor %}</details>
+  {% endif %}
+  <details class="top-gap" {{ 'open' if contact.state != 'replied' }}><summary>发件记录（{{ contact.sent|length }}）</summary>
+    {% for mail in contact.sent %}
+    <details class="follow-up-mail"><summary>{{ local_time(mail.sent_at or mail.scheduled_at) }} · {{ status_names[mail.status] }} · {{ mail.subject }}{% if mail.account_pool and mail.status == 'queued' %} · 发件池待分配{% endif %}</summary><div class="inbox-body">{{ mail.body }}</div></details>
+    {% else %}<p class="muted">系统中暂无该联系人的发件记录。</p>{% endfor %}
+  </details>
+</article>
+{% else %}<section class="panel inbox-empty">当前筛选下暂无已回复邮件。</section>{% endfor %}
+</div>
+{% if pages > 1 %}<nav class="form-actions" aria-label="跟进分页">
+{% if page > 1 %}<a class="button secondary" href="{{ url_for('main.inbox_follow_up', page=page-1, account_id=account_id, state=state, information=information, q=search) }}">上一页</a>{% endif %}
+<span>{{ page }} / {{ pages }}</span>
+{% if page < pages %}<a class="button secondary" href="{{ url_for('main.inbox_follow_up', page=page+1, account_id=account_id, state=state, information=information, q=search) }}">下一页</a>{% endif %}
+</nav>{% endif %}
+</div>
+<script src="{{ url_for('static', filename='follow_up.js') }}"></script>
+{% endblock %}

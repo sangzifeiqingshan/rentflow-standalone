@@ -1,0 +1,31 @@
+{% extends 'base.html' %}
+{% block title %}发送记录 · MailPilot{% endblock %}
+{% block content %}
+<header class="page-header"><div><p class="eyebrow">邮件队列</p><h1>发送记录</h1><p class="muted">查看等待、成功和失败的任务。</p></div></header>
+<section class="panel" data-live-jobs="{{ '1' if has_active else '0' }}">
+<p class="muted">共 {{ total }} 条，每页50条；SMTP已接收的邮件排在前面，其余任务排在后面。</p>
+{% if quota_waits %}<p class="field-help">任务 {{ quota_waits.keys()|join('、') }} 的发件账号已达今日额度，预计最早于 {{ quota_waits.values()|first }} 00:00（{{ app_timezone }}）继续发送。</p>{% endif %}
+{% if jobs %}<div class="table-wrap"><table><thead><tr><th>ID</th><th>主题 / 收件人</th><th>发件邮箱</th><th>状态</th><th>尝试</th><th>计划时间</th><th>操作</th></tr></thead><tbody>
+{% for job in jobs %}<tr><td>#{{ job.id }}</td><td><span class="subject">{{ job.subject }}</span><small class="block truncate">{{ job.recipients }}</small>{% if job.error_message %}<small class="error-detail">{{ job.error_message }}</small>{% endif %}</td><td>{{ job.account_label }}</td><td><span class="badge {{ job.status }}">{{ status_names[job.status] }}</span></td><td>{{ job.attempts }}</td><td>{{ local_time(job.scheduled_at) }}{% if job.id in recipient_waits %}<small class='block'>{{ recipient_waits[job.id] }}</small>{% endif %}</td><td><div class="inline-actions">{% if job.status == 'queued' %}<form method="post" action="{{ url_for('main.job_cancel', job_id=job.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button tiny ghost" type="submit">取消</button></form>{% elif job.status in ('failed','cancelled') %}<form method="post" action="{{ url_for('main.job_retry', job_id=job.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button tiny secondary" type="submit">重试</button></form>{% endif %}<form method="post" action="{{ url_for('main.job_delete', job_id=job.id) }}" data-confirm="确定删除这条发送记录吗？已发出的邮件不会被撤回。"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button tiny danger-text" type="submit">删除</button></form></div></td></tr>{% endfor %}
+</tbody></table></div>{% else %}<div class="empty"><div>☷</div><h3>暂无发送记录</h3><p>新建邮件后会自动出现在这里。</p></div>{% endif %}
+</section>
+{% if pages > 1 %}<nav class="form-actions" aria-label="发送记录分页">
+{% if page > 1 %}<a class="button secondary" href="{{ url_for('main.jobs', page=page-1) }}">上一页</a>{% endif %}
+<span>第 {{ page }} / {{ pages }} 页</span>
+{% if page < pages %}<a class="button secondary" href="{{ url_for('main.jobs', page=page+1) }}">下一页</a>{% endif %}
+<form method="get"><label>跳转页码<input type="number" name="page" min="1" max="{{ pages }}" value="{{ page }}"></label><button class="button secondary">跳转</button></form>
+</nav>{% endif %}
+{% if has_active %}
+<p class="field-help" data-job-refresh>有任务正在处理，页面会自动刷新。</p>
+<script>
+  const refreshJobs = () => {
+    if (document.hidden || document.activeElement?.matches('input:not([type="hidden"]), select, textarea')) {
+      window.setTimeout(refreshJobs, 3000);
+      return;
+    }
+    window.location.reload();
+  };
+  window.setTimeout(refreshJobs, 3000);
+</script>
+{% endif %}
+{% endblock %}

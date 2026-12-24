@@ -1,0 +1,6 @@
+-r requirements.txt
+pytest==9.0.2
+
+
+# Only historical template assertions use Jinja; production renders Vue.
+Jinja2==3.1.6

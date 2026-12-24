@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{% block title %}MailPilot{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body>
+  {% if session.get('authenticated') %}
+  <aside class="sidebar">
+    <a class="brand" href="{{ url_for('main.dashboard') }}"><span>MP</span> MailPilot</a>
+    <nav>
+      <a class="{{ 'active' if request.endpoint == 'main.dashboard' }}" href="{{ url_for('main.dashboard') }}">概览</a>
+      <a class="{{ 'active' if request.endpoint == 'main.quick_send' }}" href="{{ url_for('main.quick_send') }}">一键群发</a>
+      <a class="{{ 'active' if request.endpoint == 'main.jobs' }}" href="{{ url_for('main.jobs') }}">发送记录</a>
+      <a class="{{ 'active' if request.endpoint in ('main.inbox','main.inbox_follow_up','main.inbox_sent') }}" href="{{ url_for('main.inbox') }}">收件箱</a>
+      <a class="{{ 'active' if request.endpoint == 'main.knowledge' }}" href="{{ url_for('main.knowledge') }}">房源知识库</a>
+      <a class="{{ 'active' if request.endpoint == 'main.reply_knowledge' }}" href="{{ url_for('main.reply_knowledge') }}">内部知识库</a>
+      <a class="{{ 'active' if request.endpoint == 'main.backups' }}" href="{{ url_for('main.backups') }}">数据备份</a>
+      <a class="{{ 'active' if request.endpoint == 'main.auto_reply_logs' }}" href="{{ url_for('main.auto_reply_logs') }}">自动回复记录</a>
+      <a class="{{ 'active' if request.endpoint in ('main.accounts','main.account_new','main.account_edit') }}" href="{{ url_for('main.accounts') }}">发件邮箱</a>
+    </nav>
+    <form action="{{ url_for('main.logout') }}" method="post" class="logout-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="link-button" type="submit">退出登录</button>
+    </form>
+  </aside>
+  {% endif %}
+  <main class="{{ 'app-main' if session.get('authenticated') else 'auth-main' }}">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}<div class="flash-stack">
+        {% for category, message in messages %}<div class="flash {{ category }}">{{ message }}</div>{% endfor %}
+      </div>{% endif %}
+    {% endwith %}
+    {% block content %}{% endblock %}
+  </main>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

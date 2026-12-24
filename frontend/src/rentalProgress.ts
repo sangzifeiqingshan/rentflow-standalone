@@ -1,0 +1,59 @@
+// Read-only display contract. This module does not fetch or submit progress.
+export interface CaseProgress {
+ conversation_key:string
+ case_id?:string
+ property_id?:string
+ recipient?:string
+ current_stage?:string
+ stage_status?:string
+ overall_status?:string
+ progress_percent?:number|string|null
+ next_item?:string
+ blocked_reason?:string
+ handoff_reason?:string
+ updated_at?:string
+ statuses?:Record<string,string>
+ facts?:{
+  quote?:number|string|null
+  quote_currency?:string
+  rental?:boolean|null
+  guarantee?:string
+  payment?:string
+  payment_receipt?:number|null
+ }
+}
+export interface ProgressArtifact {
+ id?:number
+ artifact_type:string
+ stage?:string
+ status:string
+ branch?:string
+ branch_note?:string
+ tip_amount?:number|string|null
+ tip_status?:string
+ evidence?:string
+ source?:string
+ file_name?:string
+ received_at?:string
+ verified?:number|boolean
+ verified_by?:string
+ notes?:string
+}
+export interface RentalProgressView {
+ progress:CaseProgress
+ stages?:{stage:string,label?:string,status:string}[]
+ artifacts?:ProgressArtifact[]
+}
+export interface ProgressEvent {
+ id?:number
+ event_type:string
+ item?:string
+ artifact_type?:string
+ old_status?:string
+ new_status?:string
+ old_branch?:string
+ new_branch?:string
+ evidence?:string
+ actor?:string
+ created_at?:string
+}

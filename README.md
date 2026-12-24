@@ -1,0 +1,84 @@
+# RentFlow Standalone
+
+独立租赁沟通系统的开发基线。第一业务目标是推进真实租赁成交：从可联系房源开始，持续沟通租赁条件，逐步补齐申请、合同、授权付款和交付环节。
+
+本仓库已整理可复用的前端、邮件、Agent、附件、进度及测试代码。当前保留原有 MailPilot 产品名和 `email_system` 包名，减少抽取时的行为变化。合同签署、实际支付与交付闭环仍待开发；邮件沟通完成不代表已经租成。
+
+## 已整理的能力
+
+| 能力 | 位置 |
+|---|---|
+| 房源 Excel / CSV / JSON 导入、联系人索引 | `email_system/knowledge.py` |
+| SMTP / IMAP、会话关联、任务领取、限速及重试 | `mailer.py`、`auto_reply.py`、`worker.py` |
+| 租赁对话、业务约束、报价及补偿校验 | `email_system/rentflow_agent/` |
+| 多意图识别、证据与账单清单检查 | `intent_analysis.py`、`intent_api.py` |
+| PDF / Office / 图片附件文本提取 | `email_system/attachment_*.py` |
+| 租赁进度、材料记录与变更历史 | `rentflow_progress*.py`、`follow_up.py` |
+| Vue 工作台、收件箱、租赁进度界面 | `frontend/src/` |
+| 可选飞书财务、外部接口和事件回调 | `rentflow_agent/finance.py`、`events.py`、`routes.py` |
+
+新实例从空房源、空邮箱开始。测试专用的虚构房源位于 `tests/fixtures/knowledge_seed.json`，不会自动导入正常实例。没有复制原数据库、联系人清单、邮箱凭据或 Git 历史。
+
+## 环境准备
+
+使用 Python 3.12、Node.js 24 和 pnpm 11；依赖以锁定文件为准。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.txt
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir frontend build
+```
+
+PDF 和图片 OCR 还需要 Tesseract，旧版 Word 解析需要 antiword；Dockerfile 已包含这两个外部程序。本地缺少程序时相关附件可能只能部分解析。
+
+## 离线体验
+
+```powershell
+python tools/run_separated_demo.py
+```
+
+打开 `http://127.0.0.1:8010`，密码为 `demo-test-password`。该入口使用临时数据库和模拟邮箱，阻止真实邮件、模型及 Redis 网络调用；进程关闭后演示数据不保留。
+
+前端开发可另开终端运行 `pnpm --dir frontend dev`；Vite 将 `/api` 和 `/health` 代理到本机 8010。
+
+## 独立 API 与完整后台
+
+```powershell
+Copy-Item .env.example .env
+python app.py
+```
+
+正常实例会读取本项目 `.env`，首次访问创建管理员密码。此命令仅启动 API 和静态前端，不启动后台任务。模型接口配置、邮箱绑定、真实业务资料需要自行准备。
+
+完整后台采用 PostgreSQL + Redis + Celery Worker + Beat。先在 `.env` 设置独立的 `POSTGRES_PASSWORD`，再运行：
+
+```powershell
+docker compose up -d --build
+```
+
+Compose 默认网页端口为 8000；可通过 `APP_PORT_HOST` 调整。只运行一个 Beat。将本项目使用的实例文件和数据卷纳入备份。
+
+`AUTO_REPLY_ENABLED=false` 为默认值。完成测试邮箱配置后再在页面启用所需自动任务；单独启动 API 不会代替 Worker / Beat。`LLM_ENABLED` 控制部分房源匹配兜底，租赁 Agent 本身仍需要有效的 `LLM_API_KEY`。
+
+## 验证
+
+```powershell
+python tools/test_offline.py
+pnpm --dir frontend build
+```
+
+离线测试使用临时实例、虚构房源并阻断外部网络，报告输出到忽略提交的 `artifacts/tests/`。它验证本地功能，不代表真实邮件、真实模型、飞书或 PostgreSQL 已联调成功。
+
+## 下一步开发
+
+优先统一识别、决策与投递链路，补充案件、租赁申请、合同、付款确认与交付状态。账单和视频是否为成交前置，应按真实租赁用途确定。
+
+当前保留原业务约束与可选集成，没有直接改写团队原有规则，也没有合并另一分支的财务改动。后续范围和入口见：
+
+- [可复用代码清单](docs/REUSE_INVENTORY.md)
+- [抽取来源与变更](docs/ORIGIN.md)
+- [接口与处理链路](docs/API.md)
+- [以租赁成交为目标的后续任务](docs/ROADMAP.md)
+- [基线验证记录](docs/VALIDATION.md)

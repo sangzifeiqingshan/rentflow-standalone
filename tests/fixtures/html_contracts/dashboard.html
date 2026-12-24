@@ -1,0 +1,68 @@
+{% extends 'base.html' %}
+{% block title %}概览 · MailPilot{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><p class="eyebrow">工作台</p><h1>邮件发送概览</h1><p class="muted">绑定自己的邮箱，安排每一封邮件。</p></div>
+</header>
+<section class="stat-grid">
+  <article class="stat"><span>等待发送</span><strong>{{ counts.get('queued', 0) }}</strong><i class="amber"></i></article>
+  <article class="stat"><span>已发送</span><strong>{{ counts.get('sent', 0) }}</strong><i class="green"></i></article>
+  <article class="stat"><span>发送失败</span><strong>{{ counts.get('failed', 0) }}</strong><i class="red"></i></article>
+  <article class="stat"><span>知识库房源</span><strong>{{ knowledge_count }}</strong><i class="blue"></i></article>
+  <article class="stat"><span>自动回复成功</span><strong>{{ auto_reply_count }}</strong><i class="green"></i></article>
+</section>
+<section class="panel">
+  <div class="panel-head"><div><h2>工作时间限制</h2><p class="muted">按收件人房源地址识别当地时区，只在当地工作时间（{{ work_hours_start }}:00–{{ work_hours_end }}:00）发送；非工作时间进入队列等待。</p></div>
+  <form method="post" action="{{ url_for('main.work_hours_toggle') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="enabled" value="{{ '0' if work_hours_enabled else '1' }}">
+    <button class="button {{ 'ghost' if work_hours_enabled else 'primary' }}" type="submit">{{ '关闭工作时间限制' if work_hours_enabled else '开启工作时间限制' }}</button>
+  </form></div>
+  <p class="field-help">当前状态：<strong>{{ '已开启（仅工作时间发送）' if work_hours_enabled else '已关闭（随时发送）' }}</strong>。时段由环境变量 MAIL_WORK_START_HOUR / MAIL_WORK_END_HOUR 配置。</p>
+</section>
+<section class="panel">
+  <div class="panel-head">
+    <div>
+      <h2>定时自动发送</h2>
+      <p class="muted">按房源地址识别时区，在收件方当地周一至周五 {{ '%02d'|format(work_hours_start) }}:00–{{ '%02d'|format(work_hours_end) }}:00 自动发送首封询价。同一收件人累计最多 20 封，所有发件账号合并计算，自动回复不计入。</p>
+    </div>
+    {% if scheduled_enabled %}
+    <form method="post" action="{{ url_for('main.scheduled_inquiries_toggle') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="button ghost" type="submit">暂停定时自动发送</button>
+    </form>
+    {% elif accounts %}
+    <form method="post" action="{{ url_for('main.scheduled_inquiries_toggle') }}" class="stack-form"
+          data-confirm="开启后，系统会按收件方工作时间自动向房源知识库里的联系人发送真实询价邮件。确定开启吗？">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="enabled" value="1">
+      <label>发件邮箱
+        <select name="account_id" required>
+          <option value="0" selected>所有发件邮箱（交叉发送，每个邮箱覆盖全部收件人一次）</option>
+        </select>
+      </label>
+      <button class="button primary" type="submit">开启定时自动发送</button>
+    </form>
+    {% endif %}
+  </div>
+  <p class="muted">当前状态为<strong>{{ '已开启' if scheduled_enabled else '已暂停' }}</strong>。每个绑定邮箱分别向全部收件人发送一次，按不同顺序交叉发送。同一收件人跨发件账号互斥并等待发送间隔，不会同时收到多个账号的自动投递。仍遵守工作时间和每日限额，时区无法确定的房源留在知识库中。</p>
+  <a href="{{ url_for('main.quick_send') }}">打开一键发送 →</a>
+</section>
+<section class="panel">
+  <div class="panel-head"><div><h2>自动回复</h2><p class="muted">开启后，知识库中邮箱发来的新邮件自动进入回复流程，由 RentFlow 生成内容并在原线程回复。已成功回复 {{ auto_reply_count }} 封。</p></div>
+  <form method="post" action="{{ url_for('main.auto_reply_toggle') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="enabled" value="{{ '0' if auto_reply_enabled else '1' }}">
+    <button class="button {{ 'ghost' if auto_reply_enabled else 'primary' }}" type="submit">{{ '暂停自动回复' if auto_reply_enabled else '开启自动回复' }}</button>
+  </form></div>
+  <p class="field-help">当前状态：<strong>{{ '运行中' if auto_reply_enabled else '已暂停' }}</strong>。开启后按配置周期检查 IMAP/POP3 收件箱。</p>
+  <a href="{{ url_for('main.auto_reply_logs') }}">查看自动回复记录 →</a>
+</section>
+<section class="panel">
+  <div class="panel-head"><div><h2>最近任务</h2><p class="muted">最近创建的 12 个发送任务</p></div><a href="{{ url_for('main.jobs') }}">查看全部 →</a></div>
+  {% if jobs %}
+  <div class="table-wrap"><table><thead><tr><th>主题</th><th>发件邮箱</th><th>收件人</th><th>状态</th><th>计划时间</th></tr></thead>
+  <tbody>{% for job in jobs %}<tr><td class="subject">{{ job.subject }}</td><td>{{ job.account_label }}</td><td class="truncate">{{ job.recipients }}</td><td><span class="badge {{ job.status }}">{{ status_names[job.status] }}</span></td><td>{{ local_time(job.scheduled_at) }}</td></tr>{% endfor %}</tbody></table></div>
+  {% else %}<div class="empty"><div>✉</div><h3>还没有发送任务</h3><p>群发任务或接口任务创建后，记录会显示在这里。</p></div>{% endif %}
+</section>
+{% endblock %}

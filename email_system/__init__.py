@@ -1,0 +1,161 @@
+import atexit
+import os
+import secrets
+from pathlib import Path
+
+from .runtime import ServiceRuntime
+
+from . import db
+from .worker import MailWorker
+from .database_config import resolve_database_url
+
+
+def _load_dotenv(path: Path) -> None:
+    """读取简单的 .env 键值，且不覆盖已有环境变量。"""
+    """Load simple KEY=VALUE settings without overriding real environment vars."""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key, value = key.strip(), value.strip().strip("'\"")
+        if key:
+            os.environ.setdefault(key, value)
+
+
+def _read_or_create_secret(path: Path) -> str:
+    """读取或创建 HTTP 会话签名密钥文件。"""
+    if path.exists():
+        return path.read_text(encoding="utf-8").strip()
+    value = secrets.token_hex(32)
+    path.write_text(value, encoding="utf-8")
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+    return value
+
+
+def _read_optional_value(path: Path) -> str:
+    """读取可选文本配置文件，不存在时返回空字符串。"""
+    if not path.exists():
+        return ""
+    return path.read_text(encoding="utf-8").strip()
+
+
+def create_app(test_config=None):
+    """创建并初始化 运行时、数据库和可选的本地 worker。"""
+    testing = (test_config or {}).get("TESTING")
+    instance = None
+    if testing:
+        import tempfile
+        import weakref
+        temp = tempfile.TemporaryDirectory()
+        instance = temp.name
+    app = ServiceRuntime(instance_path=instance)
+    if testing:
+        weakref.finalize(app, temp.cleanup)
+    Path(app.instance_path).mkdir(parents=True, exist_ok=True)
+    if not testing:
+        _load_dotenv(Path(app.root_path).parent / ".env")
+
+    secret_path = Path(app.instance_path) / "session.key"
+    feishu_webhook_path = Path(app.instance_path) / "feishu_webhook.url"
+    app.config.update(
+        SECRET_KEY=os.getenv("SECRET_KEY") or _read_or_create_secret(secret_path),
+        DATABASE=str(Path(app.instance_path) / "mailhub.sqlite3"),
+        DATABASE_URL=os.getenv("DATABASE_URL", ""),
+        SKIP_INIT_DB=os.getenv("MAILPILOT_SKIP_INIT_DB", "false").lower() in ("1", "true", "yes", "on"),
+        DATABASE_REMOTE_ENABLED=os.getenv("DATABASE_REMOTE_ENABLED", "false"),
+        DATABASE_REMOTE_HOST=os.getenv("DATABASE_REMOTE_HOST", ""),
+        DATABASE_REMOTE_PORT=os.getenv("DATABASE_REMOTE_PORT", "5432"),
+        DB_BUSY_TIMEOUT_MS=int(os.getenv("DB_BUSY_TIMEOUT_MS", "60000")),
+        CREDENTIAL_KEY=os.getenv("CREDENTIAL_KEY", ""),
+        APP_HOST=os.getenv("APP_HOST", "127.0.0.1"),
+        APP_PORT=int(os.getenv("APP_PORT", "8000")),
+        APP_TIMEZONE=os.getenv("APP_TIMEZONE", "Asia/Shanghai"),
+        MAIL_SEND_INTERVAL_SECONDS=float(os.getenv("MAIL_SEND_INTERVAL_SECONDS", "2")),
+        MAIL_MAX_RETRIES=int(os.getenv("MAIL_MAX_RETRIES", "3")),
+        MAIL_RETRY_BACKOFF_SECONDS=int(os.getenv("MAIL_RETRY_BACKOFF_SECONDS", "10")),
+        MAIL_SEND_CONCURRENCY=int(os.getenv("MAIL_SEND_CONCURRENCY", "4")),
+        SMTP_REUSE_SECONDS=max(0, int(os.getenv("SMTP_REUSE_SECONDS", "60"))),
+        BACKUP_KEEP_DAYS=max(1, int(os.getenv("BACKUP_KEEP_DAYS", "14"))),
+        HISTORY_KEEP_DAYS=max(1, int(os.getenv("HISTORY_KEEP_DAYS", "90"))),
+        BACKUP_DIRECTORY=os.getenv("BACKUP_DIRECTORY", ""),
+        MAIL_MIN_INTERVAL_PER_ACCOUNT_SECONDS=float(os.getenv("MAIL_MIN_INTERVAL_PER_ACCOUNT_SECONDS", "2")),
+        MAIL_RECIPIENT_INTERVAL_MIN_SECONDS=int(os.getenv("MAIL_RECIPIENT_INTERVAL_MIN_SECONDS", "600")),
+        MAIL_RECIPIENT_INTERVAL_MAX_SECONDS=int(os.getenv("MAIL_RECIPIENT_INTERVAL_MAX_SECONDS", "1200")),
+        MAIL_WORK_HOURS_ENABLED=os.getenv("MAIL_WORK_HOURS_ENABLED", "true").lower() in ("1", "true", "yes", "on"),
+        MAIL_WORK_START_HOUR=int(os.getenv("MAIL_WORK_START_HOUR", "8")),
+        MAIL_WORK_END_HOUR=int(os.getenv("MAIL_WORK_END_HOUR", "18")),
+        MAIL_DAILY_LIMIT=int(os.getenv("MAIL_DAILY_LIMIT", "500")),
+        MAX_CAMPAIGN_RECIPIENTS=min(int(os.getenv("MAX_CAMPAIGN_RECIPIENTS", "500")), 500),
+        FEISHU_WEBHOOK_URL=os.getenv("FEISHU_WEBHOOK_URL") or _read_optional_value(feishu_webhook_path),
+        FEISHU_NOTIFY_TIMEOUT=float(os.getenv("FEISHU_NOTIFY_TIMEOUT", "10")),
+        FEISHU_NOTIFY_RETRIES=int(os.getenv("FEISHU_NOTIFY_RETRIES", "3")),
+        INTEGRATION_API_KEY=os.getenv("INTEGRATION_API_KEY", ""),
+        RENTFLOW_MANAGES_MAIL=True,
+        INTEGRATION_SEND_REQUESTS_PER_MINUTE=max(1, int(os.getenv("INTEGRATION_SEND_REQUESTS_PER_MINUTE", "30"))),
+        LLM_ENABLED=os.getenv("LLM_ENABLED", "false").lower() in ("1", "true", "yes", "on"),
+        LLM_API_KEY=os.getenv("LLM_API_KEY", ""),
+        LLM_BASE_URL=os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
+        LLM_MODEL=os.getenv("LLM_MODEL", "gpt-4o-mini"),
+        LLM_TIMEOUT=float(os.getenv("LLM_TIMEOUT", "20")),
+        INBOX_SYNC_INTERVAL_SECONDS=max(30, int(os.getenv("INBOX_SYNC_INTERVAL_SECONDS", "60"))),
+        AUTO_REPLY_ALL_REGISTERED=os.getenv("AUTO_REPLY_ALL_REGISTERED", "true").lower() in ("1", "true", "yes", "on"),
+        MAIL_STYLE_VARIATION=os.getenv("MAIL_STYLE_VARIATION", "true").lower() in ("1", "true", "yes", "on"),
+        MAIL_AI_STYLE_GUARD=os.getenv("MAIL_AI_STYLE_GUARD", "true").lower() in ("1", "true", "yes", "on"),
+        LLM_RETRIES=int(os.getenv("LLM_RETRIES", "5")),
+        LLM_MAX_CANDIDATES=int(os.getenv("LLM_MAX_CANDIDATES", "100")),
+        LLM_GENERATE_BODY=os.getenv("LLM_GENERATE_BODY", "true").lower() in ("1", "true", "yes", "on"),
+        QUEUE_BACKEND=os.getenv("QUEUE_BACKEND", "thread"),
+        REDIS_URL=os.getenv("REDIS_URL", "redis://redis:6379/0"),
+        AUTO_REPLY_ENABLED=os.getenv("AUTO_REPLY_ENABLED", "false").lower() in ("1", "true", "yes", "on"),
+        AUTO_REPLY_POLL_INTERVAL_SECONDS=int(os.getenv("AUTO_REPLY_POLL_INTERVAL_SECONDS", "10")),
+        AUTO_REPLY_POLL_CONCURRENCY=int(os.getenv("AUTO_REPLY_POLL_CONCURRENCY", "4")),
+        AUTO_REPLY_CLAIM_TIMEOUT_SECONDS=int(os.getenv("AUTO_REPLY_CLAIM_TIMEOUT_SECONDS", "600")),
+        IMAP_HOST=os.getenv("IMAP_HOST", ""),
+        IMAP_PORT=int(os.getenv("IMAP_PORT", "993")),
+        IMAP_SECURITY=os.getenv("IMAP_SECURITY", "ssl"),
+        START_WORKER=False,
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_NAME="session",
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=os.getenv(
+            "SESSION_COOKIE_SECURE",
+            "false",
+        ).lower() in ("1", "true", "yes", "on"),
+        MAX_CONTENT_LENGTH=10 * 1024 * 1024,
+        KNOWLEDGE_MAX_CONTENT_LENGTH=10 * 1024 ** 3,
+    )
+    if test_config:
+        if testing:
+            app.config.update(DATABASE_URL="", START_WORKER=False, QUEUE_BACKEND="thread", RENTFLOW_MANAGES_MAIL=False)
+            app.config.update(MAIL_RECIPIENT_INTERVAL_MIN_SECONDS=0, MAIL_RECIPIENT_INTERVAL_MAX_SECONDS=0)
+            app.config.update(MAIL_WORK_HOURS_ENABLED=False)
+        app.config.update(test_config)
+        # 测试默认不访问外部模型服务，避免测试依赖网络和真实 API Key。
+        if app.config.get("TESTING") and "LLM_ENABLED" not in test_config:
+            app.config["LLM_ENABLED"] = False
+            app.config["LLM_GENERATE_BODY"] = False
+        if app.config.get("TESTING") and "FEISHU_WEBHOOK_URL" not in test_config:
+            app.config["FEISHU_WEBHOOK_URL"] = ""
+
+    if not app.config.get("TESTING"):
+        app.config["DATABASE_URL"] = resolve_database_url(app.config)
+
+    db.init_app(app)
+
+    with app.context():
+        if not app.config.get("SKIP_INIT_DB"):
+            db.init_db()
+
+    if app.config.get("START_WORKER") and app.config.get("QUEUE_BACKEND") == "thread":
+        worker = MailWorker(app)
+        worker.start()
+        app.extensions["mail_worker"] = worker
+        atexit.register(worker.stop)
+
+    return app

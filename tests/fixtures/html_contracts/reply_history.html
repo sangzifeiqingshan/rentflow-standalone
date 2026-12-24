@@ -1,0 +1,22 @@
+{% extends 'base.html' %}
+{% block title %}邮件往来详情 · MailPilot{% endblock %}
+{% block content %}
+<h1>{{ sender }} · 邮件往来</h1>
+<p class="muted">展示每封客户来信及对应我方回复；草稿、失败或待确认内容不代表已经投递成功。不同我方邮箱分别标注。</p>
+<a href="{{ url_for('main.auto_reply_logs') }}">返回自动回复记录</a>
+{% for row in rows %}<article class="panel">
+<h2>{{ row.subject or '无主题' }}</h2>
+<p>我方邮箱：{{ row.email_address }} · 客户：{{ row.sender }} · 收到时间：{{ local_time(row.received_at) }}</p>
+<h3>客户来信</h3><div class="inbox-body">{{ row.question or '未保存来信正文，请打开收件箱查看原件。' }}</div>
+<h3>我方对应回复</h3>
+<p>状态：{{ 'SMTP已接收' if row.outgoing_status == 'sent' else '等待发送' if row.outgoing_status == 'queued' else '处理中' if row.outgoing_status in ['processing','sending'] else row.outgoing_status }}{% if row.outgoing_at %} · {{ local_time(row.outgoing_at) }}{% endif %}</p>
+{% if row.outgoing_body %}<div class="inbox-body">{{ row.outgoing_body }}</div>{% else %}<p class="muted">暂无已保存的我方回复正文。</p>{% endif %}
+{% set guard_note = guard_notes.get(row.id) %}{% if guard_note %}<p class="muted">{{ guard_note }}</p>{% endif %}
+{% if row.error_message %}<p class="error-detail">{{ row.error_message }}</p>{% endif %}
+</article>{% else %}<p>暂无记录。</p>{% endfor %}
+{% if pages > 1 %}<nav class="form-actions">
+{% if page > 1 %}<a href="{{ url_for('main.auto_reply_history', message_id=message_id, page=page-1) }}">上一页</a>{% endif %}
+<span>{{ page }} / {{ pages }}</span>
+{% if page < pages %}<a href="{{ url_for('main.auto_reply_history', message_id=message_id, page=page+1) }}">下一页</a>{% endif %}
+</nav>{% endif %}
+{% endblock %}

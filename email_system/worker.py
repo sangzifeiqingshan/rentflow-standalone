@@ -1,0 +1,542 @@
+"""Queue claiming, template refresh, and SMTP delivery."""
+
+import json
+import sqlite3
+import threading
+import time
+import os
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from email.utils import make_msgid
+from .limits import finish, recipient_key, reserve
+
+from .contact_timezone import (estimate_contact_timezone, is_within_working_hours, next_working_window,
+                               working_hours_config)
+from .db import get_db
+from .external_mail import thread_token
+from .knowledge import UNREGISTERED_SENDER, has_registered_email, lookup as lookup_knowledge
+from .knowledge import render_personalized
+from .mailer import send_job, DeliveryUncertain, MailValidationError, PermanentDeliveryError
+from .notifier import notify_mail_sent
+from .auto_reply import poll_all_accounts
+from .events import deliver_batch, enqueue_event
+from .rentflow import configured as rentflow_configured, process_one as process_rentflow_case
+from .rentflow_agent.service import opening_for_mail
+from .rentflow_agent.finance import start_listener as start_finance_listener
+from .rentflow_progress_sync import sync_progress as sync_rentflow_progress
+from .scheduled_inquiry import enqueue_scheduled_inquiries, inquiry_settings, registered_scheduled_inquiry
+from .inbox_export import process_export
+from .inbox_sync import synchronize_inbox
+from .outreach_quota import eligible as outreach_eligible, reserve_outreach, finish_outreach
+
+
+_CLAIM_LOCK = threading.Lock()
+_ACTIVE_JOB = """(external_thread_key='' OR EXISTS (
+    SELECT 1 FROM auto_reply_threads t WHERE t.account_id=mail_jobs.account_id
+    AND t.thread_key=mail_jobs.external_thread_key AND t.state NOT IN ('paused','handoff')
+)) AND (scheduled_inquiry=0 OR EXISTS (
+    SELECT 1 FROM settings WHERE key='scheduled_inquiry_enabled' AND value='1'
+))"""
+
+
+def utc_now_text():
+    """返回当前 UTC 时间的数据库文本格式。"""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def merge_work_clock(job, now=None):
+    """True when the recipient's local time (from the listing address) is inside working hours."""
+    config = current_work_config()
+    automatic = "scheduled_inquiry" in job.keys() and bool(job["scheduled_inquiry"])
+    if not automatic and not work_hours_enabled(config):
+        return True
+    zone = job_timezone(job)
+    if not zone:
+        return not automatic
+    start, end = working_hours_config(config)
+    return (not automatic or start < end) and is_within_working_hours(zone, now, start, end, weekdays_only=automatic)
+
+
+def work_hours_enabled(config=None):
+    """数据库设置优先（前端开关），没有设置时回落到环境变量配置。"""
+    from .runtime import current_runtime
+
+    try:
+        database = get_db()
+        row = database.execute("SELECT value FROM settings WHERE key='work_hours_send_enabled'").fetchone()
+    except Exception:
+        row = None
+    if row is not None:
+        return row["value"] == "1"
+    active = config if config is not None else current_work_config()
+    return bool(active.get("MAIL_WORK_HOURS_ENABLED", True))
+
+
+def current_work_config():
+    from .runtime import current_runtime
+
+    try:
+        return current_runtime.config
+    except RuntimeError:
+        return {}
+
+
+def job_timezone(job):
+    """读取任务快照里的收件人时区（按房源地址估算）。"""
+    try:
+        snapshot = job["knowledge_snapshot"] if "knowledge_snapshot" in job.keys() else ""
+        payload = json.loads(snapshot) if snapshot else {}
+    except (TypeError, ValueError):
+        payload = {}
+    estimate = payload.get("recipient_timezone") or {}
+    if isinstance(estimate, dict):
+        zone = estimate.get("timezone")
+        if zone:
+            return zone
+        candidates = estimate.get("candidates") or []
+        if len(candidates) == 1:
+            return candidates[0]
+    records = payload.get("records") or []
+    if records and isinstance(records[0], dict):
+        return estimate_contact_timezone(records[0]).get("timezone")
+    return None
+
+
+def claim_one_job(database):
+    """原子领取任务，并执行每账号发送间隔和每日上限。"""
+    with _CLAIM_LOCK:
+        for attempt in range(5):
+            clock = datetime.now(timezone.utc)
+            now = clock.strftime("%Y-%m-%d %H:%M:%S")
+            try:
+                database.execute("BEGIN IMMEDIATE")
+                database.execute(
+                    """UPDATE mail_jobs SET status='failed',failed_at=CURRENT_TIMESTAMP,
+                       error_message='发送超时，投递结果待确认；请核对收件箱后决定是否重试'
+                       WHERE status='sending' AND (started_at IS NULL OR started_at < ?)""",
+                    ((datetime.now(timezone.utc) - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S"),),
+                )
+                candidates = database.execute(
+                    f"""SELECT account_id, MIN(scheduled_at) AS due FROM mail_jobs
+                       WHERE status='queued' AND scheduled_at<=? AND {_ACTIVE_JOB}
+                       AND account_pool=0
+                       GROUP BY account_id ORDER BY due, account_id""",
+                    (now,),
+                ).fetchall()
+                pool = [row["id"] for row in database.execute(
+                    "SELECT id FROM mail_accounts ORDER BY id"
+                ).fetchall()]
+                job = None
+                # 1) 先领自己名下的任务（沿用原有按账号的顺序与限额）
+                for candidate in candidates:
+                    account_id = candidate["account_id"]
+                    rows = database.execute(
+                        f"""SELECT * FROM mail_jobs WHERE account_id=?
+                        AND status='queued' AND scheduled_at<=? AND {_ACTIVE_JOB} AND account_pool=0
+                        ORDER BY scheduled_at,id""",
+                        (account_id, now),
+                    )
+                    for row in rows:
+                        if not outreach_eligible(database, row):
+                            continue
+                        if not merge_work_clock(row, clock):
+                            if row["scheduled_inquiry"] and (zone := job_timezone(row)):
+                                start, end = working_hours_config(current_work_config())
+                                when = next_working_window(zone, clock, start, end, weekdays_only=True)
+                                if when > clock:
+                                    database.execute("UPDATE mail_jobs SET scheduled_at=? WHERE id=?",
+                                                     (when.strftime("%Y-%m-%d %H:%M:%S"), row["id"]))
+                            continue
+                        if reserve(database, account_id, f"job-{row['id']}",
+                                   recipient_key(row["recipients"], row["cc"], row["bcc"]),
+                                   serialize_recipient=bool(row["scheduled_inquiry"]),
+                                   is_reply=bool(row["external_thread_key"])):
+                            reserve_outreach(database, row)
+                            job = row
+                            break
+                    if job is not None:
+                        break
+                # 2) "所有发件邮箱"池：account_pool=1 的任务没有固定账号，谁先有空位谁领，
+                #    领取时写回真实账号并置 account_pool=0，同一任务只会被领一次。
+                if job is None:
+                    for account_id in pool:
+                        rows = database.execute(
+                            f"""SELECT * FROM mail_jobs WHERE account_pool=1
+                            AND status='queued' AND scheduled_at<=? AND {_ACTIVE_JOB}
+                            ORDER BY scheduled_at,id""",
+                            (now,),
+                        )
+                        for row in rows:
+                            if not outreach_eligible(database, row):
+                                continue
+                            if not merge_work_clock(row, clock):
+                                continue
+                            if reserve(database, account_id, f"job-{row['id']}",
+                                       recipient_key(row["recipients"], row["cc"], row["bcc"]),
+                                       serialize_recipient=bool(row["scheduled_inquiry"]),
+                                       is_reply=bool(row["external_thread_key"])):
+                                reserve_outreach(database, row)
+                                database.execute(
+                                    "UPDATE mail_jobs SET account_id=?, account_pool=0 WHERE id=? AND account_pool=1",
+                                    (account_id, row["id"]),
+                                )
+                                job = database.execute("SELECT * FROM mail_jobs WHERE id=?", (row["id"],)).fetchone()
+                                break
+                        if job is not None:
+                            break
+                if job is None:
+                    database.commit()
+                    return None
+                updated = database.execute(
+                    """UPDATE mail_jobs SET status='sending', started_at=?, attempts=attempts+1
+                       WHERE id=? AND status='queued'""",
+                    (now, job["id"]),
+                )
+                if not updated.rowcount:
+                    database.rollback()
+                    return None
+                if not job["scheduled_inquiry"] and not job["external_thread_key"]:
+                    # A manual opening covers this sender only, after pool assignment is known.
+                    database.execute(
+                        """UPDATE mail_jobs SET status='cancelled',error_message='本发件邮箱已改用一键发送'
+                           WHERE scheduled_inquiry=1 AND status='queued' AND account_id=?
+                           AND LOWER(recipients)=LOWER(?)""", (job["account_id"], job["recipients"]),
+                    )
+                database.commit()
+                return (
+                    database.execute("SELECT * FROM mail_jobs WHERE id=?", (job["id"],)).fetchone()
+                    if updated.rowcount == 1
+                    else None
+                )
+            except sqlite3.OperationalError as exc:
+                database.rollback()
+                if "locked" not in str(exc).lower() or attempt == 4:
+                    raise
+                time.sleep(0.2 * (attempt + 1))
+            except Exception as exc:
+                # PostgreSQL 在并发领取时会抛出 serialization/deadlock 类异常；
+                # 与 SQLite locked 一样回滚后短暂退避，避免任务线程直接退出。
+                database.rollback()
+                detail = str(exc).lower()
+                retryable = any(token in detail for token in ("locked", "deadlock", "serialization"))
+                if not retryable or attempt == 4:
+                    raise
+                time.sleep(0.2 * (attempt + 1))
+        return None
+
+
+def refresh_job_knowledge(database, job):
+    """Resolve the latest knowledge immediately before SMTP delivery."""
+    template_subject = job["template_subject"]
+    template_body = job["template_body"]
+    if not template_subject and not template_body:
+        return job
+    email = job["recipients"].strip().lower()
+    records = lookup_knowledge(database, [email]).get(email, [])
+    if len(records) > 1:
+        if job["knowledge_snapshot"]:
+            # A later import can make a previously unambiguous task match several properties.
+            return job
+        raise PermanentDeliveryError(f"发送前检查失败：{email} 匹配多套房源，请重新创建任务并选择房源")
+    if not records and job["knowledge_snapshot"]:
+        try:
+            stored = json.loads(job["knowledge_snapshot"])
+            records = stored.get("records", []) if stored.get("email", "").lower() == email else []
+        except (ValueError, TypeError, AttributeError):
+            records = []
+    if job["knowledge_required"] and not records:
+        raise RuntimeError(f"发送前检查失败：知识库中未找到 {email}")
+    subject = " ".join(render_personalized(template_subject or job["subject"], email, records, False).splitlines()).strip()
+    if not subject:
+        raise PermanentDeliveryError("渲染后的邮件主题为空，请检查模板和房源字段")
+    body = render_personalized(template_body or job["body"], email, records, bool(job["is_html"]))
+    snapshot = json.dumps({
+        "email": email,
+        "records": records,
+        "recipient_timezone": estimate_contact_timezone(records[0] if records else {}),
+    }, ensure_ascii=False)
+    database.execute(
+        "UPDATE mail_jobs SET subject=?, body=?, knowledge_snapshot=? WHERE id=?",
+        (subject, body, snapshot, job["id"]),
+    )
+    database.commit()
+    return database.execute("SELECT * FROM mail_jobs WHERE id=?", (job["id"],)).fetchone()
+
+
+def process_one(app):
+    """Send one due job and persist its final status."""
+    with app.context():
+        database = get_db()
+        job = claim_one_job(database)
+        if job is None:
+            return False
+        account = database.execute("SELECT * FROM mail_accounts WHERE id=?", (job["account_id"],)).fetchone()
+        database.commit()
+        sent_successfully = uncertain = False
+        try:
+            if account is None:
+                raise RuntimeError("发件邮箱已不存在")
+            if job["external_thread_key"] and not job["external_case_id"].startswith("rentflow:"):
+                raise PermanentDeliveryError("该回复任务由旧接口创建，现由 RentFlow 统一处理邮件回复")
+            if job["external_thread_key"] and not has_registered_email(database, job["recipients"]):
+                raise PermanentDeliveryError(UNREGISTERED_SENDER)
+            outbound_id = make_msgid(domain=account["email_address"].split("@")[-1])
+            if job["external_thread_key"]:
+                job = dict(job, outbound_id=outbound_id)
+            elif app.config["RENTFLOW_MANAGES_MAIL"]:
+                subject, body = opening_for_mail(job["knowledge_snapshot"])
+                job = dict(job, subject=f"{subject} {thread_token(job['id'], outbound_id)}", body=body,
+                           outbound_id=outbound_id)
+            else:
+                job = refresh_job_knowledge(database, job)
+                job = dict(job, outbound_id=outbound_id)
+            if job["scheduled_inquiry"]:
+                if not registered_scheduled_inquiry(database, job["id"]):
+                    raise PermanentDeliveryError("收件邮箱与房源已不在知识库中，已停止自动投递")
+                enabled, _ = inquiry_settings(database)
+                now = datetime.now(timezone.utc)
+                if not enabled or not merge_work_clock(job, now):
+                    start, end = working_hours_config(app.config)
+                    when = next_working_window(job_timezone(job), now, start, end, weekdays_only=True)
+                    database.execute(
+                        "UPDATE mail_jobs SET status='queued',started_at=NULL,attempts=attempts-1,scheduled_at=? WHERE id=?",
+                        (when.strftime("%Y-%m-%d %H:%M:%S"), job["id"]),
+                    )
+                    finish(database, job["account_id"], f"job-{job['id']}", False)
+                    finish_outreach(database, job)
+                    database.commit()
+                    return True
+            if job["external_thread_key"]:
+                job["attachments"] = database.execute(
+                    """SELECT a.filename,a.content_type,a.data FROM mail_job_attachments j
+                       JOIN external_attachments a ON a.id=j.attachment_id WHERE j.job_id=? ORDER BY a.id""",
+                    (job["id"],),
+                ).fetchall()
+            # 在 SMTP 提交前先持久化 Message-ID；若进程在提交后崩溃，
+            # 运维可据此核对投递结果，且超时任务不会被误判为可安全重发。
+            claim = database.execute(
+                "UPDATE mail_jobs SET outbound_id=?,subject=?,body=? WHERE id=? AND status='sending'",
+                (job["outbound_id"], job["subject"], job["body"], job["id"]),
+            )
+            database.commit()
+            if not claim.rowcount:
+                return True
+            send_job(account, job)
+        except Exception as exc:
+            database.rollback()
+            # 发送边界必须兜底：任意 SMTP、数据库或模板异常都要落库，
+            # 否则任务会永久停留在 sending，前端看起来像“卡住”。
+            message = str(exc).replace("\n", " ")[:500]
+            max_retries = max(0, int(app.config.get("MAIL_MAX_RETRIES", 3)))
+            uncertain = isinstance(exc, DeliveryUncertain)
+            if uncertain:
+                database.execute(
+                    "UPDATE mail_jobs SET status='failed', failed_at=CURRENT_TIMESTAMP, error_message=? WHERE id=?",
+                    (message, job["id"]),
+                )
+            elif isinstance(exc, PermanentDeliveryError):
+                database.execute(
+                    "UPDATE mail_jobs SET status='failed', failed_at=CURRENT_TIMESTAMP, error_message=? WHERE id=?",
+                    (message, job["id"]),
+                )
+            elif job["attempts"] <= max_retries:
+                delay = int(app.config.get("MAIL_RETRY_BACKOFF_SECONDS", 10)) * job["attempts"]
+                retry_at = (datetime.now(timezone.utc) + timedelta(seconds=delay)).strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                )
+                database.execute(
+                    "UPDATE mail_jobs SET status='queued', scheduled_at=?, error_message=? WHERE id=?",
+                    (retry_at, f"第 {job['attempts']} 次发送失败，将自动重试：{message}", job["id"]),
+                )
+            else:
+                database.execute(
+                    "UPDATE mail_jobs SET status='failed', failed_at=CURRENT_TIMESTAMP, error_message=? WHERE id=?",
+                    (f"已达到最大重试次数：{message}", job["id"]),
+                )
+        else:
+            database.execute(
+                "UPDATE mail_jobs SET status='sent', sent_at=?, outbound_id=?, error_message='' WHERE id=?",
+                (utc_now_text(), job["outbound_id"], job["id"]),
+            )
+            thread_key = job["external_thread_key"] or job["outbound_id"]
+            if job["external_thread_key"]:
+                database.execute(
+                    """UPDATE auto_reply_threads SET expected_id=?,reply_count=reply_count+1,
+                       updated_at=CURRENT_TIMESTAMP,last_replied_at=CURRENT_TIMESTAMP
+                       WHERE account_id=? AND thread_key=?""",
+                    (job["outbound_id"], account["id"], thread_key),
+                )
+            else:
+                database.execute(
+                    """INSERT INTO auto_reply_threads(account_id,thread_key,peer,expected_id,state,external_case_id)
+                    VALUES(?,?,?,?,'waiting_customer',?)""",
+                    (account["id"], thread_key, job["recipients"].strip().lower(),
+                     job["outbound_id"], job["external_case_id"]),
+                )
+            sent_successfully = True
+            enqueue_event(database, "mail.sent", {"job_id": job["id"], "account_id": account["id"],
+                                                   "recipient": job["recipients"], "thread_key": thread_key,
+                                                   "external_case_id": job["external_case_id"]})
+        if not sent_successfully and database.execute(
+            "SELECT status FROM mail_jobs WHERE id=?", (job["id"],)
+        ).fetchone()["status"] == "failed":
+            enqueue_event(database, "mail.failed", {"job_id": job["id"], "account_id": job["account_id"]})
+        finish(database, job["account_id"], f"job-{job['id']}", sent_successfully or uncertain)
+        finish_outreach(database, job, sent_successfully, uncertain)
+        database.commit()
+        if sent_successfully:
+            # 通知失败不能回滚或标记已经成功发送的邮件。
+            try:
+                notify_mail_sent(
+                    app.config.get("FEISHU_WEBHOOK_URL", ""),
+                    job,
+                    app.config.get("FEISHU_NOTIFY_TIMEOUT", 10),
+                    app.config.get("FEISHU_NOTIFY_RETRIES", 3),
+                )
+            except (RuntimeError, ValueError, OSError):
+                app.logger.warning("飞书发送完成通知失败（邮件本身已发送）")
+        return True
+class MailWorker:
+    """Legacy single-process worker used outside the Redis/Celery deployment."""
+
+    def __init__(self, app, interval=3):
+        """创建后台线程 worker。"""
+        self.app = app
+        self.interval = interval
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="mail-worker", daemon=True)
+        self._lock_file = None
+
+    def start(self):
+        """启动后台发送线程。"""
+        lock_file = open(Path(self.app.instance_path) / "mail-worker.lock", "a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                lock_file.seek(0)
+                if not lock_file.read(1):
+                    lock_file.write(b"0")
+                    lock_file.flush()
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            lock_file.close()
+            self.app.logger.warning("本地邮件 worker 已在其他进程运行，本进程不再启动后台轮询")
+            return
+        self._lock_file = lock_file
+        self.thread.start()
+
+    def stop(self):
+        """请求线程停止并等待其退出。"""
+        self.stop_event.set()
+        if self.thread.is_alive() and threading.current_thread() is not self.thread:
+            self.thread.join(timeout=2)
+        if not self.thread.is_alive() and self._lock_file is not None:
+            self._lock_file.close()
+            self._lock_file = None
+
+    def _run(self):
+        """并发领取发送任务，并与自动回复轮询并行执行。"""
+        next_auto_reply = 0.0
+        next_inquiry_scan = 0.0
+        next_progress_sync = 0.0
+        poll_future = None
+        webhook_future = None
+        rentflow_future = None
+        export_future = None
+        inbox_sync_future = None
+        next_inbox_sync = 0.0
+        has_rentflow = rentflow_configured(self.app) or bool(os.getenv("FEISHU_BOT_WEBHOOK_URL", "").strip())
+        start_finance_listener(self.app)
+        concurrency = max(1, int(self.app.config.get("MAIL_SEND_CONCURRENCY", 4)))
+        with ThreadPoolExecutor(max_workers=concurrency + 4 + int(has_rentflow), thread_name_prefix="mail-send") as executor:
+            while not self.stop_event.is_set():
+                # 应用退出或解释器重载时线程池可能已经进入 shutdown；此时安全退出，
+                # 不再向已关闭的执行器提交任务，避免后台线程抛出 RuntimeError。
+                try:
+                    if (inbox_sync_future is None or inbox_sync_future.done()) and time.monotonic() >= next_inbox_sync:
+                        if inbox_sync_future is not None:
+                            try:
+                                inbox_sync_future.result()
+                            except Exception:
+                                self.app.logger.exception("看板收件自动整理异常，将自动重试")
+                        inbox_sync_future = executor.submit(synchronize_inbox, self.app)
+                        next_inbox_sync = time.monotonic() + 5
+                    if export_future is None or export_future.done():
+                        if export_future is not None:
+                            try:
+                                export_future.result()
+                            except Exception:
+                                self.app.logger.exception("收件箱批量整理失败，将在下一轮重试")
+                        export_future = executor.submit(process_export, self.app)
+                    if time.monotonic() >= next_inquiry_scan:
+                        next_inquiry_scan = time.monotonic() + 60
+                        try:
+                            enqueue_scheduled_inquiries(self.app)
+                        except Exception:
+                            self.app.logger.exception("定时询价排队失败")
+                    if time.monotonic() >= next_progress_sync:
+                        next_progress_sync = time.monotonic() + 30
+                        try:
+                            sync_rentflow_progress(self.app)
+                        except Exception:
+                            self.app.logger.exception("RentFlow 进度历史回填失败")
+                    futures = [executor.submit(process_one, self.app) for _ in range(concurrency)]
+                    if webhook_future is not None and webhook_future.done():
+                        try:
+                            webhook_future.result()
+                        except Exception:
+                            self.app.logger.exception("外部 Webhook 投递失败")
+                        webhook_future = None
+                    if webhook_future is None:
+                        webhook_future = executor.submit(deliver_batch, self.app)
+                    if rentflow_future is not None and rentflow_future.done():
+                        try:
+                            rentflow_future.result()
+                        except Exception:
+                            self.app.logger.exception("RentFlow 案件处理失败")
+                        rentflow_future = None
+                    if has_rentflow and rentflow_future is None:
+                        rentflow_future = executor.submit(process_rentflow_case, self.app)
+                except RuntimeError as exc:
+                    if "shutdown" in str(exc).lower() or self.stop_event.is_set():
+                        self.app.logger.info("邮件 worker 正在停止，跳过新的发送任务")
+                        break
+                    raise
+                if poll_future is not None and poll_future.done():
+                    try:
+                        poll_future.result()
+                    except Exception:
+                        self.app.logger.exception("自动回复轮询失败")
+                    poll_future = None
+                if (
+                    not self.stop_event.is_set()
+                    and poll_future is None
+                    and time.monotonic() >= next_auto_reply
+                ):
+                    try:
+                        poll_future = executor.submit(poll_all_accounts, self.app)
+                    except RuntimeError as exc:
+                        if "shutdown" in str(exc).lower() or self.stop_event.is_set():
+                            self.app.logger.info("邮件 worker 正在停止，跳过自动回复轮询")
+                            break
+                        raise
+                    next_auto_reply = time.monotonic() + max(
+                        5, self.app.config.get("AUTO_REPLY_POLL_INTERVAL_SECONDS", 10)
+                    )
+                worked = False
+                for future in futures:
+                    try:
+                        worked = bool(future.result()) or worked
+                    except Exception:
+                        self.app.logger.exception("邮件发送或自动回复处理失败")
+                wait_seconds = (
+                    self.app.config.get("MAIL_SEND_INTERVAL_SECONDS", 2) if worked else self.interval
+                )
+                self.stop_event.wait(max(0.2, float(wait_seconds)))

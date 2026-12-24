@@ -1,0 +1,21 @@
+{% extends 'base.html' %}
+{% block title %}数据备份 · MailPilot{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><p class="eyebrow">数据安全</p><h1>数据备份</h1><p class="muted">管理知识库导入和删除前自动生成的备份文件。</p></div>
+</header>
+<section class="panel">
+{% if backups %}
+  <div class="table-wrap"><table><thead><tr><th>备份文件</th><th>大小</th><th>生成时间</th><th>操作</th></tr></thead><tbody>
+  {% for backup in backups %}<tr>
+    <td class="subject">{{ backup.name }}</td>
+    <td>{{ backup.size }} 字节</td>
+    <td>{{ backup.created_at }}<small class="block">{{ '空知识库' if backup.record_count == 0 else (backup.record_count|string + ' 条记录') if backup.record_count is not none else '无法读取' }}</small></td>
+    <td><a class="button tiny ghost" href="{{ url_for('main.backup_download', filename=backup.name) }}">下载</a>
+      <form method="post" action="{{ url_for('main.backup_delete', filename=backup.name) }}" style="display:inline" data-confirm="确定删除这个备份文件吗？删除后无法恢复。"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button tiny ghost" type="submit">删除</button></form>
+    </td>
+  </tr>{% endfor %}
+  </tbody></table></div>
+{% else %}<div class="empty"><div>▣</div><h3>暂无备份</h3><p>导入或删除知识库记录后，系统会自动生成备份。</p></div>{% endif %}
+</section>
+{% endblock %}

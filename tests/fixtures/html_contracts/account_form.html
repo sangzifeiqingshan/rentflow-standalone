@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block title %}{{ '编辑' if editing else '绑定' }}邮箱 · MailPilot{% endblock %}
+{% block content %}
+<header class="page-header"><div><p class="eyebrow">Mailcow 邮箱</p><h1>{{ '编辑 Mailcow 邮箱' if editing else '绑定 Mailcow 邮箱' }}</h1><p class="muted">系统仅支持绑定 Mailcow 邮箱，使用完整邮箱地址和邮箱密码。</p></div></header>
+<form method="post" class="panel form-panel" id="account-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <div class="form-grid two">
+    <label>邮箱备注 <em>*</em><input name="label" value="{{ values.label }}" placeholder="例如：业务通知" required></label>
+    <label>发件人显示名<input name="display_name" value="{{ values.display_name }}" placeholder="例如：XX 团队"></label>
+    <label>邮箱地址 <em>*</em><input type="email" name="email_address" value="{{ values.email_address }}" placeholder="name@example.com" required></label>
+    <label>SMTP 用户名 <em>*</em><input name="username" value="{{ values.username }}" placeholder="通常是完整邮箱地址" required></label>
+    <label>Mailcow SMTP 服务器 <em>*</em><input name="smtp_host" value="{{ values.smtp_host }}" placeholder="mail.example.com" required></label>
+    <label>SMTP 端口 <em>*</em><input type="number" name="smtp_port" value="{{ values.smtp_port or 587 }}" min="1" max="65535" required></label>
+    <label>SMTP 加密 <em>*</em><select name="security"><option value="starttls" {{ 'selected' if values.security == 'starttls' }}>STARTTLS（推荐，587）</option><option value="ssl" {{ 'selected' if values.security == 'ssl' }}>SSL/TLS（465）</option></select></label>
+    <label>Mailcow IMAP 服务器 <em>*</em><input name="imap_host" value="{{ values.imap_host or values.smtp_host }}" placeholder="mail.example.com" required></label>
+    <label>IMAP 端口 <em>*</em><input type="number" name="imap_port" value="{{ values.imap_port or 993 }}" min="1" max="65535" required></label>
+    <label>IMAP 加密 <em>*</em><select name="imap_security"><option value="ssl" {{ 'selected' if values.imap_security == 'ssl' }}>SSL/TLS（推荐，993）</option><option value="starttls" {{ 'selected' if values.imap_security == 'starttls' }}>STARTTLS（143）</option></select></label>
+    <label>密码 / SMTP 授权码 <em>{{ '' if editing else '*' }}</em><input type="password" name="password" placeholder="{{ '留空表示不修改' if editing else '不会以明文保存' }}" {{ '' if editing else 'required' }} autocomplete="new-password"></label>
+  </div>
+  <div class="info-box" id="provider-help"><strong>Mailcow 配置说明</strong><span>用户名必须填写完整邮箱地址。每个邮箱会保存自己的 SMTP/IMAP 服务器和端口；不再依赖全局 IMAP 配置。</span></div>
+  <div class="form-actions"><a class="button ghost" href="{{ url_for('main.accounts') }}">取消</a><button class="button primary" type="submit">{{ '保存修改' if editing else '绑定邮箱' }}</button></div>
+</form>
+{% endblock %}

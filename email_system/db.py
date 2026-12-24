@@ -1,0 +1,794 @@
+"""SQLite/PostgreSQL database lifecycle and compatibility helpers."""
+
+import re
+import sqlite3
+import time
+
+import click
+from .runtime import current_runtime, g
+
+
+def begin_write(database, attempts=5):
+    """以有限退避开始写事务，降低 SQLite 并发轮询时的锁冲突。"""
+    for attempt in range(max(1, attempts)):
+        try:
+            database.execute("BEGIN IMMEDIATE")
+            return
+        except Exception as exc:
+            database.rollback()
+            detail = str(exc).lower()
+            if not any(token in detail for token in ("locked", "busy", "deadlock", "serialization")):
+                raise
+            if attempt + 1 == attempts:
+                raise
+            time.sleep(0.1 * (attempt + 1))
+
+
+def _postgres_schema():
+    """将现有 SQLite DDL 转换为 PostgreSQL 可执行 DDL。"""
+    schema = SCHEMA.replace("COLLATE NOCASE", "")
+    schema = schema.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+    return re.sub(r"\bBLOB\b", "BYTEA", schema)
+
+
+class _PostgresConnection:
+    """把项目使用的问号占位符和少量 SQLite 语法适配到 psycopg。"""
+    def __init__(self, connection):
+        self._connection = connection
+
+    @staticmethod
+    def _translate(sql):
+        sql = sql.replace("BEGIN IMMEDIATE", "BEGIN")
+        ignore = "INSERT OR IGNORE" in sql
+        replace = "INSERT OR REPLACE" in sql
+        sql = sql.replace("INSERT OR IGNORE", "INSERT")
+        sql = sql.replace("GROUP_CONCAT(e.email)", "STRING_AGG(e.email, ',')")
+        sql = sql.replace("GROUP_CONCAT(", "STRING_AGG(")
+        sql = sql.replace("e.email=? COLLATE NOCASE", "LOWER(e.email)=LOWER(?)")
+        sql = sql.replace("CURRENT_TIMESTAMP", "to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')")
+        sql = sql.replace("COLLATE NOCASE", "")
+        sql = re.sub(r"INSERT OR REPLACE INTO settings", "INSERT INTO settings", sql, flags=re.I)
+        sql = re.sub(r"INSERT OR REPLACE INTO login_attempts", "INSERT INTO login_attempts", sql, flags=re.I)
+        sql = re.sub(r"INSERT OR REPLACE INTO auto_reply_poll_state", "INSERT INTO auto_reply_poll_state", sql, flags=re.I)
+        sql = sql.replace("?", "%s")
+        if ignore:
+            sql += " ON CONFLICT DO NOTHING"
+        if replace and "INSERT INTO settings" in sql:
+            sql += " ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value"
+        if "INSERT INTO login_attempts" in sql:
+            sql += " ON CONFLICT (client_key) DO UPDATE SET failures=EXCLUDED.failures, locked_until=EXCLUDED.locked_until"
+        if replace and "INSERT INTO auto_reply_poll_state" in sql:
+            sql += " ON CONFLICT (account_id) DO UPDATE SET next_poll_at=EXCLUDED.next_poll_at"
+        return sql
+
+    def execute(self, sql, params=()):
+        if sql.lstrip().upper().startswith("PRAGMA"):
+            raise RuntimeError("PostgreSQL 不支持 PRAGMA，请使用 information_schema")
+        # PostgreSQL 的普通 BEGIN 不会像 SQLite 一样锁定领取操作。
+        if sql.strip() == "BEGIN IMMEDIATE":
+            return self._connection.execute("SELECT pg_advisory_xact_lock(7351101)")
+        if sql.strip() == "BEGIN":
+            return self._connection.execute("SELECT pg_advisory_xact_lock(7351102)")
+        return self._connection.execute(self._translate(sql), params or None)
+
+    def executescript(self, script):
+        for statement in script.split(";"):
+            if statement.strip():
+                self.execute(statement)
+
+    def commit(self):
+        self._connection.commit()
+
+    def rollback(self):
+        self._connection.rollback()
+
+    def close(self):
+        self._connection.close()
+
+
+def _is_postgres(app):
+    """判断当前应用是否配置 PostgreSQL。"""
+    return bool(app.config.get("DATABASE_URL"))
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS login_attempts (
+    client_key TEXT PRIMARY KEY,
+    failures INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_import_requests (
+    idempotency_key TEXT PRIMARY KEY,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS integration_requests (
+    idempotency_key TEXT NOT NULL,
+    endpoint TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(idempotency_key, endpoint)
+);
+
+CREATE TABLE IF NOT EXISTS campaign_tokens (
+    token TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS integration_send_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL,
+    batch_id TEXT NOT NULL,
+    client_address TEXT NOT NULL,
+    job_count INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_integration_send_audit_time ON integration_send_audit(created_at);
+
+CREATE TABLE IF NOT EXISTS integration_webhooks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    url TEXT NOT NULL,
+    events TEXT NOT NULL DEFAULT '*',
+    secret TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS inbound_webhook_events (
+    source TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(source, event_id)
+);
+
+CREATE TABLE IF NOT EXISTS integration_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS integration_deliveries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER NOT NULL,
+    webhook_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_error TEXT NOT NULL DEFAULT '',
+    delivered_at TEXT,
+    UNIQUE(event_id, webhook_id),
+    FOREIGN KEY(event_id) REFERENCES integration_events(id) ON DELETE CASCADE,
+    FOREIGN KEY(webhook_id) REFERENCES integration_webhooks(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mail_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL,
+    email_address TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    smtp_host TEXT NOT NULL,
+    smtp_port INTEGER NOT NULL,
+    security TEXT NOT NULL CHECK(security IN ('ssl', 'starttls', 'none')),
+    imap_host TEXT NOT NULL DEFAULT '',
+    imap_port INTEGER NOT NULL DEFAULT 993,
+    imap_security TEXT NOT NULL DEFAULT 'ssl',
+    username TEXT NOT NULL,
+    encrypted_password TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS mail_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL,
+    recipients TEXT NOT NULL,
+    cc TEXT NOT NULL DEFAULT '',
+    bcc TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    is_html INTEGER NOT NULL DEFAULT 0,
+    scheduled_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued', 'sending', 'sent', 'failed', 'cancelled')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error_message TEXT NOT NULL DEFAULT '',
+    knowledge_snapshot TEXT NOT NULL DEFAULT '',
+    template_subject TEXT NOT NULL DEFAULT '',
+    template_body TEXT NOT NULL DEFAULT '',
+    knowledge_required INTEGER NOT NULL DEFAULT 1,
+    batch_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    sent_at TEXT,
+    FOREIGN KEY(account_id) REFERENCES mail_accounts(id) ON DELETE RESTRICT
+);
+
+CREATE INDEX IF NOT EXISTS idx_jobs_due ON mail_jobs(status, scheduled_at);
+
+CREATE TABLE IF NOT EXISTS inbox_summaries (
+    account_id INTEGER NOT NULL REFERENCES mail_accounts(id) ON DELETE CASCADE,
+    uid_validity BIGINT NOT NULL,
+    message_uid BIGINT NOT NULL,
+    content_hash TEXT NOT NULL,
+    result_json TEXT NOT NULL DEFAULT '',
+    claim_token TEXT NOT NULL DEFAULT '',
+    claimed_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(account_id, uid_validity, message_uid)
+);
+
+CREATE TABLE IF NOT EXISTS inbox_sync_state (
+    account_id BIGINT PRIMARY KEY REFERENCES mail_accounts(id) ON DELETE CASCADE,
+    uid_validity BIGINT NOT NULL DEFAULT 0,
+    last_uid BIGINT NOT NULL DEFAULT 0,
+    next_poll_at TEXT NOT NULL DEFAULT '',
+    claim_token TEXT NOT NULL DEFAULT '',
+    claimed_until TEXT NOT NULL DEFAULT '',
+    error_message TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS inbox_sync_messages (
+    account_id BIGINT NOT NULL REFERENCES mail_accounts(id) ON DELETE CASCADE,
+    uid_validity BIGINT NOT NULL,
+    message_uid BIGINT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT NOT NULL DEFAULT '',
+    claim_token TEXT NOT NULL DEFAULT '',
+    claimed_until TEXT NOT NULL DEFAULT '',
+    result_json TEXT NOT NULL,
+    PRIMARY KEY(account_id, uid_validity, message_uid)
+);
+CREATE INDEX IF NOT EXISTS idx_inbox_sync_due ON inbox_sync_messages(status,next_attempt_at);
+
+CREATE TABLE IF NOT EXISTS inbox_exports (
+    id TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'queued',
+    accounts_json TEXT NOT NULL,
+    account_index INTEGER NOT NULL DEFAULT 0,
+    before_uid BIGINT,
+    uid_validity BIGINT,
+    claim_token TEXT NOT NULL DEFAULT '',
+    claimed_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS inbox_export_items (
+    export_id TEXT NOT NULL REFERENCES inbox_exports(id) ON DELETE CASCADE,
+    account_id BIGINT NOT NULL,
+    uid_validity BIGINT NOT NULL,
+    message_uid BIGINT NOT NULL,
+    result_json TEXT NOT NULL,
+    PRIMARY KEY(export_id, account_id, uid_validity, message_uid)
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_inquiries (
+    recipient TEXT NOT NULL,
+    address_key TEXT NOT NULL,
+    job_id BIGINT NOT NULL UNIQUE,
+    PRIMARY KEY(recipient, address_key)
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_sender_inquiries (
+    account_id BIGINT NOT NULL REFERENCES mail_accounts(id) ON DELETE CASCADE,
+    recipient TEXT NOT NULL,
+    address_key TEXT NOT NULL,
+    job_id BIGINT NOT NULL UNIQUE,
+    PRIMARY KEY(account_id, recipient)
+);
+
+CREATE TABLE IF NOT EXISTS recipient_delivery_limits (
+    destination TEXT PRIMARY KEY,
+    account_id BIGINT NOT NULL REFERENCES mail_accounts(id) ON DELETE CASCADE,
+    owner TEXT NOT NULL DEFAULT '',
+    available_at DOUBLE PRECISION NOT NULL DEFAULT 0,
+    cooldown_seconds INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS outreach_deliveries (
+    job_id BIGINT NOT NULL,
+    recipient TEXT NOT NULL,
+    state TEXT NOT NULL,
+    PRIMARY KEY(job_id, recipient)
+);
+CREATE INDEX IF NOT EXISTS idx_outreach_recipient ON outreach_deliveries(recipient,state);
+
+CREATE TABLE IF NOT EXISTS knowledge_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_file TEXT NOT NULL DEFAULT '',
+    source_sheet TEXT NOT NULL DEFAULT '',
+    source_row INTEGER NOT NULL DEFAULT 0,
+    code TEXT NOT NULL DEFAULT '',
+    sequence_no TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT '',
+    price TEXT NOT NULL DEFAULT '',
+    area TEXT NOT NULL DEFAULT '',
+    agent_name TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    property_url TEXT NOT NULL DEFAULT '',
+    source_name TEXT NOT NULL DEFAULT '',
+    content_hash TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS reply_knowledge (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    question TEXT NOT NULL DEFAULT '',
+    answer TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+
+CREATE TABLE IF NOT EXISTS knowledge_emails (
+    record_id INTEGER NOT NULL,
+    email TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY(record_id, email),
+    FOREIGN KEY(record_id) REFERENCES knowledge_records(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_email ON knowledge_emails(email);
+
+CREATE TABLE IF NOT EXISTS internal_qa (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    external_id TEXT NOT NULL DEFAULT '',
+    question TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    scope_email TEXT NOT NULL DEFAULT '',
+    source_name TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_internal_qa_scope ON internal_qa(scope_email);
+
+CREATE TABLE IF NOT EXISTS internal_qa_import_requests (
+    idempotency_key TEXT PRIMARY KEY,
+    payload_hash TEXT NOT NULL,
+    response_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS internal_qa_backups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    snapshot_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS auto_reply_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL,
+    message_id TEXT NOT NULL,
+    thread_key TEXT NOT NULL DEFAULT '',
+    sender TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'received',
+    error_message TEXT NOT NULL DEFAULT '',
+    content_hash TEXT NOT NULL DEFAULT '',
+    evidence_json TEXT NOT NULL DEFAULT '',
+    received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    replied_at TEXT,
+    UNIQUE(account_id, message_id),
+    FOREIGN KEY(account_id) REFERENCES mail_accounts(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS auto_reply_dedup (
+    account_id INTEGER NOT NULL,
+    message_id TEXT NOT NULL,
+    deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(account_id, message_id),
+    FOREIGN KEY(account_id) REFERENCES mail_accounts(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS auto_reply_log_visibility (
+    sender TEXT PRIMARY KEY,
+    hidden_through_id BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS auto_reply_poll_state (
+    account_id INTEGER PRIMARY KEY,
+    next_poll_at TEXT NOT NULL,
+    FOREIGN KEY(account_id) REFERENCES mail_accounts(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS send_limits (
+    account_id INTEGER PRIMARY KEY REFERENCES mail_accounts(id) ON DELETE CASCADE,
+    day TEXT NOT NULL, used INTEGER NOT NULL, owner TEXT NOT NULL, available_at DOUBLE PRECISION NOT NULL,
+    last_recipient_key TEXT NOT NULL DEFAULT '', recipient_available_at DOUBLE PRECISION NOT NULL DEFAULT 0,
+    pending_recipient_key TEXT NOT NULL DEFAULT '', pending_recipient_delay INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS auto_reply_threads (
+    account_id INTEGER NOT NULL,
+    thread_key TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'new' CHECK(state IN ('new', 'processing', 'waiting_customer', 'paused', 'handoff')),
+    reply_count INTEGER NOT NULL DEFAULT 0,
+    manual_handoff INTEGER NOT NULL DEFAULT 0,
+    last_inbound_at TEXT,
+    last_replied_at TEXT,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(account_id, thread_key),
+    FOREIGN KEY(account_id) REFERENCES mail_accounts(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_auto_reply_thread ON auto_reply_messages(account_id, thread_key);
+
+CREATE TABLE IF NOT EXISTS external_inbound (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL,
+    thread_key TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    references_header TEXT NOT NULL DEFAULT '',
+    omitted_attachments INTEGER NOT NULL DEFAULT 0,
+    reply_job_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(account_id, message_id),
+    FOREIGN KEY(account_id, thread_key) REFERENCES auto_reply_threads(account_id, thread_key) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS external_attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    inbound_id INTEGER NOT NULL REFERENCES external_inbound(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    data BYTEA,
+    direction TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_external_attachments_inbound ON external_attachments(inbound_id);
+
+CREATE TABLE IF NOT EXISTS inbound_attachment_analysis (
+    inbound_id BIGINT PRIMARY KEY REFERENCES external_inbound(id) ON DELETE CASCADE,
+    result_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS attachment_parse_cache (
+    content_hash TEXT PRIMARY KEY,
+    result_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS rentflow_cases (
+    id TEXT PRIMARY KEY,
+    property_id TEXT NOT NULL,
+    account_id INTEGER NOT NULL REFERENCES mail_accounts(id) ON DELETE RESTRICT,
+    recipient TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'starting',
+    first_job_id BIGINT,
+    last_job_id BIGINT,
+    last_inbound_id BIGINT NOT NULL DEFAULT 0,
+    claim_token TEXT NOT NULL DEFAULT '',
+    ready_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_result TEXT NOT NULL DEFAULT '',
+    error_message TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_rentflow_cases_ready ON rentflow_cases(state,ready_at);
+CREATE TABLE IF NOT EXISTS mail_gateway_references (
+    account_id INTEGER NOT NULL REFERENCES mail_accounts(id) ON DELETE CASCADE,
+    gateway_id TEXT NOT NULL,
+    outbound_id TEXT NOT NULL,
+    PRIMARY KEY (account_id,gateway_id)
+);
+CREATE TABLE IF NOT EXISTS rentflow_turns (
+    conversation_key TEXT NOT NULL,
+    message_key TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    state_json TEXT NOT NULL,
+    result_json TEXT NOT NULL,
+    PRIMARY KEY (conversation_key,message_key),
+    UNIQUE (conversation_key,version)
+);
+CREATE TABLE IF NOT EXISTS rentflow_finance_cases (
+    case_id TEXT PRIMARY KEY,
+    conversation_key TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS rentflow_finance_outbox (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    ready_at TEXT NOT NULL DEFAULT '',
+    last_error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_rentflow_finance_due ON rentflow_finance_outbox(status,ready_at);
+CREATE TABLE IF NOT EXISTS rentflow_finance_refs (
+    message_id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    sender_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rentflow_finance_receipts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id TEXT NOT NULL UNIQUE,
+    case_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    data BLOB NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS mail_job_attachments (
+    job_id INTEGER NOT NULL REFERENCES mail_jobs(id) ON DELETE CASCADE,
+    attachment_id INTEGER NOT NULL REFERENCES external_attachments(id) ON DELETE RESTRICT,
+    PRIMARY KEY(job_id, attachment_id)
+);
+
+CREATE TABLE IF NOT EXISTS rentflow_case_progress (
+    conversation_key TEXT PRIMARY KEY,
+    last_message_key TEXT NOT NULL DEFAULT '',
+    case_id TEXT NOT NULL DEFAULT '',
+    property_id TEXT NOT NULL DEFAULT '',
+    account_id INTEGER,
+    recipient TEXT NOT NULL DEFAULT '',
+    current_stage TEXT NOT NULL DEFAULT 'quote',
+    stage_status TEXT NOT NULL DEFAULT 'in_progress',
+    overall_status TEXT NOT NULL DEFAULT 'active',
+    progress_percent INTEGER NOT NULL DEFAULT 0,
+    next_item TEXT NOT NULL DEFAULT '',
+    blocked_reason TEXT NOT NULL DEFAULT '',
+    handoff_reason TEXT NOT NULL DEFAULT '',
+    state_version INTEGER NOT NULL DEFAULT 0,
+    last_inbound_id BIGINT NOT NULL DEFAULT 0,
+    quote_status TEXT NOT NULL DEFAULT 'pending',
+    rental_status TEXT NOT NULL DEFAULT 'pending',
+    guarantee_status TEXT NOT NULL DEFAULT 'pending',
+    bills_status TEXT NOT NULL DEFAULT 'pending',
+    video_status TEXT NOT NULL DEFAULT 'pending',
+    door_sign_video_status TEXT NOT NULL DEFAULT 'pending',
+    tip_bills_status TEXT NOT NULL DEFAULT 'pending',
+    tip_video_status TEXT NOT NULL DEFAULT 'pending',
+    payment_status TEXT NOT NULL DEFAULT 'pending',
+    payment_receipt_status TEXT NOT NULL DEFAULT 'pending',
+    quote_amount NUMERIC(12,2),
+    quote_currency TEXT NOT NULL DEFAULT '',
+    rental_value INTEGER,
+    guarantee_type TEXT NOT NULL DEFAULT '',
+    tip_bills_amount NUMERIC(10,2),
+    tip_video_amount NUMERIC(10,2),
+    tip_total NUMERIC(10,2) NOT NULL DEFAULT 0,
+    payment_method TEXT NOT NULL DEFAULT '',
+    payment_receipt_id BIGINT,
+    payment_notified_at TEXT NOT NULL DEFAULT '',
+    payment_paid_at TEXT NOT NULL DEFAULT '',
+    receipt_received_at TEXT NOT NULL DEFAULT '',
+    last_turn_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS rentflow_case_artifacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_key TEXT NOT NULL,
+    case_id TEXT NOT NULL DEFAULT '',
+    artifact_type TEXT NOT NULL CHECK(artifact_type IN
+        ('utility_bill','internet_bill','garbage_bill','video','door_sign_video','payment_receipt')),
+    stage TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN
+        ('pending','requested','in_progress','received','blocked','not_required')),
+    branch TEXT NOT NULL DEFAULT '' CHECK(branch IN
+        ('','direct','tip_required','tip_negotiating','tip_agreed','refused_even_with_tip','county_backup','manual')),
+    branch_note TEXT NOT NULL DEFAULT '',
+    tip_amount NUMERIC(10,2),
+    tip_status TEXT NOT NULL DEFAULT 'none' CHECK(tip_status IN ('none','negotiating','agreed','refused')),
+    evidence TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    attachment_id BIGINT,
+    file_name TEXT NOT NULL DEFAULT '',
+    received_at TEXT NOT NULL DEFAULT '',
+    verified INTEGER NOT NULL DEFAULT 0,
+    verified_by TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(conversation_key, artifact_type)
+);
+CREATE INDEX IF NOT EXISTS idx_rentflow_artifacts_case
+    ON rentflow_case_artifacts(conversation_key, status);
+
+CREATE TABLE IF NOT EXISTS rentflow_case_progress_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_key TEXT NOT NULL,
+    case_id TEXT NOT NULL DEFAULT '',
+    event_type TEXT NOT NULL,
+    item TEXT NOT NULL DEFAULT '',
+    artifact_type TEXT NOT NULL DEFAULT '',
+    old_status TEXT NOT NULL DEFAULT '',
+    new_status TEXT NOT NULL DEFAULT '',
+    old_value TEXT NOT NULL DEFAULT '',
+    new_value TEXT NOT NULL DEFAULT '',
+    old_branch TEXT NOT NULL DEFAULT '',
+    new_branch TEXT NOT NULL DEFAULT '',
+    evidence TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT 'ai',
+    turn_version INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_rentflow_progress_events_case
+    ON rentflow_case_progress_events(conversation_key, created_at);
+
+CREATE TABLE IF NOT EXISTS mail_intent_analyses (
+    id TEXT PRIMARY KEY,
+    input_hash TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL,
+    claim_token TEXT NOT NULL DEFAULT '',
+    claimed_until TEXT NOT NULL DEFAULT '',
+    result_json TEXT NOT NULL DEFAULT '',
+    error_code TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS rentflow_progress_analysis_applies (
+    conversation_key TEXT NOT NULL,
+    artifact_type TEXT NOT NULL,
+    analysis_id TEXT NOT NULL,
+    analysis_updated_at TEXT NOT NULL DEFAULT '',
+    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (conversation_key, artifact_type)
+);
+"""
+
+
+def get_db():
+    """获取当前 任务执行上下文复用的数据库连接。"""
+    if "db" not in g:
+        if _is_postgres(current_runtime):
+            try:
+                import psycopg
+                from psycopg.rows import dict_row
+                g.db = _PostgresConnection(psycopg.connect(
+                    current_runtime.config["DATABASE_URL"], row_factory=dict_row,
+                    connect_timeout=10,
+                ))
+            except ImportError as exc:
+                raise RuntimeError("使用 PostgreSQL 需要安装 psycopg[binary]") from exc
+        else:
+            g.db = sqlite3.connect(
+                current_runtime.config["DATABASE"],
+                detect_types=sqlite3.PARSE_DECLTYPES,
+                timeout=max(1, current_runtime.config.get("DB_BUSY_TIMEOUT_MS", 60000) / 1000),
+            )
+            g.db.row_factory = sqlite3.Row
+            g.db.execute("PRAGMA foreign_keys = ON")
+            g.db.execute("PRAGMA journal_mode = WAL")
+            g.db.execute(f"PRAGMA busy_timeout = {int(current_runtime.config.get('DB_BUSY_TIMEOUT_MS', 60000))}")
+            g.db.execute("PRAGMA synchronous = NORMAL")
+    return g.db
+
+
+def close_db(_error=None):
+    """在请求结束时关闭当前上下文的数据库连接。"""
+    database = g.pop("db", None)
+    if database is not None:
+        database.close()
+
+
+def init_db():
+    """创建表结构、迁移旧字段并初始化知识库。"""
+    database = get_db()
+    if _is_postgres(current_runtime):
+        database.execute("SELECT pg_advisory_xact_lock(7351103)")
+    database.executescript(_postgres_schema() if _is_postgres(current_runtime) else SCHEMA)
+    if _is_postgres(current_runtime):
+        def columns_for(table):
+            rows = database.execute(
+                "SELECT column_name AS name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=?",
+                (table,),
+            ).fetchall()
+            return {row["name"] for row in rows}
+    else:
+        def columns_for(table):
+            return {row["name"] for row in database.execute(f"PRAGMA table_info({table})")}
+    for table, fields in {
+        "auto_reply_poll_state": ("last_error_at",),
+        "mail_jobs": ("outbound_id", "failed_at", "external_case_id", "external_thread_key", "reply_to_id", "references_header"),
+        "auto_reply_threads": ("peer", "expected_id", "pending_id", "external_case_id"),
+        "auto_reply_messages": ("question", "reply_body", "parent_id", "outbound_id", "failed_at", "evidence_json", "model_config_hash"),
+    }.items():
+        present = columns_for(table)
+        for field in fields:
+            if field not in present:
+                database.execute(f"ALTER TABLE {table} ADD COLUMN {field} TEXT NOT NULL DEFAULT ''")
+    columns = columns_for("mail_jobs")
+    limit_columns = columns_for("send_limits")
+    for name, definition in {
+        "last_recipient_key": "TEXT NOT NULL DEFAULT ''",
+        "recipient_available_at": "DOUBLE PRECISION NOT NULL DEFAULT 0",
+        "pending_recipient_key": "TEXT NOT NULL DEFAULT ''",
+        "pending_recipient_delay": "INTEGER NOT NULL DEFAULT 0",
+    }.items():
+        if name not in limit_columns:
+            database.execute(f"ALTER TABLE send_limits ADD COLUMN {name} {definition}")
+    if "manual_handoff" not in columns_for("auto_reply_threads"):
+        database.execute("ALTER TABLE auto_reply_threads ADD COLUMN manual_handoff INTEGER NOT NULL DEFAULT 0")
+    account_columns = columns_for("mail_accounts")
+    if "imap_host" not in account_columns:
+        database.execute("ALTER TABLE mail_accounts ADD COLUMN imap_host TEXT NOT NULL DEFAULT ''")
+    if "imap_port" not in account_columns:
+        database.execute("ALTER TABLE mail_accounts ADD COLUMN imap_port INTEGER NOT NULL DEFAULT 993")
+    if "imap_security" not in account_columns:
+        database.execute("ALTER TABLE mail_accounts ADD COLUMN imap_security TEXT NOT NULL DEFAULT 'ssl'")
+    if "knowledge_snapshot" not in columns:
+        database.execute("ALTER TABLE mail_jobs ADD COLUMN knowledge_snapshot TEXT NOT NULL DEFAULT ''")
+    if "template_subject" not in columns:
+        database.execute("ALTER TABLE mail_jobs ADD COLUMN template_subject TEXT NOT NULL DEFAULT ''")
+    if "template_body" not in columns:
+        database.execute("ALTER TABLE mail_jobs ADD COLUMN template_body TEXT NOT NULL DEFAULT ''")
+    if "knowledge_required" not in columns:
+        database.execute("ALTER TABLE mail_jobs ADD COLUMN knowledge_required INTEGER NOT NULL DEFAULT 1")
+    if "batch_id" not in columns:
+        database.execute("ALTER TABLE mail_jobs ADD COLUMN batch_id TEXT NOT NULL DEFAULT ''")
+    if "started_at" not in columns:
+        database.execute("ALTER TABLE mail_jobs ADD COLUMN started_at TEXT")
+    if "account_pool" not in columns:
+        database.execute("ALTER TABLE mail_jobs ADD COLUMN account_pool INTEGER NOT NULL DEFAULT 0")
+    if "scheduled_inquiry" not in columns:
+        database.execute("ALTER TABLE mail_jobs ADD COLUMN scheduled_inquiry INTEGER NOT NULL DEFAULT 0")
+    if "campaign_send" not in columns:
+        database.execute("ALTER TABLE mail_jobs ADD COLUMN campaign_send INTEGER NOT NULL DEFAULT 0")
+    # Preserve coverage from the old shared queue before any worker can claim it.
+    database.execute("""UPDATE mail_jobs SET account_pool=0
+                        WHERE scheduled_inquiry=1 AND status='queued' AND attempts=0""")
+    database.execute("""INSERT INTO scheduled_sender_inquiries(account_id,recipient,address_key,job_id)
+                        SELECT j.account_id,s.recipient,s.address_key,s.job_id
+                        FROM scheduled_inquiries s JOIN mail_jobs j ON j.id=s.job_id
+                        WHERE 1=1 ON CONFLICT DO NOTHING""")
+    database.execute("""UPDATE mail_jobs SET status='cancelled',error_message='已合并同一发件邮箱和收件邮箱的重复自动任务'
+                        WHERE scheduled_inquiry=1 AND status='queued' AND attempts=0
+                        AND EXISTS (SELECT 1 FROM scheduled_sender_inquiries s
+                                    WHERE s.account_id=mail_jobs.account_id
+                                    AND s.recipient=LOWER(mail_jobs.recipients) AND s.job_id<>mail_jobs.id)
+                        AND NOT EXISTS (SELECT 1 FROM scheduled_sender_inquiries s WHERE s.job_id=mail_jobs.id)""")
+    knowledge_columns = columns_for("knowledge_records")
+    qa_columns = columns_for("internal_qa")
+    if "external_id" not in qa_columns:
+        database.execute("ALTER TABLE internal_qa ADD COLUMN external_id TEXT NOT NULL DEFAULT ''")
+    database.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_internal_qa_external_id ON internal_qa(external_id) WHERE external_id<>''")
+    if "content_hash" not in knowledge_columns:
+        database.execute("ALTER TABLE knowledge_records ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''")
+    database.execute("CREATE INDEX IF NOT EXISTS idx_knowledge_content_hash ON knowledge_records(content_hash)")
+    auto_reply_columns = columns_for("auto_reply_messages")
+    if "retry_count" not in auto_reply_columns:
+        database.execute("ALTER TABLE auto_reply_messages ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
+    if "next_retry_at" not in auto_reply_columns:
+        database.execute("ALTER TABLE auto_reply_messages ADD COLUMN next_retry_at TEXT")
+    if "content_hash" not in auto_reply_columns:
+        database.execute("ALTER TABLE auto_reply_messages ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''")
+    database.execute("CREATE INDEX IF NOT EXISTS idx_auto_reply_content ON auto_reply_messages(account_id, content_hash)")
+    # 启动 Web/诊断进程不能重新领取其他 worker 正在发送的任务。
+    from .outreach_quota import migrate_history
+    migrate_history(database)
+    from .account_audit import install
+    install(database, postgres=_is_postgres(current_runtime))
+    database.commit()  # Seed imports open their own write transaction.
+    from .knowledge import seed_if_empty
+    seed_if_empty(database)
+    database.commit()
+
+
+@click.command("init-db")
+def init_db_command():
+    """执行 init-db 命令初始化数据库。"""
+    init_db()
+    click.echo("数据库初始化完成。")
+
+
+def init_app(app):
+    """把数据库清理和 CLI 命令注册到 运行时。"""
+    app.cli.add_command(init_db_command)
+    from .account_audit import binding_lock_command
+    app.cli.add_command(binding_lock_command)

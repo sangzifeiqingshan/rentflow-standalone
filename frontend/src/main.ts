@@ -1,0 +1,33 @@
+import {createApp} from 'vue'
+import {createPinia} from 'pinia'
+import {createRouter,createWebHistory} from 'vue-router'
+import {ElButton,ElIcon,ElTag,ElAvatar,ElBreadcrumb,ElBreadcrumbItem,ElMenu,ElMenuItem,ElSubMenu,ElTable,ElTableColumn,ElEmpty,ElForm,ElFormItem,ElInput,ElSelect,ElOption,ElCheckbox,ElPagination,ElAlert,ElDialog,ElConfigProvider} from 'element-plus'
+import 'element-plus/theme-chalk/base.css'
+import 'element-plus/es/components/button/style/css'
+import 'element-plus/es/components/icon/style/css'
+import 'element-plus/es/components/tag/style/css'
+import 'element-plus/es/components/avatar/style/css'
+import 'element-plus/es/components/breadcrumb/style/css'
+import 'element-plus/es/components/breadcrumb-item/style/css'
+import 'element-plus/es/components/menu/style/css'
+import 'element-plus/es/components/menu-item/style/css'
+import 'element-plus/es/components/sub-menu/style/css'
+import 'element-plus/es/components/table/style/css'
+import 'element-plus/es/components/table-column/style/css'
+import 'element-plus/es/components/empty/style/css'
+import 'element-plus/es/components/form/style/css'
+import 'element-plus/es/components/form-item/style/css'
+import 'element-plus/es/components/input/style/css'
+import 'element-plus/es/components/select/style/css'
+import 'element-plus/es/components/option/style/css'
+import 'element-plus/es/components/checkbox/style/css'
+import 'element-plus/es/components/pagination/style/css'
+import 'element-plus/es/components/alert/style/css'
+import 'element-plus/es/components/dialog/style/css'
+import App from './App.vue'
+const Workspace=()=>import('./Workspace.vue')
+import './style.css'
+const router=createRouter({history:createWebHistory(),routes:[{path:'/inbox',beforeEnter:to=>to.query.uid?true:{path:'/inbox/follow-up',query:to.query},component:Workspace},{path:'/inbox/sent',redirect:'/inbox/follow-up'},{path:'/compose',redirect:'/quick-send'},{path:'/:pathMatch(.*)*',component:Workspace}]})
+const app=createApp(App).use(createPinia()).use(router)
+for(const component of [ElButton,ElIcon,ElTag,ElAvatar,ElBreadcrumb,ElBreadcrumbItem,ElMenu,ElMenuItem,ElSubMenu,ElTable,ElTableColumn,ElEmpty,ElForm,ElFormItem,ElInput,ElSelect,ElOption,ElCheckbox,ElPagination,ElAlert,ElDialog,ElConfigProvider])app.component(component.name!,component)
+app.mount('#app')

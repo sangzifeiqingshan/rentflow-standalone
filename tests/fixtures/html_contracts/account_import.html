@@ -1,0 +1,45 @@
+{% extends 'base.html' %}
+{% block title %}一键导入邮箱 · MailPilot{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><h1>一键导入邮箱</h1><p class="muted">系统会逐个测试 SMTP 登录和 IMAP 收件箱访问，两项均通过后自动绑定。</p></div>
+</header>
+
+<form class="panel form-panel" method="post" enctype="multipart/form-data" data-account-import>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label class="file-label">邮箱配置文件
+    <input type="file" name="file" accept=".csv,.xlsx" required aria-describedby="account-import-format">
+  </label>
+  <div class="info-box" id="account-import-format">
+    <strong>文件格式</strong>
+    <span>支持 CSV 和 Excel。基本表头为「邮箱地址、密码、Mailcow 服务器」。Excel 读取第一个工作表，密码列请设为文本。</span>
+    <span>服务器不同可分别写「SMTP 服务器、IMAP 服务器」。还可添加「SMTP 端口、SMTP 加密、IMAP 端口、IMAP 加密、备注、发件人显示名」。</span>
+    <span>端口和加密都留空时，SMTP 使用 587 / STARTTLS，IMAP 使用 993 / SSL/TLS。每次最多 {{ max_accounts }} 个邮箱，已绑定的邮箱会跳过。</span>
+  </div>
+  <div class="form-actions">
+    <a class="button ghost" href="{{ url_for('main.accounts') }}">返回邮箱列表</a>
+    <button class="button primary send-now" type="submit" aria-live="polite">导入并测试连接</button>
+  </div>
+</form>
+
+{% if results %}
+<section class="panel form-panel top-gap" aria-label="导入结果">
+  <h2>导入结果</h2>
+  <div class="account-import-table">
+    <table>
+      <thead><tr><th scope="col">行号</th><th scope="col">邮箱</th><th scope="col">SMTP</th><th scope="col">IMAP</th><th scope="col">结果</th></tr></thead>
+      <tbody>
+        {% for row in results %}
+        <tr>
+          <td>{{ row.line }}</td><td>{{ row.email_address or '—' }}</td>
+          <td>{{ (row.smtp or '通过') if 'smtp' in row else '—' }}</td>
+          <td>{{ (row.imap or '通过') if 'imap' in row else '—' }}</td>
+          <td>{{ row.status }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

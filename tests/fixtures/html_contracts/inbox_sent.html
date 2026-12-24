@@ -1,0 +1,16 @@
+{% extends 'base.html' %}
+{% block title %}我方已发送 · MailPilot{% endblock %}
+{% block content %}
+<h1>我方已发送邮件</h1>
+<p class="muted">这里读取系统保存的发送任务和自动回复，包括首封邮件及后续回复；SMTP已接收不保证进入对方收件箱。邮箱客户端手动发送、且未同步进本系统的邮件不在此列表。HTML正文以安全文本形式展示。</p>
+<form method="get"><label>发件邮箱<select name="account_id">{% for item in accounts %}<option value="{{ item.id }}" {{ 'selected' if account and account.id == item.id }}>{{ item.email_address }}</option>{% endfor %}</select></label><button>查看</button></form>
+<a href="{{ url_for('main.inbox', account_id=account.id) if account else url_for('main.inbox') }}">返回收件箱</a>
+{% for row in rows %}<details class="panel"><summary>{{ local_time(row.sent_at) }} · {{ row.recipient }} · {{ row.subject }}</summary>
+<p>{{ '自动回复' if row.kind == 'auto' else '发送任务' }} · Message-ID：{{ row.outbound_id or '未保存' }}</p>
+<div class="inbox-body">{{ row.body }}</div></details>{% else %}<p>该邮箱暂无系统记录的已发送邮件。</p>{% endfor %}
+{% if pages > 1 %}<nav class="form-actions">
+{% if page > 1 %}<a href="{{ url_for('main.inbox_sent', account_id=account.id, page=page-1) }}">上一页</a>{% endif %}
+<span>{{ page }} / {{ pages }}</span>
+{% if page < pages %}<a href="{{ url_for('main.inbox_sent', account_id=account.id, page=page+1) }}">下一页</a>{% endif %}
+</nav>{% endif %}
+{% endblock %}

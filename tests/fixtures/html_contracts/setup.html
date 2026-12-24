@@ -1,0 +1,16 @@
+{% extends 'base.html' %}
+{% block title %}初始化 · MailPilot{% endblock %}
+{% block content %}
+<section class="auth-card">
+  <div class="auth-logo">MP</div>
+  <p class="eyebrow">首次使用</p>
+  <h1>创建管理员密码</h1>
+  <p class="muted">这个后台可以绑定邮箱并发送邮件，请使用强密码保护它。</p>
+  <form method="post" class="stack-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>管理员密码<input type="password" name="password" minlength="8" required autofocus autocomplete="new-password"></label>
+    <label>确认密码<input type="password" name="confirm" minlength="8" required autocomplete="new-password"></label>
+    <button class="button primary full" type="submit">完成初始化</button>
+  </form>
+</section>
+{% endblock %}

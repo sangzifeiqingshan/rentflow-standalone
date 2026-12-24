@@ -1,0 +1,64 @@
+{% extends 'base.html' %}
+{% block title %}房源知识库 · MailPilot{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><p class="eyebrow">数据中心</p><h1>房源知识库</h1><p class="muted">按邮箱索引房源信息，发送前自动匹配并生成个性化内容。</p></div>
+</header>
+<section class="knowledge-summary" data-knowledge-version="{{ knowledge_version }}">
+  <article><strong>{{ record_count }}</strong><span>条房源记录</span></article>
+  <article><strong>{{ email_count }}</strong><span>个邮箱索引</span></article>
+  <form method="post" enctype="multipart/form-data" class="import-box"
+        data-knowledge-upload-limit="{{ config.KNOWLEDGE_MAX_CONTENT_LENGTH }}" data-limit-label="{{ knowledge_upload_limit }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% if preview_token is defined %}<input type="hidden" name="preview_token" value="{{ preview_token }}">{% endif %}
+    <label class="file-label">选择知识库文件（可多选）<input type="file" name="workbook" accept=".xlsx,.csv,.json" multiple {{ '' if preview_token is defined else 'required' }}></label>
+    <label>导入方式<select name="mode"><option value="replace">覆盖导入（替换现有数据）</option><option value="append" {{ 'selected' if preview_mode == 'append' }}>追加导入（保留现有数据）</option></select></label>
+    <button class="button ghost" type="submit" name="preview" value="1">预览导入</button>
+    <button class="button primary" type="submit">确认导入</button>
+    <small id="knowledge-upload-help">支持 .xlsx、.csv、.json，可一次选择多个文件。单次上传总上限 {{ knowledge_upload_limit }}。超出时可分批追加导入。</small>
+  </form>
+</section>
+<script>
+  (() => {
+    const page = document.querySelector('[data-knowledge-version]');
+    if (!page) return;
+    const initialVersion = page.dataset.knowledgeVersion;
+    window.setInterval(async () => {
+      try {
+        const response = await fetch('{{ url_for("main.knowledge_status") }}', {cache: 'no-store'});
+        if (!response.ok) return;
+        const data = await response.json();
+        if (String(data.version) !== initialVersion) window.location.reload();
+      } catch (_) {}
+    }, 2000);
+  })();
+</script>
+{% if preview_records is defined and preview_records %}
+<section class="panel">
+  <h2>导入预览</h2>
+  <p>已识别 {{ preview_records|length }} 条记录，其中 {{ preview_records|rejectattr('emails')|list|length }} 条没有可用邮箱。下方最多预览 50 条，点击「确认导入」提交。</p>
+  <div class="table-wrap"><table><thead><tr><th>地址</th><th>价格 / 面积</th><th>中介</th><th>邮箱</th></tr></thead><tbody>
+  {% for row in preview_records[:50] %}<tr><td>{{ row.address or '—' }}</td><td>{{ row.price or '—' }} / {{ row.area or '—' }}</td><td>{{ row.agent_name or '—' }}</td><td>{{ row.emails|join(', ') if row.emails else '无可用邮箱' }}</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endif %}
+<section class="panel">
+{% if records %}<div class="table-wrap"><table><thead><tr><th>地址</th><th>价格 / 面积</th><th>中介 / 电话</th><th>邮箱索引</th><th>房源网址</th><th>操作</th></tr></thead><tbody>
+{% for row in records %}<tr>
+  <td><span class="subject">{{ row.address or '—' }}</span><small class="block">{{ row.source_name }}</small></td>
+  <td>{{ row.price or '—' }}<small class="block">{{ row.area or '—' }}</small></td>
+  <td>{{ row.agent_name or '—' }}<small class="block">{{ row.phone or '—' }}</small></td>
+  <td class="knowledge-emails">{{ row.emails or '无可用邮箱' }}</td>
+  <td>{% if row.property_url %}<a href="{{ row.property_url }}" target="_blank" rel="noopener">打开房源 ↗</a>{% else %}—{% endif %}</td>
+  <td><form method="post" action="{{ url_for('main.knowledge_delete', record_id=row.id) }}" data-confirm="确定删除这条知识库记录吗？删除前会自动备份。"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button tiny ghost" type="submit">删除</button></form></td>
+</tr>{% endfor %}
+</tbody></table></div>{% else %}<div class="empty"><div>⌕</div><h3>知识库为空</h3><p>上传包含房源或邮箱信息的文件开始导入。</p></div>{% endif %}
+</section>
+{% if page_count > 1 %}
+<nav class="form-actions" aria-label="房源分页">
+  {% if page > 1 %}<a class="button secondary" href="{{ url_for('main.knowledge', page=page - 1) }}">上一页</a>{% endif %}
+  <span>第 {{ page }} / {{ page_count }} 页</span>
+  {% if page < page_count %}<a class="button secondary" href="{{ url_for('main.knowledge', page=page + 1) }}">下一页</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

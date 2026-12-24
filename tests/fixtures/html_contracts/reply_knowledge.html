@@ -1,0 +1,25 @@
+{% extends 'base.html' %}
+{% block title %}内部知识库 · MailPilot{% endblock %}
+{% macro fields(row={}) %}
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input type="hidden" name="action" value="save">
+<input type="hidden" name="id" value="{{ row.id or '' }}">
+<label>标题<input name="title" value="{{ row.title or '' }}" maxlength="200" required></label>
+<label>相关问题（建议同时填写英文关键词，便于匹配英文来信）<textarea name="question" maxlength="2000">{{ row.question or '' }}</textarea></label>
+<label>参考答案<textarea name="answer" maxlength="12000" required>{{ row.answer or '' }}</textarea></label>
+<label>分类<input name="category" value="{{ row.category or '' }}" maxlength="100"></label>
+<label><input type="checkbox" name="enabled" value="1" {% if not row or row.enabled %}checked{% endif %}>启用</label>
+<button type="submit">保存</button>
+{% endmacro %}
+{% block content %}
+<h1>内部知识库</h1>
+<p class="muted">共 {{ total }} 条。用于客户回信的相关事实参考，不替代房源库或业务规则。请勿录入密码、凭据或不应透露给客户的信息。</p>
+<section class="card"><h2>新增参考知识</h2><form method="post">{{ fields() }}</form></section>
+<section class="card"><h2>追加导入</h2>
+<p>支持 UTF-8 CSV、XLSX、JSON、TXT、Markdown，最大2MB、每批最多1000条。表格列：标题、问题、答案、分类、启用（1/0）；也支持 title/question/answer/category/enabled。TXT/Markdown 每文件生成一条知识。完全相同的记录会跳过。</p>
+<form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="import"><input type="file" name="file" accept=".csv,.xlsx,.json,.txt,.md" required><button>导入</button></form></section>
+{% for row in rows %}<section class="card"><details><summary>#{{ row.id }} · {{ row.title }} · {{ '已启用' if row.enabled else '已停用' }}</summary><form method="post">{{ fields(row) }}</form>
+<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="{{ row.id }}"><button class="danger" onclick="return confirm('确认删除这条参考知识？')">删除</button></form></details></section>{% endfor %}
+{% if page > 1 %}<a href="{{ url_for('main.reply_knowledge', page=page-1) }}">上一页</a>{% endif %}
+{% if page*50 < total %}<a href="{{ url_for('main.reply_knowledge', page=page+1) }}">下一页</a>{% endif %}
+{% endblock %}

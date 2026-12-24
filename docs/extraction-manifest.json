@@ -1,0 +1,554 @@
+{
+  "source_repository": "https://gitee.com/hanzhou203911/11.git",
+  "source_branch": "lcl",
+  "source_commit": "df5ff5260bdef1bd4b7bd472e610eed2befe3cc9",
+  "snapshot_includes_working_tree_changes": true,
+  "source_working_tree_files": [
+    "email_system/__init__.py",
+    "email_system/rentflow_progress.py",
+    "tests/test_app.py",
+    "tests/test_rentflow_progress.py"
+  ],
+  "files": [
+    {
+      "path": "app.py",
+      "source_sha256": "5283ebd2fbe726e39fb69f67115ce0eeba1f6c1ce90272a5a1b774c785924b52"
+    },
+    {
+      "path": "asgi.py",
+      "source_sha256": "6f88aed340641a8a9b7f83588d8b9dfcad8913aded048213ff4b8b31022ac9c9"
+    },
+    {
+      "path": "compose.separated.yaml",
+      "source_sha256": "b0ad25af4dab965010ca6783afc246803ac9401a000c265676761efded11347a"
+    },
+    {
+      "path": "compose.yaml",
+      "source_sha256": "e4ab6e63016317ca357e179d3e9f64024eac5c93698dd90cc6cd9500afa06758"
+    },
+    {
+      "path": "Dockerfile",
+      "source_sha256": "4dda0d48e7d1651f2049c70844e9dd7759eede524203325bba05f328cd09e39f"
+    },
+    {
+      "path": "email_system/__init__.py",
+      "source_sha256": "fd76333547685e52ddc53cb76b8e7d234a40f0794c9a0a5d9e52f6234e8247ec"
+    },
+    {
+      "path": "email_system/account_audit.py",
+      "source_sha256": "863e0233c3e63425eb01105e4a90a22c92dd191f51105e31ffc93f9023696dcc"
+    },
+    {
+      "path": "email_system/account_import.py",
+      "source_sha256": "d71801acdbea4eb59dab21ff6b8c4fcbf944250b5d4a3ca4c2d2f912d2e25dd0"
+    },
+    {
+      "path": "email_system/attachment_detection.py",
+      "source_sha256": "2b898e31928aa8f44cc535868ad39a8d1a6f04eb7b7c8fb236592fce5e422a2b"
+    },
+    {
+      "path": "email_system/attachment_parser.py",
+      "source_sha256": "71a93f87f6c84646978bb49c462e74dfc9818f314e74473c34a1b8c046da9e21"
+    },
+    {
+      "path": "email_system/attachment_text.py",
+      "source_sha256": "176748d52365d35ba7666e916e8392ee083cfde9e185a722388a3dcb57e9642e"
+    },
+    {
+      "path": "email_system/auto_reply.py",
+      "source_sha256": "3946446171b1f98c5a3fb0ea4111c1835bbdd21cfeee5c0250a7f8c8a9e6cc02"
+    },
+    {
+      "path": "email_system/celery_app.py",
+      "source_sha256": "0fc65402135924353e864ae55e23aef396edea55ea0b57b7a91f85beab957d39"
+    },
+    {
+      "path": "email_system/contact_timezone.py",
+      "source_sha256": "6f5ec8e46940a48280f7accf1dc97048c4c6ac1cb13569b360851ccf8d63ee70"
+    },
+    {
+      "path": "email_system/database_config.py",
+      "source_sha256": "0b7481116d72d7e215f6088ffae97b824d57525c0f55946a2bd5bf2a8755939f"
+    },
+    {
+      "path": "email_system/db.py",
+      "source_sha256": "5adccc762542d95def2bef64d0ccfa85581fc03b74c5cea7466f0812197af32c"
+    },
+    {
+      "path": "email_system/events.py",
+      "source_sha256": "d5feb7aea0ccd383da9e6d6d5ce4eee761ee924628a721372be0223a924ed69a"
+    },
+    {
+      "path": "email_system/external_mail.py",
+      "source_sha256": "c8da6910ec0574e46def2ee32d1d4713dc759ea2b114bb60243a292f7a037634"
+    },
+    {
+      "path": "email_system/follow_up.py",
+      "source_sha256": "9508834b2aec8c53cb5620cfe52f292d16e7636faaf044a2e433abaa6178955d"
+    },
+    {
+      "path": "email_system/http_api.py",
+      "source_sha256": "1902214e65cbaba74e11b0a5f595f1a064868c921b6ebcf53778751430bf669f"
+    },
+    {
+      "path": "email_system/inbox.py",
+      "source_sha256": "dcd4002346a05562603da3254a7d87fa5e1188d7893870533ef51da77ab0e5fa"
+    },
+    {
+      "path": "email_system/inbox_export.py",
+      "source_sha256": "d58db04eaedb3aebf986752c535f264c08039c1eb857481c0ca0a00f59686d74"
+    },
+    {
+      "path": "email_system/inbox_summary.py",
+      "source_sha256": "ed9b0581a14bad8453cda7cc5213b69c8641eb6c4460702cd7fa1f3065c6b959"
+    },
+    {
+      "path": "email_system/inbox_sync.py",
+      "source_sha256": "fb30b84a029f7b32b363e7fc4a468d2e7bf7b2c9795d649a11932eec9bd35b55"
+    },
+    {
+      "path": "email_system/intent_analysis.py",
+      "source_sha256": "2dfce9dab2202a1a6165fc7207d0cdff96d9e19a260f2051c9acbdd005e0eb0d"
+    },
+    {
+      "path": "email_system/intent_api.py",
+      "source_sha256": "b921f14fa26997728417a91446046866008051dba7659ead0b244e94741326e9"
+    },
+    {
+      "path": "email_system/intent_progress.py",
+      "source_sha256": "a15786c1fcc6a9897ff77e1c607f710e517906f05891660f3431945d7e706a97"
+    },
+    {
+      "path": "email_system/knowledge.py",
+      "source_sha256": "10d7ab86525d6a6a96cbf492e25a05f5079dac7f34acb9e4b510cb2bcda60028"
+    },
+    {
+      "path": "email_system/limits.py",
+      "source_sha256": "7a6ad3a9b9511773851b250b6e02f0f2dc24fa0e1fdf89359fc316e7717dd3b8"
+    },
+    {
+      "path": "email_system/mail_history.py",
+      "source_sha256": "254d25b5015cefe6c1c031ff8fbef454cf9a37ba791c53b6dd16841455465bb0"
+    },
+    {
+      "path": "email_system/mailer.py",
+      "source_sha256": "a6830d41cb6aabcdafd2cf4c3f64bd8ebca6c905aba3a97171edf60f14e98b0c"
+    },
+    {
+      "path": "email_system/maintenance.py",
+      "source_sha256": "30a63dcca54b470c53e9ed9224bb385e8f84e168afea861f9a77ee767cad4ea4"
+    },
+    {
+      "path": "email_system/model_recovery.py",
+      "source_sha256": "9ce0534834bae09bfd3d0ed6204d55d72cd540a2feaa319e862ec513f1689ebe"
+    },
+    {
+      "path": "email_system/monitor.py",
+      "source_sha256": "ca15df566d0e2c4b45f5b5355fbcbb9f65e58dfb511ca645fe1fce59f7fce0b2"
+    },
+    {
+      "path": "email_system/notifier.py",
+      "source_sha256": "d59f8e1ed7cf636af92afcd53b6830dcc151b342cb6d9eeab77e354b1f148735"
+    },
+    {
+      "path": "email_system/outreach_quota.py",
+      "source_sha256": "b88158b8e0994b183567cd0fb598c9f6afc4846bc5ef0858ae195dcf40d61932"
+    },
+    {
+      "path": "email_system/rentflow.py",
+      "source_sha256": "edbcfc194b0d57da2532d03eeb3628c7e9553ea2b79bd42c569b6b739685827d"
+    },
+    {
+      "path": "email_system/rentflow_agent/__init__.py",
+      "source_sha256": "075977a991aff05f5201a2a905b49961c3f89f28df6ae5384c61fd4951c95865"
+    },
+    {
+      "path": "email_system/rentflow_agent/assistant.py",
+      "source_sha256": "fa05852f6840ae7ff2085f4c3f6e7197e24744bbaac63410ef0db7dee69e2526"
+    },
+    {
+      "path": "email_system/rentflow_agent/feishu.py",
+      "source_sha256": "e65736eef808216db7a3b81d5c743d73f0f38a7bec645b0118eaf41db353cffb"
+    },
+    {
+      "path": "email_system/rentflow_agent/finance.py",
+      "source_sha256": "78a1878c8317b429ebab9f9befb64d175ca0f468a8483b26ac54119119fd0b9c"
+    },
+    {
+      "path": "email_system/rentflow_agent/llm_client.py",
+      "source_sha256": "eb49a43a8725512a897a463c59392a823b3b6bf6ad0a556cb287d64d32082d05"
+    },
+    {
+      "path": "email_system/rentflow_agent/nodes/__init__.py",
+      "source_sha256": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6"
+    },
+    {
+      "path": "email_system/rentflow_agent/nodes/price.py",
+      "source_sha256": "aa1d5c545a62c1a29fd9067bcb6a8ac30ef70953787d37798803ff2959697f5d"
+    },
+    {
+      "path": "email_system/rentflow_agent/nodes/tip.py",
+      "source_sha256": "1852e32852bfde9753db7e6a8067b1b73af6796b341345f92dda4b39330ab3b3"
+    },
+    {
+      "path": "email_system/rentflow_agent/progress.py",
+      "source_sha256": "9cbb65425de1557598600393edc439874d3f9110f3457839880b4c1084b546ed"
+    },
+    {
+      "path": "email_system/rentflow_agent/prompt_guard.py",
+      "source_sha256": "dbcfa3b7d02c58b4230cca34c38ecedf33176eaefa034cd2decaa1b6812ff3a4"
+    },
+    {
+      "path": "email_system/rentflow_agent/rent_budget.py",
+      "source_sha256": "256c411e6d45b0809963233ea0905c52f0fb6ccb1c496b8475fa2f576883da2b"
+    },
+    {
+      "path": "email_system/rentflow_agent/reply_rules.py",
+      "source_sha256": "0e1ef7056e6e6b81ecca963a91e03d84e7d16d82faabd48ce459a4f36f971c1b"
+    },
+    {
+      "path": "email_system/rentflow_agent/service.py",
+      "source_sha256": "0580a62d115228db257b3cb56386d16765a146b2d5fa1f32e8a0ec7438392d6f"
+    },
+    {
+      "path": "email_system/rentflow_agent/styles.py",
+      "source_sha256": "c9a54933ee9e7ec626650b8a74416dc87f6593afe2013749fd3751f17bc5e06a"
+    },
+    {
+      "path": "email_system/rentflow_agent/workflow_prompt.py",
+      "source_sha256": "e2dec6cece36e99d49b55614f638b71f9d291885b1d62ab25b637f58a648a37e"
+    },
+    {
+      "path": "email_system/rentflow_progress.py",
+      "source_sha256": "3c67cd669f57f099451990c001210a91d23a4975c3bdb3fb2a2547539f12bd4d"
+    },
+    {
+      "path": "email_system/rentflow_progress_consumer.py",
+      "source_sha256": "f87cce70d82c49c717997751225b9b6e998a0f5da448ab752c0d54f8ad2dd750"
+    },
+    {
+      "path": "email_system/rentflow_progress_sync.py",
+      "source_sha256": "a2b1353f1d5e15de4e97a24132d9a5f0cc6420077a06562418c4d52cea78e9a6"
+    },
+    {
+      "path": "email_system/reply_attachments.py",
+      "source_sha256": "41df442abe4bef16dccf408acc670549fbe923d4c13793c515862dc69f68af78"
+    },
+    {
+      "path": "email_system/reply_knowledge.py",
+      "source_sha256": "6668f424fd2847dc0fbd3f73707aa89bee3eb8b59cd6bedc9f8fe6464f64b752"
+    },
+    {
+      "path": "email_system/routes.py",
+      "source_sha256": "33da1a53ad0c2d01a43163a04ad1daeb37460d55731af64a9218e5fd9dd5fa24"
+    },
+    {
+      "path": "email_system/runtime.py",
+      "source_sha256": "527d4ebeedf9c9c17678b8d74e288e89149b79ac89d601f3145a3d0b9e64553b"
+    },
+    {
+      "path": "email_system/scheduled_inquiry.py",
+      "source_sha256": "c5dfe29f874b4bbfbdeed60002291000882e71d0ed2f5930e24450d499af2f03"
+    },
+    {
+      "path": "email_system/security.py",
+      "source_sha256": "cb09f4ef3f23dcc06772f828d098a78d29eae1fb46684e6538e171908ee0df12"
+    },
+    {
+      "path": "email_system/sessions.py",
+      "source_sha256": "b143f4dd3fabbbeb4b781ae4da9ca0563ad977a5f532cb6d4cbdcc9e59c84fe8"
+    },
+    {
+      "path": "email_system/web_page.py",
+      "source_sha256": "c5134cbe9212e40a45c75c3c8c57c9f76a6eaec22f62870fae70bace68da6464"
+    },
+    {
+      "path": "email_system/worker.py",
+      "source_sha256": "281367003ced5610908707605e6485f4b737fca7a961bae2443569531e300f68"
+    },
+    {
+      "path": "frontend/Dockerfile",
+      "source_sha256": "4c4003d3e3eee82625dc4e9de31fdefba55a69ca12c91eff9d7cf4550b1aaeba"
+    },
+    {
+      "path": "frontend/index.html",
+      "source_sha256": "c71cab6a823c37a4792f53b30a27f41cc685ab21bff5fcdf2111109fe3d14d68"
+    },
+    {
+      "path": "frontend/nginx.conf",
+      "source_sha256": "bfc0c1dce41fca36fab675dfa8fc25192be8da5c9bfc51381ff821cf63c294e3"
+    },
+    {
+      "path": "frontend/package.json",
+      "source_sha256": "9a9192c4b9d2c54a5600e0057cac86a6a9cab2e3c640dec0aeeb4a3172556590"
+    },
+    {
+      "path": "frontend/pnpm-lock.yaml",
+      "source_sha256": "52c703f614064dc923ac485e95f0a46e2dd68ae96635cb0ff136205516e251fd"
+    },
+    {
+      "path": "frontend/pnpm-workspace.yaml",
+      "source_sha256": "28404ea10ef114d2b3ff91d120fc5d8113b417860d74d54b223d8858e1668a0f"
+    },
+    {
+      "path": "frontend/src/api.ts",
+      "source_sha256": "1544978261246967c707aa656f60657f57fd1a8230fb80b0eeaa5e7c2e651b63"
+    },
+    {
+      "path": "frontend/src/App.vue",
+      "source_sha256": "0852c44115a8f3d2d0acb053e0a6b42e3ea17fe729f79f2e27c80aa412001afe"
+    },
+    {
+      "path": "frontend/src/DataTable.vue",
+      "source_sha256": "f5ecb6c720c1891a44fe4e4c7cc1ebaaf9f1fb1f3d797474762567f4363e2715"
+    },
+    {
+      "path": "frontend/src/FormPanel.vue",
+      "source_sha256": "b03c6467a00db895b3d79d45e6db0b9459436b65ac8d170b4e941aa046e7163c"
+    },
+    {
+      "path": "frontend/src/main.ts",
+      "source_sha256": "3ab1ceadf5e110c87b8689006accf7162e744fe5d16d8c4c802f9d1f21c6b42d"
+    },
+    {
+      "path": "frontend/src/OriginalMail.vue",
+      "source_sha256": "40613ad5b5b721c86647acbf9edbbda17c51776e323c493fdfdce3e1573d2123"
+    },
+    {
+      "path": "frontend/src/PagePager.vue",
+      "source_sha256": "e039d66c5d8b29815c8dc031802b06575fc408912db9bf1773185381a6c1529b"
+    },
+    {
+      "path": "frontend/src/rentalProgress.ts",
+      "source_sha256": "b0755d37259a88e9f4ea93e90826477d0cfe519d7244d3e7093db54648270842"
+    },
+    {
+      "path": "frontend/src/RentalProgress.vue",
+      "source_sha256": "b5dfe465dae56cd685a7d9d175eedcaef4bb0e58c70b0cf5fb84c021585f96b2"
+    },
+    {
+      "path": "frontend/src/style.css",
+      "source_sha256": "e47bc69c5f25b267a7df31aabd1ac6c4a79328bb9a680ac8ff4a80e3c874ea54"
+    },
+    {
+      "path": "frontend/src/Workspace.vue",
+      "source_sha256": "6f751e8dad60ad81026df4400860b748164c30f8d2c44c0acd231dcf3d7589cc"
+    },
+    {
+      "path": "frontend/tsconfig.json",
+      "source_sha256": "e5cc2f96334e1e86e0c512e4d9d088282e843ab716859162e596e992580e1734"
+    },
+    {
+      "path": "frontend/vite.config.ts",
+      "source_sha256": "cbb079ca7b828219278ed1b111d0f2a7993e2ed696f0ceb3d1f4be15916672f6"
+    },
+    {
+      "path": "mailpilot_cli.py",
+      "source_sha256": "833a9e7a4ef96073f6c9105d4d9ea271cb9f79ce9dd0ea5447590e56ddd59abc"
+    },
+    {
+      "path": "pytest.ini",
+      "source_sha256": "e6ef972d0dcd52bc0c86c40cad4a2b2765c064d65afbf8447bfc5b21b0b598f3"
+    },
+    {
+      "path": "requirements-dev.txt",
+      "source_sha256": "856ec91c7a59141592b84f66afa9a2a20e54adc52fe3276dee2f141fd1222dea"
+    },
+    {
+      "path": "requirements.txt",
+      "source_sha256": "fe45de6c8400b13e5d9931e0184088f9e11e3e8b636b7a75fe3ca7576c8873f6"
+    },
+    {
+      "path": "start_api.py",
+      "source_sha256": "3d20bd9bdb30d9bcca460115711a70b2761bbdae4fb0ce37e54fdef52cb3209a"
+    },
+    {
+      "path": "tests/conftest.py",
+      "source_sha256": "f29d6128044dbe9746c303f628eb831021a2717dae0eee53ceac56beeea2829a"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/account_form.html",
+      "source_sha256": "f0b09530f112ef28e22f46b6416e01835299f32b8b973b3c0594cddb1005f3f3"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/account_import.html",
+      "source_sha256": "4560a6f31dee12d9f18c976fa0c5db5077e912a734f21d6024e37a6f2b283223"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/accounts.html",
+      "source_sha256": "f0a4ab4123bfc955e54d2d6347f02e72a04216da5345ccc44b43a85d37fbfcef"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/auto_reply_logs.html",
+      "source_sha256": "614e2c800c0b60d6f76c801edbc964aadcca04c4baea38a0f3d569157f6beb48"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/backups.html",
+      "source_sha256": "c9119c2a16329ebe1f58d45a8d2aa6e152e06b3767b9ec49cf2794b949406444"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/base.html",
+      "source_sha256": "a98f1c8b968f7ca991ab4e6ebbe46bfc623e163fc0774a557ff363fb93f81f06"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/dashboard.html",
+      "source_sha256": "dc0d89ebccef5f08f3cd4f06e2a6e42f49ee7a85d1de2a17223d4f89ad3013d8"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/follow_up.html",
+      "source_sha256": "21d53881376054bf57bfc48d60e4ed30c7a7ae65a45d7d6a32fd794e8ae1e19f"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/inbox.html",
+      "source_sha256": "7ec52c0bd2568c56447b4733d767f8a8502681540dc1aa0938cee5c336ab0843"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/inbox_sent.html",
+      "source_sha256": "2e7a6a1e3fa20c03b2bbd48d4ba59449e81fd46aa8c99eb1f71bd6e4278d5e00"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/jobs.html",
+      "source_sha256": "9082a8f710c7e5747948bf08fc11ab1bc941891fc261d6981b8e547d0c80b8ca"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/knowledge.html",
+      "source_sha256": "51a9d0d0ddb04d4485de136c4bfe58a3af8a720ba63911f7776022db7b584938"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/login.html",
+      "source_sha256": "adeef73ff12dd07bd4069aae6747213d0cd820ca7046fc64b306f1d07badeb19"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/quick_send.html",
+      "source_sha256": "4ddff89d37f498b81aa63aecf94f2c57787711c53e35791a7c9edcb9e5933630"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/reply_history.html",
+      "source_sha256": "19be97c83b35bad69032eb5eaf5be645ac7aa7e549718b2c8f3537f99e48a8e0"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/reply_knowledge.html",
+      "source_sha256": "506a3c151406df46f8538ec81401973ff41759d66e19fa151df657e703f40705"
+    },
+    {
+      "path": "tests/fixtures/html_contracts/setup.html",
+      "source_sha256": "ccf4a066d3a7977f5f4433bc45cd4761499f6fd41aad3de1e5ae5bb6bb8cc413"
+    },
+    {
+      "path": "tests/native_support.py",
+      "source_sha256": "a40210b7439fb58283214cf768c499d7479e828867106c598128fa93348a7423"
+    },
+    {
+      "path": "tests/test_account_guard_51.py",
+      "source_sha256": "c28802aa8501e3353a3041448be7952de9f3f77d849b24fdb29fc6726b69dbe9"
+    },
+    {
+      "path": "tests/test_ai_style_guard.py",
+      "source_sha256": "0b4f41e473af2a1e538e351615e5aed14aeae78fc9e68467f1ab8f5d6414297e"
+    },
+    {
+      "path": "tests/test_app.py",
+      "source_sha256": "11ddd5757decdc58546c52cddeceaaab8d993a95176b28e5bf49959f814d20ec"
+    },
+    {
+      "path": "tests/test_attachment_detection.py",
+      "source_sha256": "1d3ca7d4e24fa6224e68f2d320832dfdc2aa02d017a4f88747efe574c933880d"
+    },
+    {
+      "path": "tests/test_attachment_text.py",
+      "source_sha256": "db16fd80d8dd1e67508b161eb1940df5c1af60aec3fc1d2dbd7c000ee0d518db"
+    },
+    {
+      "path": "tests/test_crossed_inquiries.py",
+      "source_sha256": "4c3d7e2b944dfd6ac3b2b3692f9bb7031f62e7ef91e4bccab85a76ce2d1c49c4"
+    },
+    {
+      "path": "tests/test_database_config.py",
+      "source_sha256": "335cd9787d3df8aa31704eb1a54295516f63b2ec9a290d39ec3d497f9ec1e74a"
+    },
+    {
+      "path": "tests/test_external_mail.py",
+      "source_sha256": "b4cd9f26bc06f719fa742277d83db086f1fe11f58dd0aee126a88df3fd8f844d"
+    },
+    {
+      "path": "tests/test_fastapi_frontend.py",
+      "source_sha256": "0ab9fb72a4b8529afad2d47a5404514d49dd3b5fc460512670b675080ff03954"
+    },
+    {
+      "path": "tests/test_inbox_sync.py",
+      "source_sha256": "c75969c57f7a73c9e9931bbcdaaac70364dc9164e669a559dab8ecea28771f08"
+    },
+    {
+      "path": "tests/test_integrations.py",
+      "source_sha256": "ad581c1ee6bf8de4ec1233dad38061869d8ef6e0e03c8248061342267f32533f"
+    },
+    {
+      "path": "tests/test_intent_analysis.py",
+      "source_sha256": "245814aaa5e1f1bdd9bacca4b27ed7eb6825deb86ccf20ff9491bfcae9e20e43"
+    },
+    {
+      "path": "tests/test_mail_history.py",
+      "source_sha256": "6efc21f88f2c5dfbe1d4099d2d2fc426badfad5feed030aa2788757151a7396f"
+    },
+    {
+      "path": "tests/test_opening_requirements.py",
+      "source_sha256": "42ff6f10083851c504b8b8302ff866d58d0103c458ac372b592db23a0f218ba6"
+    },
+    {
+      "path": "tests/test_outreach_quota.py",
+      "source_sha256": "bf4454430d1266bbdd6341774c4d311e02ea099eb4df2175a1e5d173a9e2c4fc"
+    },
+    {
+      "path": "tests/test_registered_auto_reply.py",
+      "source_sha256": "d1ffe21ea610e2053797871c344b21b54e09ca9c559efcb1cbde82ef609fa89e"
+    },
+    {
+      "path": "tests/test_rental_progress.py",
+      "source_sha256": "a45f8187aa75df11350fac928929b3a841b7816c3beb746078487e37edc1ed72"
+    },
+    {
+      "path": "tests/test_rentflow_bridge.py",
+      "source_sha256": "d6b8ced885d4d519931158012b9b6e51629bf7503ea62ec42153e87e95c1df5a"
+    },
+    {
+      "path": "tests/test_rentflow_progress.py",
+      "source_sha256": "aa4a48b2f76b8886e614f07e84227a4537ded8e8c31a9847f9e085fae0e4c699"
+    },
+    {
+      "path": "tests/test_rentflow_progress_consumer.py",
+      "source_sha256": "cd3615ce6bf1e50a5cf024359f2a265a683c6c5afc75634acca0b82d3c54e419"
+    },
+    {
+      "path": "tests/test_rentflow_progress_sync.py",
+      "source_sha256": "356f6287af41305a88c36f5cd9b59178ef62877c73dbef8d701a38bf9fef98e9"
+    },
+    {
+      "path": "tests/test_reply_constraints.py",
+      "source_sha256": "955401f4f85c00036907505d20fb7af91e262b161fc63aecdd5a3ea38ba4a2a4"
+    },
+    {
+      "path": "tests/test_reply_knowledge.py",
+      "source_sha256": "3656cca9a378652b0f99636007cb0b9bba19d47ef9a458d6ccbdefd40b87c814"
+    },
+    {
+      "path": "tests/test_reply_styles.py",
+      "source_sha256": "192026147b9036e9ef2cadb69b3a732917087440aaac8ff8a44f28cef4702a1e"
+    },
+    {
+      "path": "tests/test_stability.py",
+      "source_sha256": "8bd29b37e28d9a5e2f4a452f86c87a4127c22674326e932877f78d6339bfefa9"
+    },
+    {
+      "path": "tests/test_style_budget_safety.py",
+      "source_sha256": "ef9dc56584b0121588038df177faec78c65ab5fbdc1e1ea39b71925162d79f3c"
+    },
+    {
+      "path": "tools/run_monitor.py",
+      "source_sha256": "ae30c7e8839e8579d251bee17ab2aea4eb4444dfbd54ff4fa353429ca038f5aa"
+    },
+    {
+      "path": "tools/run_separated_demo.py",
+      "source_sha256": "967b67c2e8b0c2ca6bfadb6a166e0b81e37186d2bb0b1101b969aaec6cfe20c4"
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{% extends 'base.html' %}
+{% block title %}发件邮箱 · MailPilot{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><p class="eyebrow">设置</p><h1>Mailcow 邮箱</h1><p class="muted">仅支持绑定 Mailcow 邮箱账号。</p></div>
+  <div class="account-import-actions">
+    {% if not additions_locked %}
+    <a class="button secondary" href="{{ url_for('main.account_import') }}">一键导入邮箱</a>
+    <a class="button primary" href="{{ url_for('main.account_new') }}">＋ 绑定 Mailcow 邮箱</a>
+    {% endif %}
+  </div>
+</header>
+{% if additions_locked %}<div class="info-box"><strong>已锁定新增发件邮箱（当前 {{ accounts|length }} 个）</strong><span>现有邮箱的编辑、收发和自动回复不受影响。如确需新增，请由服务器管理员主动解除绑定锁。</span></div>{% endif %}
+<section class="panel">
+{% if accounts %}<div class="account-grid">
+{% for account in accounts %}<article class="account-card">
+  <div class="provider-icon">{{ account.label[:1]|upper }}</div>
+  <div class="account-info"><h3>{{ account.label }}</h3><p>{{ account.display_name or account.email_address }}</p><small>SMTP {{ account.smtp_host }}:{{ account.smtp_port }} · IMAP {{ account.imap_host or '全局配置' }}:{{ account.imap_port or '993' }}</small></div>
+  <div class="card-actions">
+    <form method="post" action="{{ url_for('main.account_test', account_id=account.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button tiny secondary" type="submit">测试连接</button></form>
+    <a class="button tiny ghost" href="{{ url_for('main.account_edit', account_id=account.id) }}">编辑</a>
+    <form method="post" action="{{ url_for('main.account_delete', account_id=account.id) }}" data-confirm="确定删除这个邮箱吗？"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button tiny danger-text" type="submit">删除</button></form>
+  </div>
+</article>{% endfor %}
+</div>{% else %}<div class="empty"><div>＠</div><h3>还没有绑定 Mailcow 邮箱</h3><p>请使用 Mailcow 创建的完整邮箱账号和密码绑定。</p><a class="button primary" href="{{ url_for('main.account_new') }}">绑定第一个 Mailcow 邮箱</a></div>{% endif %}
+</section>
+{% if audit %}
+<section class="panel top-gap">
+  <h2>最近的邮箱绑定审计</h2>
+  <table><thead><tr><th>时间</th><th>邮箱</th><th>来源</th><th>文件</th><th>请求地址</th></tr></thead>
+  <tbody>{% for entry in audit %}<tr>
+    <td>{{ local_time(entry.created_at) }}</td><td>{{ entry.email_address or '—' }}</td>
+    <td>{{ {'file_import':'文件导入','manual_binding':'手动绑定','database_insert':'数据库直接新增（来源未标注）','bindings_locked':'锁定新增','bindings_unlocked':'解除新增锁'}.get(entry.source, entry.source) }}</td>
+    <td>{{ entry.source_name or '—' }}</td><td>{{ entry.client_address or '—' }}</td>
+  </tr>{% endfor %}</tbody></table>
+  <p class="muted">显示最近 20 条。文件摘要和完整记录保存在数据库中；不记录邮箱密码或授权码。历史绑定无法追溯补录。</p>
+</section>
+{% endif %}
+{% endblock %}

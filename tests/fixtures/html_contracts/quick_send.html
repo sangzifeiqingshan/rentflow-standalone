@@ -1,0 +1,55 @@
+{% extends 'base.html' %}
+{% block title %}一键群发 · MailPilot{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><p class="eyebrow">自动化发送</p><h1>一键群发</h1><p class="muted">自动读取知识库：每个邮箱、每个匹配的房源各发一封独立邮件。</p></div>
+</header>
+
+<section class="campaign-stats">
+  <p class="muted">同一收件邮箱累计最多接收 20 封首封群发，所有发件账号合并计算；自动回复不计入。</p>
+  <article><span>已选收件人</span><strong data-campaign-count>{{ recipient_count }}</strong></article>
+  <article><span>知识库房源</span><strong>{{ property_count }}</strong></article>
+  <article><span>预计任务</span><strong data-campaign-count>{{ recipient_count }}</strong></article>
+</section>
+
+<form method="post" class="compose-layout" data-campaign-form>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="campaign_token" value="{{ campaign_token }}">
+  <section class="panel form-panel">
+    <label>发件邮箱 <em>*</em><select name="account_id" required><option value="0" {{ 'selected' if request.form.get('account_id')|int == 0 or not request.form.get('account_id') }}>所有发件邮箱（各邮箱各自领取发送，不重复）</option>{% for account in accounts %}<option value="{{ account.id }}" {{ 'selected' if request.form.get('account_id')|int == account.id }}>{{ account.label }} · {{ account.email_address }}</option>{% endfor %}</select></label>
+    <div class="variable-box"><strong>发送范围</strong><div class="form-grid two"><label>发送起始邮箱 <em>*</em><select name="start_email" required>{% for email in all_emails %}<option value="{{ email }}" {{ 'selected' if email|lower == start_email|lower }}>{{ loop.index }}. {{ email }}</option>{% endfor %}</select></label><label>发送结束邮箱 <em>*</em><select name="end_email" required>{% for email in all_emails %}<option value="{{ email }}" {{ 'selected' if email|lower == end_email|lower }}>{{ loop.index }}. {{ email }}</option>{% endfor %}</select></label></div><small>系统按知识库邮箱顺序发送，起始和结束邮箱均包含在本次发送范围内。</small></div>
+    {% if rentflow_managed %}
+    <label>首封询价通用预览<textarea rows="6" readonly>{{ rentflow_opening }}</textarea></label>
+    <p class="field-help">实际正文按选中房源生成。已标月租时确认报价，周期不明时询问月租，面积单位缺失时单独追问。</p>
+    {% else %}
+    <label>邮件主题 <em>*</em><input name="subject" value="{{ request.form.get('subject', default_subject) }}" maxlength="240" required></label>
+    <label>邮件正文 <em>*</em><textarea class="body-editor" name="body" rows="15" required>{{ request.form.get('body', default_body) }}</textarea></label>
+    <div class="variable-box"><strong>可用变量</strong><div>{% for item in ['邮箱','编码','地址','价格','面积','中介姓名','电话','房源网址','数据源','房源信息'] %}<button type="button" class="variable" data-variable="{{ '{{' ~ item ~ '}}' }}">{{ '{{' ~ item ~ '}}' }}</button>{% endfor %}</div><small>勾选的邮箱如匹配多套房源，请选择本次咨询的房源。</small></div>
+    <label class="check"><input type="checkbox" name="is_html" {{ 'checked' if request.form.get('is_html') }}> 正文使用 HTML 格式</label>
+    <p class="field-help">首封邮件会根据每个收件人的房屋信息自动生成个性化正文；模型不可用时自动使用上方模板。</p>
+    {% endif %}
+  </section>
+
+  <aside class="panel send-options campaign-side">
+    <h2>发送范围</h2>
+    {% if previews %}<div class="campaign-preview">
+      {% for email, records in previews.items() %}
+      <label class="campaign-recipient">
+        <input type="checkbox" name="selected_emails" value="{{ email }}" {{ 'checked' if email|lower in selected_emails|map('lower')|list }}>
+        <strong>{{ email }}</strong><span>{{ records|length }} 套房源</span>
+        {% if records|length == 1 %}
+        <small>{{ records[0].address or '无房源详情' }}</small>
+        <small class="campaign-timezone">{{ timezone_previews[records[0].id] }}</small>
+        {% endif %}
+        {% if records|length > 1 %}
+        <small class="campaign-timezone">将按每个房源各发一封（共 {{ records|length }} 封）</small>
+        {% endif %}
+        {% if not records %}<small>地址时区未识别</small>{% endif %}
+      </label>
+      {% endfor %}
+    </div>{% else %}<div class="info-box compact"><strong>知识库为空</strong><span>请先导入包含邮箱的 Excel 文件。</span></div>{% endif %}
+    <p class="field-help">勾选邮箱后直接发送：一个房源对应多个邮箱时每个邮箱各发一封，一个邮箱对应多个房源时每个房源各发一封。系统按配置间隔逐封发送，收件人当地工作时间以外会自动排队等待。</p>
+    <button class="button primary full send-now" type="submit" {{ 'disabled' if not recipient_count }}>开始发送</button>
+  </aside>
+</form>
+{% endblock %}

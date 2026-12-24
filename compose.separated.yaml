@@ -1,0 +1,15 @@
+# Optional override. Not activated by the existing compose.yaml commands.
+services:
+  mailpilot:
+    # API has no published port here. Only the private frontend proxy supplies
+    # the single trusted client IP; nginx discards incoming forwarded headers.
+    command: ["uvicorn", "asgi:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    ports: !reset []
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT_HOST:-8000}:80"
+    depends_on:
+      mailpilot:
+        condition: service_healthy

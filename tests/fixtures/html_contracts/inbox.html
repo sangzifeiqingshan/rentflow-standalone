@@ -1,0 +1,120 @@
+{% extends 'base.html' %}
+{% block title %}收件箱 · MailPilot{% endblock %}
+{% block content %}
+<a class="button secondary" href="{{ url_for('main.inbox_sent', account_id=account_id) if account_id else url_for('main.inbox_sent') }}">查看我方已发送邮件</a>
+<header class="page-header">
+  <div><h1>收件箱</h1><p class="muted">查看绑定邮箱收到的邮件。浏览时会保留邮箱的未读状态。</p><a class="button secondary top-gap" href="{{ url_for('main.inbox_follow_up') }}">联系人跟进看板 →</a></div>
+  {% if accounts %}
+  <form method="post" action="{{ url_for('main.inbox_export_start') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="button primary" type="submit">一键导出知识库联系人问题</button>
+  </form>
+  {% endif %}
+</header>
+{% if latest_export %}
+<section class="panel inbox-empty" data-inbox-export="{{ url_for('main.inbox_export_status', export_id=latest_export.id) }}">
+  <p class="muted" data-export-status role="status">正在读取整理进度…</p>
+  <a class="button primary" data-export-download hidden href="{{ url_for('main.inbox_export_download', export_id=latest_export.id) }}">下载全部问题与所需资料（Excel）</a>
+</section>
+{% endif %}
+{% if accounts %}<p class="muted">点击后读取所有绑定邮箱的最新来信，从知识库联系人本次回复的正文和 PDF、Word、Excel、图片附件中提取问题、所需资料和可用信息，包括离岗通知中的备用联系人、邮箱、电话及明确返岗时间，用中文按收件邮箱和发件人汇总，并标注来源。</p>{% endif %}
+
+{% if not accounts %}
+<section class="panel inbox-empty">
+  <p>绑定邮箱并配置 IMAP 后，即可在这里查看来信。</p>
+  <a class="button primary" href="{{ url_for('main.account_new') }}">绑定邮箱</a>
+</section>
+{% else %}
+<form class="panel inbox-picker" method="get" action="{{ url_for('main.inbox') }}">
+  <label for="inbox-account-search">搜索收件邮箱
+    <input type="search" id="inbox-account-search" placeholder="输入邮箱地址或备注" autocomplete="off" aria-controls="inbox-account">
+    <small id="inbox-account-search-status" class="muted" role="status" aria-live="polite"></small>
+  </label>
+  <label for="inbox-account">收件邮箱
+    <select name="account_id" id="inbox-account" required>
+      <option value="">请选择邮箱</option>
+      {% for account in accounts %}
+      <option value="{{ account.id }}" {{ 'selected' if account.id == account_id }}>{{ account.label }} · {{ account.email_address }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button class="button primary" type="submit">{{ '读取 / 刷新' if account_id else '读取收件箱' }}</button>
+</form>
+<script src="{{ url_for('static', filename='inbox_account_search.js') }}" defer></script>
+
+{% if load_error %}
+<section class="panel inbox-empty" role="status">{{ load_error }}</section>
+{% elif account_id %}
+<div class="inbox-layout">
+  <section class="panel inbox-list" aria-label="来信列表">
+    <h2>来信列表</h2>
+    {% for row in rows %}
+    <a class="inbox-item" href="{{ url_for('main.inbox', account_id=account_id, before=before, uid=row.uid, validity=validity) }}#inbox-message"
+       {% if detail and detail.uid == row.uid %}aria-current="true"{% endif %}>
+      <strong>{{ row.subject or '无主题' }}</strong>
+      <span>{{ row.sender or '未知发件人' }}</span>
+      <small>{{ local_time(row.date) }}</small>
+    </a>
+    {% else %}
+    <p class="muted">当前页没有邮件。</p>
+    {% endfor %}
+    {% if before or older %}
+    <div class="inbox-pagination">
+      {% if before %}<a href="{{ url_for('main.inbox', account_id=account_id) }}">返回最新</a>{% endif %}
+      {% if older %}<a href="{{ url_for('main.inbox', account_id=account_id, before=older) }}">更早邮件 →</a>{% endif %}
+    </div>
+    {% endif %}
+  </section>
+  <article class="panel inbox-detail" id="inbox-message" aria-label="邮件正文">
+    {% if detail %}
+    <h2>{{ detail.subject or '无主题' }}</h2>
+    <section class="inbox-summary" aria-label="关联我方邮件">
+      <h3>客户这封来信回复的是哪封邮件</h3>
+      {% if linked_mail and linked_mail.parent %}
+        <p class="muted">{{ '按In-Reply-To直接关联' if linked_mail.match == 'direct' else '按已保存的邮件网关映射关联' if linked_mail.match == 'gateway' else '仅匹配到References引用链中的邮件，无法确认直接回复对象' }}</p>
+        <details><summary>{{ linked_mail.parent.subject }} · {{ local_time(linked_mail.parent.sent_at) }}</summary>
+          <p>从 {{ linked_mail.parent['from'] }} 发往 {{ linked_mail.parent.to }}</p>
+          <div class="inbox-body">{{ linked_mail.parent.body }}</div>
+        </details>
+      {% else %}<p class="muted">未找到可确认关联的我方邮件。可能缺少邮件头、原记录已删除或原邮件并非由本系统发送；不会仅凭主题推测。</p>{% endif %}
+      <h3>我方对这封来信的后续回复</h3>
+      {% if linked_mail and linked_mail.responses %}{% for mail in linked_mail.responses %}
+        <details><summary>{{ mail.subject }} · {{ local_time(mail.sent_at) }} · SMTP已接收</summary><div class="inbox-body">{{ mail.body }}</div></details>
+      {% endfor %}{% else %}<p class="muted">暂无系统记录的成功回复。</p>{% endif %}
+    </section>
+    <dl class="inbox-meta">
+      <div><dt>发件人</dt><dd>{{ detail.sender or '未知' }}</dd></div>
+      <div><dt>邮件时间</dt><dd>{{ local_time(detail.date) }}</dd></div>
+    </dl>
+    <section class="inbox-summary" aria-label="来信整理"
+             data-inbox-summary="{{ url_for('main.inbox_message_summary', account_id=account_id, uid=detail.uid) }}"
+             data-validity="{{ validity }}" data-csrf="{{ csrf_token() }}">
+      <div class="panel-head"><h3>来信整理</h3><button class="button tiny secondary" type="button" data-summary-retry>重试未完成附件并重新整理</button></div>
+      <p class="muted" data-summary-status role="status">正在整理问题、所需资料和可用信息…</p>
+      <div data-summary-result></div>
+      <small class="muted">根据本次正文及支持的附件整理。可展开原文依据核对。图片识别结果请结合附件原件确认。</small>
+    </section>
+    {% if detail.body %}<div class="inbox-body">{{ detail.body }}</div>
+    {% else %}<p class="muted">这封邮件没有可显示的正文。</p>{% endif %}
+    {% if detail.truncated %}<p class="muted">正文超出预览长度，请在邮箱客户端查看余下内容。</p>{% endif %}
+    {% if detail.attachments %}
+    <section class="inbox-attachments" aria-label="邮件附件">
+      <h3>附件（{{ detail.attachments|length }}）</h3>
+      {% for attachment in detail.attachments %}
+      <div class="inbox-attachment">
+        <span>{{ attachment.filename }}<small class="block muted">{{ attachment.size }} 字节</small></span>
+        <a class="button tiny secondary" href="{{ url_for('main.inbox_attachment', account_id=account_id, uid=detail.uid, index=attachment.index, validity=validity) }}">下载</a>
+      </div>
+      {% endfor %}
+    </section>
+    {% endif %}
+    {% elif detail_error %}
+    <p class="muted" role="status">{{ detail_error }}</p>
+    {% else %}
+    <p class="muted">选择一封邮件查看正文。</p>
+    {% endif %}
+  </article>
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}

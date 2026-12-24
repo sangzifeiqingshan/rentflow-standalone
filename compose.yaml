@@ -1,0 +1,118 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mailpilot}
+      POSTGRES_USER: ${POSTGRES_USER:-mailpilot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - redis_data:/data
+
+  mailpilot-init:
+    build: .
+    user: root
+    command: ["chown", "-R", "10001:10001", "/app/instance"]
+    volumes:
+      - mailpilot_data:/app/instance
+    restart: "no"
+
+  mailpilot:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${APP_PORT_HOST:-8000}:8000"
+    environment:
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8000
+      APP_TIMEZONE: "${APP_TIMEZONE:-Asia/Shanghai}"
+      FEISHU_WEBHOOK_URL: ${FEISHU_WEBHOOK_URL:-}
+      QUEUE_BACKEND: celery
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-mailpilot}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-mailpilot}}
+    volumes:
+      - mailpilot_data:/app/instance
+    depends_on:
+      mailpilot-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=5).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  mailpilot-worker:
+    build: .
+    restart: unless-stopped
+    command: celery -A email_system.celery_app.celery worker --loglevel=INFO --concurrency=2
+    env_file:
+      - .env
+    environment:
+      APP_TIMEZONE: "${APP_TIMEZONE:-Asia/Shanghai}"
+      FEISHU_WEBHOOK_URL: ${FEISHU_WEBHOOK_URL:-}
+      QUEUE_BACKEND: celery
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-mailpilot}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-mailpilot}}
+    volumes:
+      - mailpilot_data:/app/instance
+    depends_on:
+      mailpilot:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  mailpilot-beat:
+    build: .
+    restart: unless-stopped
+    command: celery -A email_system.celery_app.celery beat --loglevel=INFO --schedule=/app/instance/celerybeat-schedule
+    env_file:
+      - .env
+    environment:
+      APP_TIMEZONE: "${APP_TIMEZONE:-Asia/Shanghai}"
+      QUEUE_BACKEND: celery
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-mailpilot}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-mailpilot}}
+    volumes:
+      - mailpilot_data:/app/instance
+    depends_on:
+      mailpilot:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  mailpilot-monitor:
+    extends:
+      service: mailpilot-worker
+    command: ["python", "tools/run_monitor.py"]
+
+volumes:
+  postgres_data:
+  mailpilot_data:
+  redis_data:

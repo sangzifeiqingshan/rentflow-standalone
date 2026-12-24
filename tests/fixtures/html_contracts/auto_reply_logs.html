@@ -1,0 +1,66 @@
+{% extends 'base.html' %}
+{% block title %}自动回复记录 · MailPilot{% endblock %}
+{% block content %}
+<header class="page-header"><div><p class="eyebrow">收件处理</p><h1>自动回复记录</h1><p class="muted">仅展示房源知识库中的客户邮箱，每个邮箱一行；新回信更新原行。轮数为该客户累计成功自动回复次数，状态和暂停/恢复操作对应最近一条记录的会话。</p></div></header>
+<section class="panel" data-auto-reply-live>
+<p class="muted">共 {{ total }} 个客户邮箱，每页50条，第 {{ page }} / {{ pages }} 页。</p>
+{% if logs %}<div class="table-wrap"><table><thead><tr><th>客户邮箱</th><th>主题</th><th>本封状态</th><th>会话状态</th><th>处理时间</th><th>说明</th><th>操作</th></tr></thead><tbody>
+{% for row in logs %}<tr data-reply-sender="{{ row.sender|lower }}"><td>{{ row.sender }}<small class="block muted">最近处理邮箱：{{ row.receiving_account }}</small></td><td class="subject">{{ row.subject or '—' }}</td><td><span class="badge {{ row.status }}">{% if row.status == 'replied' %}自动回复成功{% elif row.status == 'handoff' %}需人工回复{% elif row.status == 'ignored' %}已忽略{% elif row.status == 'retrying' %}等待重试{% elif row.status == 'failed' %}回复失败{% elif row.status == 'uncertain' %}待人工确认{% elif row.status == 'processing' %}处理中{% else %}已接收{% endif %}</span></td><td>{% if row.thread_state == 'waiting_customer' %}等待客户回复{% elif row.thread_state == 'processing' %}处理中{% elif row.thread_state == 'paused' %}已暂停{% elif row.thread_state == 'handoff' %}人工接管{% elif row.thread_state == 'completed' %}已完成{% else %}新会话{% endif %}（{{ row.thread_reply_count }} 轮）
+<details><summary>查看我方回复</summary>
+{% if row.reply_body %}<p class="muted">{{ '已发送回复' if row.status == 'replied' else '保存的回复内容（请以状态确认是否发出）' }}</p><div class="inbox-body">{{ row.reply_body }}</div>{% endif %}
+{% set guard_note = guard_notes.get(row.id) %}{% if guard_note %}<p class="muted">{{ guard_note }}</p>{% endif %}
+<a href="{{ url_for('main.auto_reply_history', message_id=row.id) }}">查看全部往来及对应回复</a>
+</details>
+{% if row.thread_peer and row.thread_peer == row.sender %}
+<form method="post" action="{{ url_for('main.reply_state', message_id=row.id) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% for state, label in [('paused','暂停'),('waiting_customer','恢复')] %}
+    {% if state != row.thread_state and (state != 'waiting_customer' or row.thread_state in ['paused','handoff']) %}
+    <button class="button tiny ghost" name="state" value="{{ state }}">{{ label }}</button>
+    {% endif %}
+  {% endfor %}
+</form>
+{% if row.status == 'failed' and not row.outbound_id and not row.replied_at and row.thread_state == 'waiting_customer' and '投递结果待确认' not in (row.error_message or '') and '部分提交' not in (row.error_message or '') %}
+<form method="post" action="{{ url_for('main.auto_reply_retry', message_id=row.id) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="page" value="{{ page }}">
+  <button class="button tiny secondary" type="submit">再次重试</button>
+  <small class="muted">按原上限开启新一轮重试</small>
+</form>
+{% endif %}
+{% endif %}</td><td>{{ local_time(row.replied_at or row.received_at) }}</td><td>{{ row.error_message or '—' }}</td><td><form method="post" action="{{ url_for('main.auto_reply_log_delete', message_id=row.id) }}" data-confirm="确定移除这个邮箱的汇总显示吗？底层记录、轮数和去重保留，新来信处理后会重新显示。"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="grouped" value="1"><button class="button tiny danger-text" type="submit">删除</button></form></td></tr>{% endfor %}
+</tbody></table></div>{% else %}<div class="empty"><div>↩</div><h3>暂无自动回复记录</h3><p>收到客户回复后，系统会在这里显示处理结果。</p></div>{% endif %}
+{% if pages > 1 %}<nav class="form-actions" aria-label="自动回复记录分页">
+{% if page > 1 %}<a class="button secondary" href="{{ url_for('main.auto_reply_logs', page=page-1) }}">上一页</a>{% endif %}
+<span>第 {{ page }} / {{ pages }} 页</span>
+{% if page < pages %}<a class="button secondary" href="{{ url_for('main.auto_reply_logs', page=page+1) }}">下一页</a>{% endif %}
+<form method="get" action="{{ url_for('main.auto_reply_logs') }}"><label>跳转页码<input type="number" name="page" min="1" max="{{ pages }}" value="{{ page }}"></label><button class="button secondary">跳转</button></form>
+</nav>{% endif %}
+</section>
+<script>
+  // 定时刷新自动回复状态，避免用户手动刷新页面。
+  window.setInterval(async () => {
+    if (document.hidden || document.activeElement?.matches('input:not([type="hidden"]), select, textarea')) return;
+    try {
+      const response = await fetch(window.location.href, {
+        headers: {"X-Requested-With": "auto-reply-refresh"},
+        cache: "no-store"
+      });
+      if (!response.ok) return;
+      const html = await response.text();
+      const next = new DOMParser().parseFromString(html, "text/html").querySelector("[data-auto-reply-live]");
+      const current = document.querySelector("[data-auto-reply-live]");
+      if (next && current) {
+        const opened = new Set([...current.querySelectorAll('tr[data-reply-sender]')]
+          .filter(row => row.querySelector('details[open]')).map(row => row.dataset.replySender));
+        for (const row of next.querySelectorAll('tr[data-reply-sender]')) {
+          if (opened.has(row.dataset.replySender)) row.querySelector('details')?.setAttribute('open', '');
+        }
+        current.replaceWith(next);
+      }
+    } catch (_) {
+      // 短暂网络错误不影响下一轮刷新。
+    }
+  }, 5000);
+</script>
+{% endblock %}
