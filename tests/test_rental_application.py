@@ -9,20 +9,20 @@ from fastapi.testclient import TestClient
 from asgi import create_app
 from email_system.db import get_db
 from email_system.rental_requirements import (
-    VERSION, RequirementsError, apply_extraction, plan, reply_for, opening,
+    VERSION, RequirementsError, apply_extraction, plan, reply_for, opening, NEGOTIABLE, upgrade_state,
 )
 from email_system.rental_application import run_turn, delivered, claim, contact_cases, application_queue
 
 
 def complete_state():
     values = {
-        'rental_available': True, 'commercial_address': True, 'shared_office': False,
+        'rental_available': True, 'commercial_address': True, 'shared_office': False, 'independent_office': True,
         'independent_water_bill': True, 'independent_electricity_bill': True,
         'monthly_rent': {'amount': 5000, 'currency': 'USD', 'period': 'month'},
         'deposit_one_pay_one': True, 'rent_payment_methods': 'bank transfer',
-        'garbage_bill': True, 'internet_bill': True, 'walkthrough_video': True,
+        'garbage_bill': True, 'internet_bill': True, 'walkthrough_video': True, 'exterior_video': True,
         'door_sign_video': True, 'mail_receiving': True, 'mail_photo': True,
-        'video_fee': {'items': [{'scope': 'both', 'amount': 0, 'currency': '', 'unit': '', 'quote': 'Both videos are free.'}]},
+        'video_fee': {'items': [{'scope': 'all', 'amount': 0, 'currency': '', 'unit': '', 'quote': 'Indoor, outdoor and outdoor company-name filming are all free.'}]},
         'mail_fee': {'items': [{'scope': 'both', 'amount': 20, 'currency': 'USD', 'unit': 'per month', 'quote': 'Receiving and photos cost USD 20 per month.'}]},
         'sublease_allowed': True,
     }
@@ -41,15 +41,17 @@ def full_extraction():
         'rental_available': 'Available to rent now.',
         'commercial_address': 'This is a dedicated commercial premises.',
         'shared_office': 'This is not a shared or coworking office.',
+        'independent_office': 'The room provides a separate, independent office environment.',
         'independent_water_bill': 'Full separate water bills are available for this premises.',
         'independent_electricity_bill': 'Full separate electricity bills are available for this premises.',
         'monthly_rent': 'The total rent is USD 5000 per month.',
         'deposit_one_pay_one': 'A one-month deposit and monthly rent payments are acceptable.',
         'rent_payment_methods': 'bank transfer', 'garbage_bill': 'Garbage bills are available.',
-        'internet_bill': 'Internet bills are available.', 'walkthrough_video': 'We can film the current premises.',
-        'door_sign_video': 'We can print your company name as a sign, place it at the entrance and record a video.',
+        'internet_bill': 'Internet bills are available.', 'walkthrough_video': 'We can film the interior of the room.',
+        'exterior_video': 'We can record an outdoor video of the premises and surroundings.',
+        'door_sign_video': 'We can print your company name as a sign, place it outside at the entrance and record an outdoor video.',
         'mail_receiving': 'We can receive company letters.', 'mail_photo': 'We can photograph letters and send the photos.',
-        'video_fee': 'Both videos are free.', 'mail_fee': 'Receiving and photos cost USD 20 per month.',
+        'video_fee': 'Indoor, outdoor and outdoor company-name filming are all free.', 'mail_fee': 'Receiving and photos cost USD 20 per month.',
         'sublease_allowed': 'A permitted sublease is available.',
     }
     body = '\n'.join(parts.values())
@@ -79,17 +81,23 @@ def test_inclusive_monthly_budget(amount, status):
 
 
 @pytest.mark.parametrize('field,bad', [('rental_available', False), ('commercial_address', False),
-    ('shared_office', True), ('independent_water_bill', False), ('independent_electricity_bill', False)])
+    ('shared_office', True), ('independent_office', False), ('independent_water_bill', False), ('independent_electricity_bill', False)])
 def test_hard_requirements_reject_unsuitable_premises(field, bad):
     state = complete_state();state['facts'][field]['value'] = bad
     assert plan(state)['status'] == 'not_suitable'
 
 
-@pytest.mark.parametrize('field', ['garbage_bill', 'internet_bill', 'walkthrough_video',
+@pytest.mark.parametrize('field', ['garbage_bill', 'internet_bill', 'walkthrough_video', 'exterior_video',
                                   'door_sign_video', 'mail_receiving', 'mail_photo'])
 def test_unsupported_services_are_explicit_manual_exceptions(field):
     state = complete_state();state['facts'][field]['value'] = False
     decision = plan(state)
+    if field in NEGOTIABLE:
+        assert decision['status'] == 'collecting'
+        assert decision['negotiation_fields'] == [field]
+        assert 'compensate' in reply_for(state, decision)
+        state['negotiation_refusals'] = {field: {'evidence': 'Refused even if paid'}}
+        decision = plan(state)
     assert decision['status'] == 'review_required'
     assert decision['review_reasons']
 
@@ -120,8 +128,8 @@ def test_deposit_alternative_requires_actual_terms_and_human_review():
 def test_fees_require_billing_basis_and_combined_quotes_are_not_doubled():
     state = complete_state();state['facts']['mail_fee']['value']['items'][0]['unit'] = ''
     assert 'mail_fee' in plan(state)['missing']
-    quote = 'Both videos cost USD 3000 one time.'
-    fee = {'items': [{'scope': 'both', 'amount': 3000, 'currency': 'USD', 'unit': 'one time', 'quote': quote}]}
+    quote = 'All indoor, outdoor and company-name filming costs USD 3000 one time.'
+    fee = {'items': [{'scope': 'all', 'amount': 3000, 'currency': 'USD', 'unit': 'one time', 'quote': quote}]}
     merged = apply_extraction({}, extraction('video_fee', fee, quote), {'current': quote}, 'm1')
     assert len(merged['facts']['video_fee']['value']['items']) == 1
     assert merged['facts']['video_fee']['value']['items'][0]['amount'] == 3000  # no inherited CNY 1000 cap
@@ -132,8 +140,8 @@ def test_fees_require_billing_basis_and_combined_quotes_are_not_doubled():
 
 @pytest.mark.parametrize('amount', [-1, float('nan'), True, '0'])
 def test_bad_fees_are_rejected(amount):
-    quote = 'Both videos are free.'
-    fee = {'items': [{'scope': 'both', 'amount': amount, 'currency': '', 'unit': '', 'quote': quote}]}
+    quote = 'All filming is free.'
+    fee = {'items': [{'scope': 'all', 'amount': amount, 'currency': '', 'unit': '', 'quote': quote}]}
     with pytest.raises(RequirementsError):
         apply_extraction({}, extraction('video_fee', fee, quote), {'current': quote}, 'm1')
 

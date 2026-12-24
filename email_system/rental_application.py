@@ -4,7 +4,8 @@ from datetime import datetime, timezone
 
 from .db import begin_write
 from .rental_requirements import (VERSION, LABELS, QUESTIONS, BUDGET_USD,
-    RequirementsError, apply_extraction, extraction_messages, plan, reply_for)
+    RequirementsError, apply_extraction, extraction_messages, plan, reply_for,
+    upgrade_state, compensation_question)
 from .rentflow_agent.llm_client import OpenAICompatibleClient
 
 HANDOFF_STATUSES = {'ready_for_application', 'review_required', 'not_suitable', 'withdrawn'}
@@ -72,7 +73,7 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
                           (conversation_key,)).fetchone()
     version = previous['version'] if previous else 0
     previous_state = json.loads(previous['state_json']) if previous else {}
-    state = previous_state if previous_state.get('workflow_version') == VERSION else {
+    state = upgrade_state(previous_state) if previous_state.get('workflow_version') in {VERSION, 'rental-application-v1'} else {
         'workflow_version': VERSION, 'facts': {}, 'conflicts': {}, 'history': history,
     }
     if not app.config.get('LLM_API_KEY'):
@@ -96,6 +97,7 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
                         if item.get('speaker') == 'assistant'), '')
     if not last_question or last_question != saved_draft:
         state['last_asked_fields'] = []
+        state['last_negotiation_fields'] = []
     db.commit()
     client = OpenAICompatibleClient(app.config['LLM_BASE_URL'], app.config['LLM_API_KEY'],
         app.config['LLM_MODEL'], timeout=app.config['LLM_TIMEOUT'], connect_retries=app.config['LLM_RETRIES'])
@@ -104,6 +106,7 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
     decision = plan(state)
     reply = reply_for(state, decision)
     state['last_asked_fields'] = decision['next_fields'] if state['intent'] == 'business' else []
+    state['last_negotiation_fields'] = decision.get('negotiation_fields', []) if state['intent'] == 'business' else []
     state['history'] = [*actual_history, {'speaker': 'customer', 'text': content},
                         *([{'speaker': 'assistant', 'text': reply}] if reply else [])][-48:]
     state['property_id'] = str(property_id)
@@ -163,7 +166,10 @@ def _display(field, item):
     if field == 'monthly_rent':
         return f"{item['amount']:g} {item['currency']} / {item['period']}"
     if field in {'video_fee', 'mail_fee'}:
-        scopes = {'both': '两项合计', 'walkthrough': '现场视频', 'door_sign': '门牌视频',
+        scopes = {'both': '两项合计', 'all': '三项拍摄内容合计', 'walkthrough': '室内视频',
+                  'exterior': '室外实况视频', 'door_sign': '室外公司名视频',
+                  'interior_exterior': '室内与室外合计', 'walkthrough_door_sign': '室内与室外公司名合计',
+                  'exterior_door_sign': '室外实况与室外公司名合计',
                   'receiving': '代收', 'photo': '拍照发送'}
         return '；'.join(f"{scopes[i['scope']]}：" + ('免费' if i['amount'] == 0 else
             f"{i['amount']:g} {i['currency']} / {i['unit'] or '计费周期待确认'}") for i in item['items'])
@@ -174,6 +180,11 @@ def view(row):
     data = dict(row)
     state = json.loads(data.pop('state_json'))
     decision = json.loads(data.pop('plan_json'))
+    if state.get('workflow_version') == 'rental-application-v1':
+        state = upgrade_state(state)
+        decision = plan(state)
+        if data['status'] != 'application_in_progress':
+            data['status'] = decision['status']
     data['plan'] = decision
     data['requirements'] = [
         {'field': field, 'label': label, 'confirmed': field in state.get('facts', {}),
@@ -184,7 +195,9 @@ def view(row):
         for field, label in LABELS.items() if field != 'rent_negotiable']
     data['missing_labels'] = [LABELS[f] for f in decision['missing']]
     data['review_reasons'] = decision['review_reasons']
-    data['next_questions'] = [QUESTIONS[f] for f in decision['next_fields']]
+    data['next_questions'] = [compensation_question(f) if f in decision.get('negotiation_fields', []) else QUESTIONS[f]
+                              for f in decision['next_fields']]
+    data['negotiating'] = [LABELS[f] for f in decision.get('negotiation_fields', [])]
     data['budget_usd'] = BUDGET_USD
     data['lease_term_policy'] = '租期不限，记录对方条件'
     return data
@@ -197,16 +210,17 @@ def contact_cases(db, account_id, recipient):
 
 
 def application_queue(db):
-    return [view(row) for row in db.execute(
+    rows = [view(row) for row in db.execute(
         "SELECT * FROM rental_application_cases WHERE status IN ('ready_for_application','review_required','application_in_progress') "
         'ORDER BY created_at,id').fetchall()]
+    return [row for row in rows if row['status'] in {'ready_for_application', 'review_required', 'application_in_progress'}]
 
 
 def claim(db, case_id, owner, note=''):
     row = db.execute('SELECT * FROM rental_application_cases WHERE id=?', (case_id,)).fetchone()
     if row is None:
         raise LookupError('申请记录不存在')
-    if row['status'] not in {'ready_for_application', 'review_required', 'application_in_progress'}:
+    if view(row)['status'] not in {'ready_for_application', 'review_required', 'application_in_progress'}:
         raise RequirementsError('尚未移交的房源不能进入人工申请')
     owner, note = str(owner or '').strip(), str(note or '').strip()
     if not owner or len(owner) > 100 or len(note) > 2000:
