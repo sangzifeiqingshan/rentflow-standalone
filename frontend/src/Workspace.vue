@@ -6,6 +6,7 @@ import FormPanel,{type Field} from './FormPanel.vue'
 import DataTable from './DataTable.vue'
 import OriginalMail from './OriginalMail.vue'
 import RentalProgress from './RentalProgress.vue'
+import RentalApplication from './RentalApplication.vue'
 import PagePager from './PagePager.vue'
 import {Refresh,Download,ArrowLeft,View,Search,ChatLineSquare,CircleCheck,Timer} from '@element-plus/icons-vue'
 const route=useRoute(),router=useRouter(),session=useSession()
@@ -48,12 +49,12 @@ const factDialog=ref(false),factCategory=ref<'questions'|'materials'|'informatio
 const factSections=[{key:'questions',label:'问题'},{key:'materials',label:'所需资料'},{key:'information',label:'可用信息'}] as const
 const factTitle=computed(()=>factSections.find(s=>s.key===factCategory.value)?.label||'')
 function openFacts(key:typeof factCategory.value){factCategory.value=key;factDialog.value=true}
-const title=computed(()=>({dashboard:'概览',login:'登录',setup:'初始化管理员',accounts:'发件邮箱',account_form:'邮箱配置',account_import:'批量导入邮箱',quick_send:'一键群发',jobs:'发送记录',auto_reply_logs:'自动回复记录',knowledge:'房源知识库',reply_knowledge:'内部知识库',backups:'数据备份',inbox:'邮件原文',follow_up:'收件箱',follow_up_detail:'回信详情看板',reply_history:'邮件往来详情'}[page.value]||'MailPilot'))
+const title=computed(()=>({dashboard:'概览',login:'登录',setup:'初始化管理员',accounts:'发件邮箱',account_form:'邮箱配置',account_import:'批量导入邮箱',quick_send:'一键群发',jobs:'发送记录',auto_reply_logs:'自动回复记录',knowledge:'房源知识库',reply_knowledge:'内部知识库',backups:'数据备份',inbox:'邮件原文',follow_up:'收件箱',follow_up_detail:'回信详情看板',reply_history:'邮件往来详情',rental_applications:'人工申请'}[page.value]||'MailPilot'))
 const informationLabel=(r:any)=>r.information_state==='yes'?'已获得':r.information_state==='unknown'?'待核对':'未获得'
 const replyPath=(r:any)=>`/inbox/follow-up/${r.account_id}/${encodeURIComponent(r.peer)}`
 const replyTable=computed(()=>(d.value.contacts||[]).map((r:any)=>({...r,_key:replyPath(r),questions_count:(r.questions||[]).length,materials_count:(r.materials||[]).length,information_label:informationLabel(r)})))
 const metricLabels:Record<string,string>={queued:'等待发送',sent:'发送成功',failed:'发送失败',cancelled:'已取消',sending:'发送中'}
-const description=computed(()=>({dashboard:'集中查看邮件任务、业务状态与自动化运行情况。',quick_send:'创建发送任务，统一管理发件邮箱和收件范围。',jobs:'追踪每封邮件的投递进度与处理结果。',auto_reply_logs:'查看自动回复进度，管理会话与失败重试。',follow_up:'集中整理客户回信，查看问题、所需资料和可用信息。',follow_up_detail:'汇总同一客户的多封回信，保留每条信息的原文依据。',knowledge:'维护房源资料和客户邮箱索引。',reply_knowledge:'管理 AI 回复时使用的内部参考资料。',accounts:'管理发件账号、连接配置与绑定记录。',backups:'查看和下载已有的数据备份。',inbox:'查看客户邮件原文、附件与关联的我方发信。'}[page.value]||'管理邮件业务，保持工作有序。'))
+const description=computed(()=>({rental_applications:'核对租赁条件、费用与例外，由人工接手租赁申请。',dashboard:'集中查看邮件任务、业务状态与自动化运行情况。',quick_send:'创建发送任务，统一管理发件邮箱和收件范围。',jobs:'追踪每封邮件的投递进度与处理结果。',auto_reply_logs:'查看自动回复进度，管理会话与失败重试。',follow_up:'集中整理客户回信，查看问题、所需资料和可用信息。',follow_up_detail:'汇总同一客户的多封回信，保留每条信息的原文依据。',knowledge:'维护房源资料和客户邮箱索引。',reply_knowledge:'管理 AI 回复时使用的内部参考资料。',accounts:'管理发件账号、连接配置与绑定记录。',backups:'查看和下载已有的数据备份。',inbox:'查看客户邮件原文、附件与关联的我方发信。'}[page.value]||'管理邮件业务，保持工作有序。'))
 const pages=computed(()=>d.value.pages||d.value.page_count||(page.value==='reply_knowledge'?Math.max(1,Math.ceil((d.value.total||0)/50)):1))
 const paginatedPages=['jobs','auto_reply_logs','follow_up','knowledge','reply_knowledge','accounts']
 const pageTotal=computed(()=>Number(d.value.total??d.value.record_count??d.value.result_count??0))
@@ -66,7 +67,7 @@ async function exportProgress(){if(!d.value.latest_export)return;try{exportState
 watch(()=>route.fullPath,()=>{factDialog.value=false;summary.value=null;exportState.value=null;load()},{immediate:true})
 const timer=window.setInterval(()=>{
  if(document.hidden||busy.value||loading.value||document.activeElement?.matches('input,textarea,select'))return
- if(['dashboard','jobs','auto_reply_logs','follow_up','follow_up_detail'].includes(page.value))load()
+ if(['dashboard','jobs','auto_reply_logs','follow_up','follow_up_detail','rental_applications'].includes(page.value))load()
  if(exportState.value&&exportState.value.status!=='done')exportProgress()
 },5000)
 onBeforeUnmount(()=>{clearInterval(timer);controller?.abort()})
@@ -82,6 +83,15 @@ onBeforeUnmount(()=>{clearInterval(timer);controller?.abort()})
  <el-button @click="action('/auto-reply/toggle',{enabled:d.auto_reply_enabled?'0':'1'},'确认更改自动回复开关？')">{{d.auto_reply_enabled?'暂停':'开启'}}自动回复</el-button>
  <el-button @click="action('/work-hours/toggle',{enabled:d.work_hours_enabled?'0':'1'})">切换工作时间限制</el-button></div>
  <DataTable :rows="d.jobs||[]" :columns="cols('id:ID,recipients:收件人,subject:主题,status:状态,scheduled_at:计划时间（UTC）')"/>
+</template>
+<template v-if="page==='rental_applications'">
+ <el-alert title="条件符合的案件进入待申请；不支持服务或押付方案存在差异的案件先由人工判断。接手不代表已签约、付款或租房成功。" type="info" :closable="false" show-icon/>
+ <el-empty v-if="!d.applications?.length" description="暂无待人工处理的租赁申请"/>
+ <article v-for="c in d.applications||[]" :key="c.id" class="panel">
+  <p><b>{{c.property_id}}</b> · {{c.recipient}} <RouterLink :to="'/inbox/follow-up/'+c.account_id+'/'+encodeURIComponent(c.recipient)">查看邮件往来</RouterLink></p>
+  <RentalApplication :cases="[c]"/>
+  <FormPanel :key="'claim-'+c.id" title="接手申请 / 更新负责人" :fields="[field('owner','负责人','text',c.assigned_to||'',true),field('note','申请备注','textarea',c.operator_note||'')]" submit="确认人工接手" @submit="submit('/rental-applications/'+c.id+'/claim',$event)"/>
+ </article>
 </template>
 <template v-if="page==='accounts'"><div class="panel"><RouterLink to="/accounts/new">绑定邮箱</RouterLink> · <RouterLink to="/accounts/import">批量导入</RouterLink><p v-if="d.additions_locked">新增邮箱已锁定，已有邮箱正常使用。</p></div><DataTable :rows="d.accounts||[]" :columns="cols('id:ID,label:备注,email_address:邮箱,smtp_host:SMTP,imap_host:IMAP')"><template #actions="{row}"><RouterLink :to="`/accounts/${row.id}/edit`">编辑</RouterLink><el-button @click="action(`/accounts/${row.id}/test`)">测试连接</el-button><el-button type="danger" plain @click="action(`/accounts/${row.id}/delete`,{},'确认删除邮箱？')">删除</el-button></template></DataTable><PagePager :page="d.page||1" :total="d.total||0" label="发件邮箱分页" @change="goPage"/><h2>绑定审计</h2><DataTable :rows="d.audit||[]" :columns="cols('created_at:时间,email_address:邮箱,source:来源,source_name:文件')"/><PagePager :page="d.audit_page||1" :total="d.audit_total||0" label="绑定审计分页" @change="router.push({path:route.path,query:{...route.query,audit_page:$event}})"/></template>
 <FormPanel v-if="page==='account_form'" :key="route.fullPath" :fields="accountFields" :initial="d.values" @submit="submit(route.path,$event)"/>
@@ -112,7 +122,8 @@ onBeforeUnmount(()=>{clearInterval(timer);controller?.abort()})
    <el-option v-for="entry in d.rental_progress_cases" :key="entry.conversation_key" :value="entry.conversation_key" :label="[entry.property_id ? '房源 '+entry.property_id : '房源待确认',entry.case_id||entry.conversation_key].join(' · ')"/>
   </el-select>
  </div>
- <RentalProgress :key="d.contact.account_id+'-'+d.contact.peer" :data="d.rental_progress||null" :events="d.rental_progress_events||[]" :needs-selection="d.rental_progress_cases?.length>1 && !d.rental_progress"/>
+ <RentalApplication v-if="d.rental_application_cases?.length" :cases="d.rental_application_cases"/>
+ <RentalProgress v-else :key="d.contact.account_id+'-'+d.contact.peer" :data="d.rental_progress||null" :events="d.rental_progress_events||[]" :needs-selection="d.rental_progress_cases?.length>1 && !d.rental_progress"/>
  <div class="stats extraction-stats"><article v-for="category in factSections" :key="category.key"><strong>{{d.contact[category.key]?.length||0}}</strong><span>{{category.label}}{{category.key==='information'?' · '+informationLabel(d.contact):''}}</span><el-button :icon="Search" type="primary" plain :aria-label="'查询'+category.label" @click="openFacts(category.key)">查询</el-button></article></div>
  <div class="original-mails-heading"><h2>邮件往来原文</h2><small>左侧为我方发信，右侧为客户回信及附件 · 共 {{d.contact.replies?.length||0}} 封回信</small></div>
  <OriginalMail v-for="(reply,i) in d.contact.replies" :key="d.contact.account_id+'-'+reply.validity+'-'+reply.uid" :account-id="d.contact.account_id" :reply="reply" :initially-open="i===0"/>

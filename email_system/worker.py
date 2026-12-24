@@ -375,6 +375,9 @@ def process_one(app):
                      job["outbound_id"], job["external_case_id"]),
                 )
             sent_successfully = True
+            if job['external_thread_key']:
+                from .rental_application import delivered
+                delivered(database, account['id'], thread_key, job_id=job['id'])
             enqueue_event(database, "mail.sent", {"job_id": job["id"], "account_id": account["id"],
                                                    "recipient": job["recipients"], "thread_key": thread_key,
                                                    "external_case_id": job["external_case_id"]})

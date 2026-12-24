@@ -130,6 +130,7 @@ def _finish(db, case, inbound, token, result, error):
             _record_generation_failure(db, inbound, result["reason"])
 
     handoff = result["action"] == "handoff" or result.get("handoff") is True
+    handoff = handoff or bool(result.get('stop_contact'))
     state = "handoff" if handoff else "active"
     if not handoff and result.get("completed"):
         state = "completed"

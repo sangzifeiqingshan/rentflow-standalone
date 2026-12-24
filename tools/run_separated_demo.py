@@ -14,7 +14,8 @@ def create_demo():
     from email_system import routes
     app = create_app({'TESTING': True, 'DATABASE_URL': '', 'DEMO_MODE': True,
         'SESSION_COOKIE_SECURE': False, 'RENTFLOW_MANAGES_MAIL': True,
-        'AUTO_REPLY_ENABLED': False, 'LLM_API_KEY': '', 'FEISHU_WEBHOOK_URL': ''})
+        'AUTO_REPLY_ENABLED': False, 'LLM_API_KEY': '', 'FEISHU_WEBHOOK_URL': '',
+        'RENTAL_WORKFLOW': 'application'})
     with app.state.business_app.context():
         db=get_db()
         db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('admin_password',?)", (hash_password('demo-test-password'),))
@@ -23,13 +24,17 @@ def create_demo():
         record=db.execute("SELECT id FROM knowledge_records WHERE code='DEMO-SPA'").fetchone()
         db.execute("INSERT INTO knowledge_emails(record_id,email) VALUES(?,'agent@example.com')",(record['id'],))
         db.commit()
+    from email_system.rental_demo import seed_application_demo
+    details = seed_application_demo(app)
     def inbox(app, account, before=None, uid=None, validity=None):
-        row={'uid':1,'subject':'模拟客户回信','sender':'agent@example.com','date':'2026-12-22 10:00:00'}
-        detail={**row,'body':'The rent is USD 4200 per month. Can you provide company information?',
-                'message_id':'<demo@example.com>','references':'','in_reply_to':'','attachments':[]} if uid else None
-        return [row],detail,'',1,None
+        headers = [{key: item[key] for key in ('uid','subject','sender','date')} for item in details.values()]
+        return headers, details.get(int(uid)) if uid else None, '', 1, None
     routes.read_inbox=inbox
-    routes.summarize_message=lambda *a,**kw:{'status':'ready','questions':[{'text':'能否提供公司资料？','source':'模拟正文','evidence_zh':'请提供公司资料'}],'materials':[{'text':'公司资料','source':'模拟正文'}],'information':[{'text':'月租4200美元','source':'模拟正文'}]}
+    def summarize(*args, **kwargs):
+        detail = args[-1] if args and isinstance(args[-1], dict) else {}
+        return {'status':'ready','questions':[],'materials':[],
+                'information':[{'text':detail.get('demo_description','虚构演示数据'),'source':'模拟正文'}]}
+    routes.summarize_message=summarize
     return app
 
 

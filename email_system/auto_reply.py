@@ -519,6 +519,7 @@ def _handle_message(app, account, raw, message_id):
     outbound = make_msgid(domain=account["email_address"].split("@")[-1])
     status, error, next_at = "ignored", "会话或账号已变更", None
     no_reply = completed = False
+    decision = {}
     try:
         decision = _rentflow_reply(app, db, aid, key, message_id, question)
         if decision["action"] == "handoff":
@@ -628,6 +629,8 @@ def _handle_message(app, account, raw, message_id):
         next_state = "handoff"
         if success or status == "failed" or (no_reply and status == "ignored"):
             next_state = "completed" if completed else "waiting_customer"
+        if (success and decision.get('handoff_after_send')) or (no_reply and decision.get('stop_contact')):
+            next_state = 'handoff'
         db.execute(
             """UPDATE auto_reply_threads SET
             state=CASE WHEN state IN ('paused','handoff') THEN state ELSE ? END,
@@ -644,6 +647,9 @@ def _handle_message(app, account, raw, message_id):
                 message_id,
             ),
         )
+    if success or (no_reply and decision.get('stop_contact')):
+        from .rental_application import delivered
+        delivered(db, aid, key, message_key=message_id)
     if success:
         enqueue_event(db, "auto_reply.sent", {"account_id": aid, "thread_key": key,
                                                 "message_id": message_id, "recipient": sender})

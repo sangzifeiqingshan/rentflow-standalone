@@ -1,0 +1,39 @@
+<script setup lang="ts">
+import {computed,ref,watch} from 'vue'
+const props=defineProps<{cases:any[]}>()
+const selected=ref<number|null>(null)
+watch(()=>props.cases.map(c=>c.id).join(','),()=>{
+ if(props.cases.length===1)selected.value=props.cases[0].id
+ else if(!props.cases.some(c=>c.id===selected.value))selected.value=null
+},{immediate:true})
+const current=computed(()=>props.cases.find(c=>c.id===selected.value))
+const labels:Record<string,string>={collecting:'确认条件中',ready_for_application:'条件已确认 · 待人工申请',review_required:'存在例外 · 待人工判断',application_in_progress:'人工已接手申请',not_suitable:'不符合硬条件',withdrawn:'已停止联系'}
+const count=computed(()=>current.value?.requirements.filter((r:any)=>r.confirmed).length||0)
+const problematic=(r:any)=>r.conflict||(r.confirmed&&(r.field==='shared_office'?r.value===true:r.value===false))
+</script>
+<template>
+ <section class="panel rental-application">
+  <div class="application-heading"><div><h2>租赁条件确认与人工申请</h2><p>月租预算 ≤ USD 5,000 · 租期不限 · 转租或 B 公司承租、A 公司信誉担保，至少一种可行</p></div><RouterLink to="/rental-applications">查看人工申请队列</RouterLink></div>
+  <el-alert title="先问清条件与收费，再交人工办理申请。已确认可提供不等于材料已收到或核验；费用仅作记录，不会自动接受、签约或付款。" type="info" :closable="false" show-icon/>
+  <el-select v-if="cases.length>1" v-model="selected" placeholder="选择本联系人的租赁案件" aria-label="租赁条件案件"><el-option v-for="c in cases" :key="c.id" :value="c.id" :label="c.property_id+' · '+labels[c.status]"/></el-select>
+  <template v-if="current">
+   <div class="application-status"><el-tag :type="current.status==='not_suitable'?'danger':current.status==='review_required'?'warning':'primary'">{{labels[current.status]||current.status}}</el-tag><span>房源 {{current.property_id}} · 已记录 {{count}} 项 · {{current.updated_at}} UTC</span></div>
+   <p v-if="current.assigned_to">申请负责人：<b>{{current.assigned_to}}</b> · 接手时间 {{current.claimed_at}} UTC</p>
+   <p v-if="current.operator_note">处理备注：{{current.operator_note}}</p>
+   <el-alert v-for="reason in current.review_reasons" :key="reason" :title="reason" type="warning" :closable="false"/>
+   <p v-if="current.missing_labels.length"><b>待确认：</b>{{current.missing_labels.join('、')}}</p>
+   <p v-else-if="current.status==='ready_for_application'"><b>条件已问清，等待人工审核报价、资料并发起租赁申请。</b></p>
+   <p v-if="current.handoff_delivery==='pending'">最后一封确认邮件尚待提交；此处不表示对方已收到通知。</p>
+   <el-table :data="current.requirements" row-key="field" class="requirements-table">
+    <el-table-column prop="label" label="确认事项" min-width="180"/>
+    <el-table-column label="已确认条件 / 报价" min-width="200"><template #default="{row}"><span :class="{'condition-warning':problematic(row)}">{{row.field==='lease_term'&&!row.confirmed?'我方租期不限，可按对方提供的租期办理':row.display}}</span><el-tag v-if="row.conflict" type="danger" size="small">前后矛盾，需澄清</el-tag></template></el-table-column>
+    <el-table-column label="依据" min-width="160"><template #default="{row}"><details v-if="row.evidence"><summary>查看对方原话</summary><pre>{{row.evidence}}</pre></details><span v-else>尚无明确依据</span></template></el-table-column>
+   </el-table>
+   <div v-if="current.next_questions.length" class="next-questions"><b>下一步需询问</b><p v-for="q in current.next_questions" :key="q">{{q}}</p></div>
+  </template>
+  <el-empty v-else description="请选择案件查看租赁条件"/>
+ </section>
+</template>
+<style scoped>
+.application-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}.application-heading h2{margin-bottom:8px}.application-heading p{color:#64748b;line-height:1.7}.application-status{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:20px 0 12px}.application-status span{font-size:13px}.condition-warning{color:#b45309}.next-questions{margin-top:18px;padding:16px;background:#f8fafc;border-radius:10px}.next-questions p{line-height:1.6}.rental-application .el-select{margin-top:16px;min-width:280px}.rental-application pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.requirements-table{margin-top:16px}
+</style>

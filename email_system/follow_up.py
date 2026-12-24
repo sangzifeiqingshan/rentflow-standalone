@@ -8,6 +8,8 @@ from .rentflow_progress import get_progress, list_events
 
 def contact_rental_progress(database, account_id, peer, conversation_key=None):
     """Read projected cases for this exact mailbox and correspondent only."""
+    from .rental_application import contact_cases
+    applications = contact_cases(database, account_id, peer)
     rows = database.execute(
         """SELECT conversation_key, case_id, property_id
            FROM rentflow_case_progress
@@ -16,22 +18,25 @@ def contact_rental_progress(database, account_id, peer, conversation_key=None):
         (account_id, peer.casefold()),
     ).fetchall()
     cases = [dict(row) for row in rows]
-    allowed = {case['conversation_key'] for case in cases}
+    allowed = {case['conversation_key'] for case in cases} | {case['conversation_key'] for case in applications}
     if conversation_key is not None and conversation_key not in allowed:
         return None
     if conversation_key is None and len(cases) == 1:
         conversation_key = cases[0]['conversation_key']
-    progress = get_progress(database, conversation_key=conversation_key) if conversation_key else None
+    legacy_keys = {case['conversation_key'] for case in cases}
+    progress = get_progress(database, conversation_key=conversation_key) if conversation_key in legacy_keys else None
     if conversation_key:
-        if not progress:
+        if not progress and conversation_key not in {case['conversation_key'] for case in applications}:
             return None
-        owner = progress['progress']
-        if owner['account_id'] != account_id or owner['recipient'].strip().casefold() != peer.casefold():
-            return None
+        if progress:
+            owner = progress['progress']
+            if owner['account_id'] != account_id or owner['recipient'].strip().casefold() != peer.casefold():
+                return None
     return {
         'rental_progress_cases': cases,
         'rental_progress': progress,
         'rental_progress_events': list_events(database, conversation_key) if progress else [],
+        'rental_application_cases': applications,
     }
 
 

@@ -343,7 +343,8 @@ def backfill_progress(db, limit=50):
         """SELECT t.conversation_key AS conversation_key
            FROM rentflow_turns t
            LEFT JOIN rentflow_case_progress p ON p.conversation_key=t.conversation_key
-           WHERE t.conversation_key LIKE 'mail:%' OR t.conversation_key LIKE 'case:%'
+           WHERE (t.conversation_key LIKE 'mail:%' OR t.conversation_key LIKE 'case:%')
+             AND NOT EXISTS (SELECT 1 FROM rental_application_cases a WHERE a.conversation_key=t.conversation_key)
            GROUP BY t.conversation_key
            HAVING MAX(p.state_version) IS NULL OR MAX(t.version)>MAX(p.state_version)
            ORDER BY MAX(t.version) ASC, t.conversation_key ASC

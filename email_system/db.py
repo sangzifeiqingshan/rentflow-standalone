@@ -640,6 +640,28 @@ CREATE TABLE IF NOT EXISTS rentflow_progress_analysis_applies (
     applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (conversation_key, artifact_type)
 );
+
+CREATE TABLE IF NOT EXISTS rental_application_cases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_key TEXT NOT NULL UNIQUE,
+    account_id INTEGER NOT NULL REFERENCES mail_accounts(id),
+    recipient TEXT NOT NULL,
+    thread_key TEXT NOT NULL DEFAULT '',
+    property_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'collecting',
+    state_json TEXT NOT NULL,
+    plan_json TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    last_message_key TEXT NOT NULL,
+    handoff_delivery TEXT NOT NULL DEFAULT 'not_required',
+    assigned_to TEXT NOT NULL DEFAULT '',
+    operator_note TEXT NOT NULL DEFAULT '',
+    claimed_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_rental_application_contact
+    ON rental_application_cases(account_id, recipient);
 """
 
 

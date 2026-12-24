@@ -614,6 +614,37 @@ def inbox_follow_up():
     ), 200, {"Cache-Control": "no-store"}
 
 
+@router.get('/rental-applications')
+@http_endpoint
+@login_required
+def rental_applications():
+    from .rental_application import application_queue
+    return render_template('rental_applications.html', applications=application_queue(get_db())), 200
+
+
+@router.post('/rental-applications/{case_id:int}/claim')
+@http_endpoint
+@login_required
+def rental_application_claim(case_id):
+    from .rental_application import claim
+    from .rental_requirements import RequirementsError
+    database = get_db()
+    begin_write(database)
+    try:
+        claim(database, case_id, request.form.get('owner'), request.form.get('note', ''))
+        database.commit()
+    except LookupError:
+        database.rollback()
+        abort(404)
+    except RequirementsError as exc:
+        database.rollback()
+        return jsonify(error=str(exc)), 400
+    except Exception:
+        database.rollback()
+        raise
+    return redirect(url_for('main.rental_applications'))
+
+
 @router.get('/inbox/follow-up/{account_id:int}/{peer}')
 @http_endpoint
 @login_required

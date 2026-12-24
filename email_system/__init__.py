@@ -97,6 +97,7 @@ def create_app(test_config=None):
         FEISHU_NOTIFY_RETRIES=int(os.getenv("FEISHU_NOTIFY_RETRIES", "3")),
         INTEGRATION_API_KEY=os.getenv("INTEGRATION_API_KEY", ""),
         RENTFLOW_MANAGES_MAIL=True,
+        RENTAL_WORKFLOW=os.getenv("RENTAL_WORKFLOW", "application"),
         INTEGRATION_SEND_REQUESTS_PER_MINUTE=max(1, int(os.getenv("INTEGRATION_SEND_REQUESTS_PER_MINUTE", "30"))),
         LLM_ENABLED=os.getenv("LLM_ENABLED", "false").lower() in ("1", "true", "yes", "on"),
         LLM_API_KEY=os.getenv("LLM_API_KEY", ""),

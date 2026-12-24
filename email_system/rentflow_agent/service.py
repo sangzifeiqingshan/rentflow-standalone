@@ -21,6 +21,9 @@ from ..rentflow_progress_sync import project_turn_safely
 
 def opening_message():
     """Return the original RentFlow opening question."""
+    from ..rental_requirements import enabled, opening
+    if enabled():
+        return opening()
     return ask_price({})["question"]
 
 
@@ -29,6 +32,9 @@ def opening_for_mail(snapshot):
     data = _snapshot_data(snapshot)
     property_record = property_from_snapshot(data)
     address = " ".join(str(property_record.get("address") or "").split())
+    from ..rental_requirements import enabled, opening
+    if enabled():
+        return (f"Rental inquiry: {address}" if address else "Rental inquiry")[:240], opening(property_record)
     personalized = data.get("personalize_opening") is True
     style_id = DEFAULT_STYLE
     if personalized:
@@ -158,6 +164,11 @@ def _personalized_opening(record, style_id=DEFAULT_STYLE):
 def run_turn(app, db, conversation_key, message_key, property_id, content, history, require_reply=False,
              inbound_id=None, style_key=None):
     """Apply one inbound message, reusing its stored decision on redelivery."""
+    from ..rental_requirements import enabled
+    if enabled(app.config):
+        from ..rental_application import run_turn as application_turn
+        return application_turn(app, db, conversation_key, message_key, property_id,
+                                content, history, inbound_id=inbound_id)
     cached, latest = _read_turns(db, conversation_key, message_key)
     db.commit()
     if cached:

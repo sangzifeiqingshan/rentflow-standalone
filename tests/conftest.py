@@ -11,6 +11,12 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def legacy_workflow_regressions(monkeypatch):
+    """Historical tests keep their original rules; v1 application tests opt in explicitly."""
+    monkeypatch.setenv('RENTAL_WORKFLOW', 'legacy')
+
+
+@pytest.fixture(autouse=True)
 def synthetic_listing_seed(monkeypatch):
     """Use fictitious listings in tests; a normal installation starts empty."""
     from email_system import knowledge
