@@ -207,6 +207,16 @@ def apply_extraction(state, raw, sources, message_key, last_question=''):
         if field in BOOL_FIELDS:
             if type(item) is not bool:
                 raise RequirementsError('条件确认必须是布尔值，未知时不要更新')
+            if field in {'independent_water_bill','independent_electricity_bill'}:
+                if re.search(r'pro.?rata|utilities.{0,20}included|included.{0,20}utilities|shared.{0,20}(?:bill|utilit)|分摊|水电包含',evidence,re.I):
+                    ambiguities.append(field)
+                    continue
+                if item is False and re.search(r'not.{0,35}on hand|not yet|after.{0,25}(?:application|approval)',evidence,re.I):
+                    ambiguities.append(field)
+                    continue
+                if item is True and not targeted and not all(re.search(p,evidence,re.I) for p in (r'bill|账单',r'separate|independent|dedicated|独立',r'water|水' if field=='independent_water_bill' else r'electric|power|电')):
+                    ambiguities.append(field)
+                    continue
             if field in NEGOTIABLE and sid == 'current' and item is False and (
                 (targeted and field in state.get('last_negotiation_fields', []))
                 or re.search(r'even (?:if|for|with)|regardless of (?:payment|compensation)|即使.{0,12}(?:付|钱|补偿)|给钱也不|付费也不', evidence, re.I)
@@ -411,6 +421,18 @@ def _policy_answers(state):
     for question in state.get('questions', []):
         matched = False
         for pattern, answer in (
+            (r'is this (?:an? )?AI|are you (?:an? )?(?:AI|bot)|你是.{0,5}(?:AI|机器人)',
+             'Yes, these emails are handled by an automated assistant. If you prefer a person, our team can take over; we will not pretend to be a human.'),
+            (r'what (?:are you looking for|kind of (?:space|office))',
+             'We are looking for a separate, independent commercial office with full independent water and electricity bills. Our total monthly rent budget is up to USD 5,000.'),
+            (r'what size|square footage requirement|how (?:much|large).{0,15}(?:space|area)|floor.area|面积|多大',
+             'We have not confirmed a precise size or square-footage requirement. Please suggest independent commercial office options with total monthly rent up to USD 5,000.'),
+            (r'proposed use|what.{0,30}(?:use|business)|description of (?:the|your) use|用途|经营',
+             'We are looking for independent office use. The application team will confirm the tenant company and its exact business activity; we will not invent those details.'),
+            (r'which suite|哪个.{0,5}(?:房|办公室)',
+             'Please identify the specific available suite and its address so we can keep each office and its conditions separate.'),
+            (r'like to tour|viewing|参观|看房',
+             'Thank you for offering a viewing. Our team needs to confirm availability before any visit is booked; no appointment has been confirmed.'),
             (r'budget|maximum.{0,15}rent|how much.{0,20}(?:rent|pay)|预算|最高.{0,5}租金',
              'Our budget for the total monthly rent is up to USD 5,000.'),
             (r'lease.{0,10}(?:term|length|duration)|how long|租期|租多久',

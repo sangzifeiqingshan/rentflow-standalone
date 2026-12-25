@@ -56,6 +56,10 @@ def record_turn(app,db,root,message_key,state,output,inbound_id=None):
              note='已自动询问本轮各项报价分别属于哪一间办公室；保留旧办公室已核实的条件')
     if output['stop_contact']:
         if rows:suppress(db,metadata['stop_scope'],rows[0]['recipient'] if metadata['stop_scope']=='contact' else root,'对方明确要求停止联系')
+        if rows and metadata.get('control_reason'):
+            row=rows[0]
+            task(db,f'contact_review:{root}:{message_key}','contact_review',root=root,case=row['id'],
+                 account=row['account_id'],recipient=row['recipient'],thread=row['thread_key'],note=metadata['control_reason'])
     for row in rows:
         if row['last_message_key']!=message_key:continue
         child=json.loads(row['state_json']);decision=json.loads(row['plan_json'])

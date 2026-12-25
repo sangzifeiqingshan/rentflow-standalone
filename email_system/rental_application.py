@@ -82,13 +82,16 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
     state = json.loads(previous['state_json']) if previous else {}
     from .rental_contacts import suppression
     office_stops={r['target'] for r in db.execute("SELECT target FROM rental_suppressions WHERE scope='office'") if r['target']==conversation_key or r['target'].startswith(conversation_key+'#office:')}
-    if not app.config.get('LLM_API_KEY'):
+    from .mail_content import direct_control
+    direct_action,_=direct_control(content)
+    if not app.config.get('LLM_API_KEY') and not direct_action:
         db.commit()
         raise RuntimeError('请配置 LLM_API_KEY 后使用租赁条件识别；不会自动发信或付款')
     # Mail adapters supply only successfully submitted replies. A generated draft
     # saved before an SMTP failure must never establish the meaning of "Yes".
     actual_history = history[-24:]
-    sources = {'current': content[:50000]}
+    from .mail_content import current_business_text
+    sources = {'current': current_business_text(content[:50000])}
     for index, item in enumerate(actual_history):
         if item.get('speaker') == 'customer':
             sources[f'history_{index}'] = str(item.get('text', ''))[:12000]
@@ -118,7 +121,7 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
     if state.get('office_contexts'):
         messages.append({'role':'system','content':'Existing office references: '+json.dumps(
             {k:v['reference'] for k,v in state['office_contexts'].items()},ensure_ascii=False)})
-    raw = client.complete(messages)
+    raw = {'intent':'business','updates':[],'questions':[]} if direct_action else client.complete(messages)
     protected={r['conversation_key'].split('#office:',1)[1] if '#office:' in r['conversation_key'] else 'base' for r in controlled}
     protected|={k.split('#office:',1)[1] if '#office:' in k else 'base' for k in office_stops}
     state, office_results, output = process_turn(state,raw,sources,str(message_key),property_id,last_question,
@@ -133,6 +136,8 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
               'stop_contact': output['stop_contact'],
               'application_status': decision['status'], 'reason': '；'.join(decision['review_reasons']),
               'requirements': decision, 'workflow_version': VERSION}
+    if output.get('human_control'):
+        result.update(action='handoff',handoff=True,reply='',handoff_after_send=False)
     begin_write(db)
     try:
         cached = db.execute('SELECT result_json FROM rentflow_turns WHERE conversation_key=? AND message_key=?',
@@ -159,6 +164,8 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
                 continue
             save_projection(db,key,str(message_key),office.get('property_id') or property_id,version+1,child,office_plan,
                             root_key=conversation_key,office_reference=office['reference'])
+            if output.get('human_control'):
+                db.execute("UPDATE rental_application_cases SET handoff_delivery='not_required' WHERE conversation_key=?",(key,))
         record_turn(app,db,conversation_key,str(message_key),state,output,inbound_id=inbound_id)
         db.execute('INSERT INTO rentflow_turns(conversation_key,message_key,version,state_json,result_json) VALUES(?,?,?,?,?)',
                    (conversation_key, str(message_key), version + 1, json.dumps(state, ensure_ascii=False),

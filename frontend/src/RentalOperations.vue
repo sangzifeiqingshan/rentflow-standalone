@@ -14,7 +14,7 @@ const accounts=computed(()=>(props.data.accounts||[]).map((a:any)=>({value:a.id,
 const scopeOptions=[{value:'contact',label:'整个联系人（含已关联助理）'},{value:'conversation',label:'指定邮件会话'},{value:'office',label:'指定办公室'}]
 const taskActions=[{value:'done',label:'完成 / 已处理'},{value:'cancelled',label:'取消（尚未提交的跟进将被拦截）'},{value:'reschedule',label:'明确期限 / 重新排期'},{value:'accepted_for_application',label:'报价：同意交申请审核'},{value:'negotiate',label:'报价：需要继续协商'},{value:'declined',label:'报价：不接受'}]
 const materialTypes=[['unclassified','待分类'],['interior_video','室内实况视频'],['exterior_video','室外实况视频'],['company_sign_outdoor','室外公司名视频'],['water_bill','水账单'],['electricity_bill','电账单'],['garbage_bill','垃圾账单'],['internet_bill','网费账单']].map(([value,label])=>({value,label}))
-const taskKind:Record<string,string>={opening:'首次询价',no_reply:'无回复跟进',promise:'对方承诺',condition:'前置条件',handoff:'人工申请认领',fee_decision:'费用决定',return_question:'人工退回补问'}
+const taskKind:Record<string,string>={contact_review:'联系对象 / 渠道人工核对',opening:'首次询价',no_reply:'无回复跟进',promise:'对方承诺',condition:'前置条件',handoff:'人工申请认领',fee_decision:'费用决定',return_question:'人工退回补问'}
 const statusLabels:Record<string,string>={open:'待处理',blocked:'待明确 / 受阻',queued:'已排队',sent:'已提交发信',done:'已处理',cancelled:'已取消',superseded:'已被新来信替代',exhausted:'已达跟进上限',uncertain:'投递待核对'}
 const tasks=computed(()=>(props.data.tasks||[]).map((t:any)=>({...t,kind_label:taskKind[t.kind]||t.kind,status_label:statusLabels[t.status]||t.status})))
 const sample='Suite B is an independent commercial office, available now. Rent is USD 4800 per month.'

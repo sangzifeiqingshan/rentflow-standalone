@@ -167,10 +167,17 @@ def _render(child,decision):
 
 
 def process_turn(previous,raw,sources,message_key,property_id,last_question='',actual_question_confirmed=True,controlled_offices=None):
+    from .mail_content import current_business_text,direct_control
+    sources={**sources,'current':current_business_text(sources.get('current',''))}
+    control,control_reason=direct_control(sources.get('current',''))
+    if control:
+        raw={'intent':'stop_contact' if control=='stop' else 'human','updates':[],'questions':[]}
     state=_prepare(previous,property_id);contexts=state['office_contexts'];active=state.get('active_office','base')
     if active not in contexts:active=next(iter(contexts))
     raw=raw if isinstance(raw,dict) else {}
     metadata=_meta(raw,sources)
+    if control:metadata['control_reason']=control_reason
+    if control=='stop':metadata['stop_scope']='contact'
     detail=raw.get('conversation_intent','')
     metadata['conversation_intent']=detail if detail in {'viewing','application_offer','no_options'} else ''
     if detail=='no_options' and not re.search(r'no.{0,20}(?:available|vacan|office|options)|nothing available|暂无|没有.{0,8}(?:房|办公室)',sources.get('current',''),re.I):metadata['conversation_intent']=''
@@ -191,12 +198,12 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
         except RequirementsError:scope_problem=True
     else:
         known_ref=contexts[active]['reference'] or contexts[active].get('property_id','')
-        markers=REFERENCE.findall(current)
+        markers=REFERENCE.findall(current_business_text(current))
         known_norm=re.sub(r'[^\w]','',known_ref.casefold())
         different_marker=any(re.sub(r'[^\w]','',r.casefold())!=known_norm for r in markers)
         has_old=bool(contexts[active]['state'].get('facts'))
         previous_offices={t['office_id'] for t in state.get('last_question_targets',[])}
-        if has_old and (SWITCH.search(current) or different_marker or (len(previous_offices)>1 and raw.get('updates'))):
+        if not control and has_old and (SWITCH.search(current_business_text(current)) or different_marker or (len(previous_offices)>1 and raw.get('updates'))):
             scope_problem=True
         else:
             scoped_sources={'current':current} if len(contexts)>1 else sources
@@ -238,10 +245,11 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
         child['opportunities']=scoped_metadata['opportunities']
         child['commitments']=scoped_metadata['commitments']
         decision=_adapt_plan(child,scoped_metadata)
+        if control=='human':decision={**decision,'status':'review_required','next_fields':[],'review_reasons':decision['review_reasons']+[control_reason]}
         child['last_asked_fields']=decision['next_fields'] if child.get('intent')=='business' else []
         child['last_negotiation_fields']=decision.get('negotiation_fields',[]) if child.get('intent')=='business' else []
         office['state']=child;office['decision']=decision;active=office_id;results.append((office_id,office,child,decision))
-        body=_render(child,decision)
+        body='' if control=='human' else _render(child,decision)
         if body:bodies.append((ref,body))
         targets.extend({'office_id':office_id,'field':f,'negotiation':f in decision.get('negotiation_fields',[])} for f in child['last_asked_fields'])
     if not results:
@@ -263,7 +271,7 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
     terminal=all(i[3]['status'] in {'ready_for_application','review_required'} for i in results) and not other_collecting
     return state,results,{'reply':reply,'active_plan':results[-1][3],
         'handoff_after_send':bool(reply and terminal),'stop_contact':stop and metadata['stop_scope']!='office',
-        'metadata':metadata,'clarification':any(i[3].get('clarification') for i in results)}
+        'metadata':metadata,'human_control':control=='human','clarification':any(i[3].get('clarification') for i in results)}
 
 
 DIALOGUE_EXTENSION='''

@@ -15,7 +15,8 @@ def replay(app,db,session_id,content,raw=None,model=False):
         if not row:raise ValueError('测试会话不存在，请新建会话')
         previous=json.loads(row['state_json'])
     else:session_id=secrets.token_urlsafe(18)
-    sources={'current':content}
+    from .mail_content import current_business_text
+    sources={'current':current_business_text(content)}
     history=previous.get('history',[])
     question=next((i['text'] for i in reversed(history) if i['speaker']=='assistant'),'')
     if model:
