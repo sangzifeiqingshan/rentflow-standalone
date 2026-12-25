@@ -134,6 +134,7 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
               'handoff': False, 'completed': False, 'finance_pending': False,
               'handoff_after_send': output['handoff_after_send'],
               'stop_contact': output['stop_contact'],
+              'human_control': bool(output.get('human_control')),
               'application_status': decision['status'], 'reason': '；'.join(decision['review_reasons']),
               'requirements': decision, 'workflow_version': VERSION}
     if output.get('human_control'):

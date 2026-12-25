@@ -13,6 +13,8 @@ def current_business_text(body):
 
 def direct_control(body):
     text=current_business_text(body)
+    if re.search(r"(?im)^\s*(?:please\s+)?(?:unsubscribe\b|remove (?:me|us) from\b|stop (?:emailing|contacting)(?:\s+(?:me|us))?\b|(?:do not|don't) (?:email|contact) (?:me|us)\b)|不要再(?:联系|发邮件)|请勿再(?:联系|发邮件)|^\s*退订\s*[。.!！]?\s*$",text,re.I):
+        return 'stop','对方明确要求停止邮件联系'
     if (re.search(r"(?:reached|contacted) the wrong|wrong (?:person|recipient)",text,re.I) and re.search(r'no association|not associated|not (?:the )?(?:agent|owner)',text,re.I)):
         return 'stop','对方明确说明找错联系人，停止对此人的自动联系并人工核对转介'
     if re.search(r'(?:no|not)\s+longer[^\n]{0,55}(?:email|e-mail)',text,re.I) and re.search(r'only[^\n]{0,30}(?:telephone|phone)',text,re.I):

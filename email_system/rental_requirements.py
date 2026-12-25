@@ -5,6 +5,8 @@ import math
 import re
 from decimal import Decimal
 
+from .rental_evidence import rent_total_uncertain
+
 VERSION = 'rental-application-v2'
 BUDGET_USD = 5000
 LABELS = {
@@ -209,6 +211,8 @@ def apply_extraction(state, raw, sources, message_key, last_question=''):
                 raise RequirementsError('条件确认必须是布尔值，未知时不要更新')
             if field in {'independent_water_bill','independent_electricity_bill'}:
                 if re.search(r'pro.?rata|utilities.{0,20}included|included.{0,20}utilities|shared.{0,20}(?:bill|utilit)|分摊|水电包含',evidence,re.I):
+                    if sid=='current' and field in result['facts']:
+                        result.setdefault('unverified_previous',{})[field]=result['facts'].pop(field)
                     ambiguities.append(field)
                     continue
                 if item is False and re.search(r'not.{0,35}on hand|not yet|after.{0,25}(?:application|approval)',evidence,re.I):
@@ -243,13 +247,15 @@ def apply_extraction(state, raw, sources, message_key, last_question=''):
             if not isinstance(item, dict) or set(item) != {'amount', 'currency', 'period'}:
                 raise RequirementsError('租金必须记录金额、币种和周期')
             _number(item['amount'], evidence)
+            if rent_total_uncertain(sources[sid], item['amount']):
+                raise RequirementsError('基础租金或未明确的附加费用不能记为整套月租总额')
             context = evidence + ('\n' + last_question if sid == 'current' else '')
             if item['currency'] == 'USD' and re.search(r'\b(?:CAD|AUD|CNY|RMB|EUR|GBP|HKD|SGD)\b|加元|人民币|澳元|欧元|英镑', evidence, re.I):
                 raise RequirementsError('不得用上一问的美元口径覆盖本轮明确的其他币种')
             _currency(item['currency'], context)
             if not isinstance(item['period'], str) or item['period'] not in {'month', 'year', 'week', 'day', 'area', 'unknown'}:
                 raise RequirementsError('租金周期不合法')
-            if item['period'] == 'month' and (re.search(r'per (?:year|week|day)|/\s*(?:yr|year|week|day)|每年|每周|每天|per sq|/sq|\bannual(?:ly)?\b|\byearly\b|\bpsf\b', evidence, re.I)
+            if item['period'] == 'month' and (re.search(r'per (?:year|week|day)|/\s*(?:yr|year|week|day)|每年|每周|每天|(?:per\s+|/\s*)(?:sq|sf\b|square|m[²2])|\bannual(?:ly)?\b|\byearly\b|\bpsf\b', evidence, re.I)
                     or not re.search(r'per month|monthly|a month|/\s*(?:mo|month)\b|每月|月租|/月', context, re.I)):
                 raise RequirementsError('不得将年租或单价猜成整套月租')
         elif field in {'video_fee', 'mail_fee'}:

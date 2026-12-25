@@ -90,4 +90,5 @@ pnpm --dir frontend build
 - [接口与处理链路](docs/API.md)
 - [以租赁成交为目标的后续任务](docs/ROADMAP.md)
 - [基线验证记录](docs/VALIDATION.md)
+- [P0离线验收进度](docs/P0离线验收进度.md)
 - [租赁需求与流程](docs/RENTAL_REQUIREMENTS.md)

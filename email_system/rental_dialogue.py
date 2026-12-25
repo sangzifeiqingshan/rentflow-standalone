@@ -3,6 +3,8 @@ import copy
 import hashlib
 import re
 
+from .rental_evidence import conditional_bills, rent_total_uncertain
+
 from .rental_requirements import (
     VERSION, LABELS, QUESTIONS, RequirementsError, apply_extraction, plan, reply_for, upgrade_state,
 )
@@ -59,6 +61,11 @@ def safe_extract(state,raw,sources,message_key,last_question=''):
             ambiguities.extend(state.get('ambiguities',[]))
         except (RequirementsError,TypeError,KeyError,ValueError):
             field=update.get('field','') if isinstance(update,dict) else ''
+            if (field=='monthly_rent' and update.get('source_id')=='current'
+                    and isinstance(update.get('evidence'),str) and update['evidence']
+                    and update['evidence'] in sources.get('current','')):
+                if field in state.get('facts',{}):
+                    state.setdefault('unverified_previous',{})[field]=state['facts'].pop(field)
             issues.append({'field':field if isinstance(field,str) and field in LABELS else '',
                            'code':'needs_clarification'})
     if raw.get('compensation_refusals'):
@@ -233,6 +240,13 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
             child['last_asked_fields']=[previous_targets[0]['field']]
             child['last_negotiation_fields']=child['last_asked_fields'] if previous_targets[0].get('negotiation') else []
         scoped_metadata={**metadata,**{name:[i for i in metadata[name] if (not i.get('reference') and len(groups)==1) or i.get('reference')==ref] for name in ('conditions','commitments','opportunities')}}
+        inferred_conditions=conditional_bills(scoped_sources.get('current',''))
+        explicit_fields={item['field'] for item in scoped_metadata['conditions']}
+        scoped_metadata['conditions']=[*scoped_metadata['conditions'],
+            *(item for field,item in inferred_conditions.items() if field not in explicit_fields)]
+        if rent_total_uncertain(scoped_sources.get('current','')):
+            if 'monthly_rent' in child.get('facts',{}):
+                child.setdefault('unverified_previous',{})['monthly_rent']=child['facts'].pop('monthly_rent')
         conditional={i['field'] for i in scoped_metadata['conditions']}
         for field in conditional:
             if field in child.get('facts',{}):child.setdefault('conditional_previous',{})[field]=child['facts'].pop(field)

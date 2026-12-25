@@ -126,7 +126,7 @@ def after_sent(app,db,account_id,thread_key,recipient,job_id=None):
     due=now_utc()+timedelta(hours=int(app.config.get('RENTAL_FOLLOWUP_HOURS',48)))
     promises=db.execute("SELECT MAX(due_at) AS due FROM rental_tasks WHERE root_key=? AND kind='promise' AND status='open'",(root,)).fetchone()['due']
     if promises:due=max(due,datetime.strptime(promises,'%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc)+timedelta(hours=24))
-    task(db,f'no_reply:{root}:{count}:{make_msgid()}', 'no_reply',root=root,account=account_id,recipient=canonical(db,recipient),thread=thread_key,
+    task(db,f"no_reply:{root}:{count}:{make_msgid(domain='rentflow.local')}", 'no_reply',root=root,account=account_id,recipient=canonical(db,recipient),thread=thread_key,
          due=due,max_attempts=limit,note=f'无回复跟进 {count+1}/{limit}；开启自动跟进后按联系人工作时间排队')
 
 
@@ -253,10 +253,10 @@ def update_case(db,case_id,action,owner,note='',fields=None):
             if office_id in state.get('office_contexts',{}):state['office_contexts'][office_id]['state']['reask_fields']=fields
             if state.get('active_office','base')==office_id:state['reask_fields']=fields
             db.execute('INSERT INTO rentflow_turns(conversation_key,message_key,version,state_json,result_json) VALUES(?,?,?,?,?)',
-                (root,'operator:'+make_msgid(),latest['version']+1,json.dumps(state,ensure_ascii=False),json.dumps({'action':'none','reply':'','reason':'人工指定退回补问'},ensure_ascii=False)))
+                (root,'operator:'+make_msgid(domain='rentflow.local'),latest['version']+1,json.dumps(state,ensure_ascii=False),json.dumps({'action':'none','reply':'','reason':'人工指定退回补问'},ensure_ascii=False)))
         db.execute("UPDATE rental_application_cases SET status='collecting',operator_note=?,needs_attention='',updated_at=? WHERE id=?",(note,stamp(),case_id))
         db.execute("UPDATE auto_reply_threads SET state='waiting_customer',updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND thread_key=? AND state<>'paused'",(row['account_id'],row['thread_key']))
-        task(db,f'return:{case_id}:{make_msgid()}', 'return_question',root=root,case=case_id,account=row['account_id'],recipient=row['recipient'],thread=row['thread_key'],
+        task(db,f"return:{case_id}:{make_msgid(domain='rentflow.local')}", 'return_question',root=root,case=case_id,account=row['account_id'],recipient=row['recipient'],thread=row['thread_key'],
              payload={'fields':fields},note=note,max_attempts=1)
     else:raise ValueError('未知申请操作')
     event(db,'application.'+action,{'note':note,'fields':fields},root,case_id,owner)

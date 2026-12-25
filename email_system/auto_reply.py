@@ -655,11 +655,13 @@ def _handle_message(app, account, raw, message_id):
         db.execute(
             """UPDATE auto_reply_threads SET
             state=CASE WHEN state IN ('paused','handoff') THEN state ELSE ? END,
+            manual_handoff=CASE WHEN ? THEN 1 ELSE manual_handoff END,
             pending_id='',expected_id=?,reply_count=reply_count+?,
             last_replied_at=COALESCE(?,last_replied_at),updated_at=CURRENT_TIMESTAMP
             WHERE account_id=? AND thread_key=? AND pending_id=?""",
             (
                 next_state,
+                int(bool(decision.get('human_control'))),
                 outbound if success else parent,
                 int(success),
                 stamp if success else None,
