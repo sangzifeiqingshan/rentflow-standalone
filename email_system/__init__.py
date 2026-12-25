@@ -100,6 +100,7 @@ def create_app(test_config=None):
         RENTAL_WORKFLOW=os.getenv("RENTAL_WORKFLOW", "application"),
         RENTAL_CONTACT_DEFAULT_TIMEZONE=os.getenv('RENTAL_CONTACT_DEFAULT_TIMEZONE',''),
         RENTAL_FOLLOWUP_ENABLED=os.getenv('RENTAL_FOLLOWUP_ENABLED','false').lower() in {'1','true','yes'},
+        LANDLORD_TEST_DATABASE=os.getenv('LANDLORD_TEST_DATABASE',''),
         RENTAL_FOLLOWUP_HOURS=max(1,int(os.getenv('RENTAL_FOLLOWUP_HOURS','48'))),
         RENTAL_FOLLOWUP_MAX_ATTEMPTS=max(0,min(5,int(os.getenv('RENTAL_FOLLOWUP_MAX_ATTEMPTS','2')))),
         INTEGRATION_SEND_REQUESTS_PER_MINUTE=max(1, int(os.getenv("INTEGRATION_SEND_REQUESTS_PER_MINUTE", "30"))),

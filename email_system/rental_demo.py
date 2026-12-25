@@ -123,5 +123,7 @@ def seed_application_demo(app):
         db.execute('INSERT INTO rentflow_turns(conversation_key,message_key,version,state_json,result_json) VALUES(?,?,?,?,?)',(root,message,2,json.dumps(aggregate,ensure_ascii=False),json.dumps({'action':'none','reply':'','reason':'虚构演示'},ensure_ascii=False)))
         db.execute('INSERT INTO reply_knowledge(title,question,answer,category,enabled) VALUES(?,?,?,?,1)',
                    ('演示：申请资料需真实授权', 'company registration documents', 'Provide only the actual authorized company documents during application review.', '租赁申请'))
+        from .landlord_knowledge import backfill_live
+        backfill_live(db)
         db.commit()
     return details

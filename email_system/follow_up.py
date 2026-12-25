@@ -32,7 +32,16 @@ def contact_rental_progress(database, account_id, peer, conversation_key=None):
             owner = progress['progress']
             if owner['account_id'] != account_id or owner['recipient'].strip().casefold() != peer.casefold():
                 return None
+    from .rental_board import application_board
+    selected=next((c for c in applications if c['conversation_key']==conversation_key),None)
+    if selected is None and conversation_key is None and applications:selected=applications[0]
+    board=application_board(database,selected) if selected else None
+    board_cases=[{'conversation_key':c['conversation_key'],'case_id':str(c['id']),'property_id':c['office_reference'] or c['property_id']} for c in applications]
+    board_keys={c['conversation_key'] for c in board_cases}
+    board_cases.extend(c for c in cases if c['conversation_key'] not in board_keys)
     return {
+        'rental_board_cases':board_cases,
+        'rental_application_progress':board,
         'rental_progress_cases': cases,
         'rental_progress': progress,
         'rental_progress_events': list_events(database, conversation_key) if progress else [],

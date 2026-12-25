@@ -57,6 +57,10 @@ def store_inbound(db, thread, message, message_id, sender, subject, body):
         "external_case_id": thread["external_case_id"], "received_message_id": inbound,
         "attachment_count": count, "omitted_attachments": omitted,
     })
+    from .rental_requirements import enabled
+    if enabled():
+        from .landlord_knowledge import archive_inbound
+        archive_inbound(db,inbound)
     return inbound
 
 

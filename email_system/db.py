@@ -755,6 +755,10 @@ CREATE TABLE IF NOT EXISTS rental_lab_sessions (
 """
 
 
+from .landlord_knowledge import ARCHIVE_SCHEMA
+SCHEMA += ARCHIVE_SCHEMA
+
+
 def get_db():
     """获取当前 任务执行上下文复用的数据库连接。"""
     if "db" not in g:

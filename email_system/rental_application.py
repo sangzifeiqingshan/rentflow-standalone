@@ -236,6 +236,7 @@ def view(row):
                               for f in decision['next_fields']]
     data['negotiating'] = [LABELS[f] for f in decision.get('negotiation_fields', [])]
     data['conditions']=state.get('conditions',{})
+    data['reask_fields']=state.get('reask_fields',[])
     data['validation_issues']=state.get('validation_issues',[])
     data['budget_usd'] = BUDGET_USD
     data['lease_term_policy'] = '租期不限，记录对方条件'

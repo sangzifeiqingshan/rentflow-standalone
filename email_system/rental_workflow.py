@@ -95,6 +95,8 @@ def record_turn(app,db,root,message_key,state,output,inbound_id=None):
                 db.execute("INSERT INTO rental_materials(case_id,material_type,status,attachment_id,filename,evidence) VALUES(?,'unclassified','received_unverified',?,?,?) ON CONFLICT(case_id,material_type,filename) DO UPDATE SET attachment_id=excluded.attachment_id,status='received_unverified',verified_by='',evidence=excluded.evidence,updated_at=CURRENT_TIMESTAMP",
                     (row['id'],attachment['id'],attachment['filename'],'已收到邮件附件，尚未核验内容与办公室归属'))
                 event(db,'material.received',{'attachment_id':attachment['id'],'filename':attachment['filename']},root,row['id'])
+        from .landlord_knowledge import archive_case
+        archive_case(db,row)
         event(db,'turn.recorded',{'message_key':message_key,'status':row['status'],'issues':child.get('validation_issues',[])},root,row['id'])
 
 
@@ -239,7 +241,8 @@ def update_case(db,case_id,action,owner,note='',fields=None):
         if not fields or any(f not in QUESTIONS for f in fields):raise ValueError('请选择需补问的事项')
         if suppression(db,row['recipient'],root,row['conversation_key']):raise ValueError('该范围已停止联系，请先明确解除停止状态')
         child=json.loads(row['state_json']);child['reask_fields']=fields
-        db.execute('UPDATE rental_application_cases SET state_json=? WHERE id=?',(json.dumps(child,ensure_ascii=False),case_id))
+        decision=json.loads(row['plan_json']);decision.update(status='collecting',missing=list(dict.fromkeys([*fields,*decision['missing']])),next_fields=fields[:2],manual_reask=True)
+        db.execute('UPDATE rental_application_cases SET state_json=?,plan_json=? WHERE id=?',(json.dumps(child,ensure_ascii=False),json.dumps(decision,ensure_ascii=False),case_id))
         latest=db.execute('SELECT version,state_json FROM rentflow_turns WHERE conversation_key=? ORDER BY version DESC LIMIT 1',(root,)).fetchone()
         if latest:
             state=json.loads(latest['state_json']);office_id=row['conversation_key'].split('#office:',1)[1] if '#office:' in row['conversation_key'] else 'base'

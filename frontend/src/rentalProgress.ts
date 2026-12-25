@@ -40,6 +40,10 @@ export interface ProgressArtifact {
  notes?:string
 }
 export interface RentalProgressView {
+ stage_definitions?:string[][]
+ stage_summaries?:Record<string,string[][]>
+ stage_fields?:Record<string,{field:string,label:string,confirmed:boolean,pending_confirmation?:boolean,display:string,evidence:string,conflict:boolean}[]>
+ description?:string
  progress:CaseProgress
  stages?:{stage:string,label?:string,status:string}[]
  artifacts?:ProgressArtifact[]

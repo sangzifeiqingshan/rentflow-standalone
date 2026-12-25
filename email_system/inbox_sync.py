@@ -102,6 +102,11 @@ def extract_one_reply(app):
         db.commit()
         try:
             detail = read_message_detail(app, account, key[2], key[1])
+            from .rental_requirements import enabled
+            if enabled(app.config):
+                from .landlord_knowledge import archive_detail
+                archive_detail(db,key[0],detail,'inbox:'+':'.join(str(k) for k in key))
+                db.commit()
             result = summarize_message(app, key[0], key[1], key[2], detail)
         except Exception as exc:
             db.rollback()

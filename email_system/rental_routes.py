@@ -192,3 +192,78 @@ def rental_lab_turn():
     except (ValueError,RuntimeError) as exc:
         db.rollback();return jsonify(error=str(exc)),400
     return render_page('rental_lab.html',result=result,readiness=readiness(current_runtime,db))
+
+
+@router.get('/landlord-knowledge')
+@http_endpoint
+@login_required
+def landlord_knowledge_page():
+    return _landlord_page(request.args.get('environment','live'))
+
+
+@router.get('/landlord-test-knowledge')
+@http_endpoint
+@login_required
+def landlord_test_knowledge_page():
+    return _landlord_page('test')
+
+
+def _landlord_page(environment):
+    from .landlord_knowledge import store,search
+    try:
+        with store(current_runtime,environment,get_db() if environment=='live' else None) as archive:
+            data=search(archive,environment,mailbox=request.args.get('mailbox',''),landlord=request.args.get('landlord',''),
+                        q=request.args.get('q',''),page=request.args.get('page',1,type=int))
+            if environment=='test':
+                data['imports']=[dict(row) for row in archive.execute('SELECT id,filename,created_at FROM landlord_archive_imports ORDER BY id DESC LIMIT 100')]
+    except ValueError as exc:return jsonify(error=str(exc)),400
+    return render_page('landlord_knowledge.html',**data),200,{'Cache-Control':'no-store'}
+
+
+@router.post('/landlord-knowledge/sync')
+@http_endpoint
+@login_required
+def landlord_knowledge_sync():
+    from .landlord_knowledge import backfill_live
+    if request.form.get('environment','live')!='live':return jsonify(error='测试库不能同步正式邮箱记录'),400
+    return mutate(lambda db:backfill_live(db),'/landlord-knowledge?environment=live')
+
+
+@router.post('/landlord-knowledge/import-test')
+@http_endpoint
+@login_required
+def landlord_knowledge_import_test():
+    from .landlord_knowledge import import_test,store,search
+    upload=request.files.get('file')
+    if request.form.get('environment')!='test':return jsonify(error='历史邮件只能明确导入 test 环境'),400
+    if not upload or not upload.filename:return jsonify(error='请选择历史邮件文件'),400
+    try:
+        result=import_test(current_runtime,upload,request.form.get('mailbox',''),request.form.get('landlord',''))
+        with store(current_runtime,'test') as archive:
+            data=search(archive,'test')
+            data['imports']=[dict(row) for row in archive.execute('SELECT id,filename,created_at FROM landlord_archive_imports ORDER BY id DESC LIMIT 100')]
+    except ValueError as exc:return jsonify(error=str(exc)),400
+    return render_page('landlord_knowledge.html',**data,import_result=result),200,{'Cache-Control':'no-store'}
+
+
+@router.get('/landlord-knowledge/test-imports/{import_id:int}/download')
+@http_endpoint
+@login_required
+def landlord_test_original(import_id):
+    from .landlord_knowledge import store
+    with store(current_runtime,'test') as archive:
+        row=archive.execute('SELECT filename,data FROM landlord_archive_imports WHERE id=?',(import_id,)).fetchone()
+        if not row:return jsonify(error='测试导入文件不存在'),404
+        return send_file(BytesIO(bytes(row['data'])),as_attachment=True,download_name=row['filename'],mimetype='application/octet-stream')
+
+
+@router.get('/landlord-knowledge/import-template')
+@http_endpoint
+@login_required
+def landlord_import_template():
+    import csv,io
+    buffer=io.StringIO();writer=csv.writer(buffer)
+    writer.writerow(['mailbox','landlord_email','sender','subject','body','message_id','received_at','property_reference','direction'])
+    writer.writerow(['our-test@example.com','landlord@example.com','landlord@example.com','[DEMO] Office enquiry',
+        'Suite A rent is USD 4200 per month.','<historical-demo@example.com>','2026-01-01 12:00:00','Suite A','inbound'])
+    return send_file(BytesIO(('\ufeff'+buffer.getvalue()).encode('utf-8')),as_attachment=True,download_name='landlord-test-import-template.csv',mimetype='text/csv; charset=utf-8')
