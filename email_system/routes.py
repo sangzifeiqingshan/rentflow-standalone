@@ -465,6 +465,9 @@ def auto_reply_logs():
                          WHERE LOWER(TRIM(e.email))=LOWER(TRIM(m.sender)))
              AND m.id>COALESCE(v.hidden_through_id, 0)
            """
+    from .rental_requirements import enabled as rental_enabled
+    if rental_enabled(current_runtime.config):
+        query=query.replace("WHERE EXISTS (SELECT 1 FROM knowledge_emails e\n                         WHERE LOWER(TRIM(e.email))=LOWER(TRIM(m.sender)))", "WHERE (EXISTS (SELECT 1 FROM knowledge_emails e WHERE LOWER(e.email)=LOWER(m.sender)) OR EXISTS (SELECT 1 FROM rental_contacts c WHERE c.email=LOWER(m.sender) AND c.active=1) OR EXISTS (SELECT 1 FROM rental_contact_links l WHERE l.alias=LOWER(m.sender)))")
     total = database.execute('SELECT COUNT(*) AS n FROM (' + query + ') visible').fetchone()['n']
     pages = max(1, (total + 49) // 50)
     page = max(1, min(request.args.get('page', 1, type=int), pages))
@@ -1798,6 +1801,11 @@ def quick_send():
     all_emails = [row["email"] for row in database.execute(
         "SELECT MIN(email) AS email FROM knowledge_emails GROUP BY LOWER(email) ORDER BY email"
     ).fetchall()]
+    from .rental_requirements import enabled as rental_enabled
+    rental_mode=rental_enabled(current_runtime.config)
+    if rental_mode:
+        from .rental_contacts import list_contacts,suppression,owner_for
+        all_emails=[c['email'] for c in list_contacts(database) if c['active'] and not c['suppressed']]
     emails = list(all_emails)
     start_email = all_emails[0] if all_emails else ""
     end_email = all_emails[-1] if all_emails else ""
@@ -1863,9 +1871,17 @@ def quick_send():
                 records = matches.get(email.lower(), [])
                 if not records:
                     raise ValueError("名单已变动，以下邮箱没有匹配房源，请刷新后重新确认：" + email)
-                targets.extend((email, record) for record in records)
+                if rental_mode:
+                    if database.execute("SELECT 1 FROM mail_jobs WHERE LOWER(recipients)=? AND external_thread_key='' AND status IN ('queued','sending','sent')",(email.lower(),)).fetchone():continue
+                    targets.append((email,records[0]))
+                else:targets.extend((email, record) for record in records)
             if not targets:
-                raise ValueError("没有可发送的房源，请刷新后重新确认")
+                raise ValueError("所选联系人已有询价记录，或无可发送联系人，请查看已有会话")
+            target_accounts={}
+            if rental_mode:
+                for email,record in targets:
+                    target_accounts[email]=owner_for(database,email,[a['id'] for a in accounts_list] if pool_mode else [account_id])
+                pool_mode=False
             if len(targets) > current_runtime.config["MAX_CAMPAIGN_RECIPIENTS"]:
                 raise ValueError(
                     f"收件人数超过单批上限 {current_runtime.config['MAX_CAMPAIGN_RECIPIENTS']}，请分批发送"
@@ -1881,6 +1897,7 @@ def quick_send():
             def prepare(target):
                 """并行生成个性化正文；数据库写入仍由请求线程统一提交。"""
                 email, record = target
+                sending_account=target_accounts.get(email,account_id)
                 records = [record] if record is not None else []
                 if not records:
                     return None
@@ -1892,7 +1909,7 @@ def quick_send():
                 }, ensure_ascii=False)
                 if managed:
                     subject, body = opening_for_mail(snapshot)
-                    return account_id, email, subject, body, 0, scheduled_at, snapshot, "", "", 0, batch_id
+                    return sending_account, email, subject, body, 0, scheduled_at, snapshot, "", "", 0, batch_id
                 subject = render_personalized(subject_template, email, records, False)
                 subject = " ".join(subject.splitlines()).strip()
                 if not subject:
@@ -2281,6 +2298,8 @@ def job_retry(job_id):
         (datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), job_id,
          "邮件已部分提交%", "%投递结果待确认%"),
     )
+    if result.rowcount:
+        database.execute("UPDATE rental_tasks SET status='queued',note='人工从发送记录重试',updated_at=CURRENT_TIMESTAMP WHERE job_id=? AND status='blocked'",(job_id,))
     database.commit()
     if result.rowcount:
         flash("任务已重新加入队列", "success")
@@ -2378,3 +2397,6 @@ def detailed_health():
     from .monitor import snapshot
     result = snapshot()
     return result, (200 if result["status"] == "ok" else 503)
+
+# Register rental operations on the shared authenticated router.
+from . import rental_routes  # noqa: E402,F401

@@ -1,0 +1,283 @@
+"""Durable rental operations. Only the mail worker submits queued messages."""
+import csv
+import io
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from email.utils import make_msgid
+from zoneinfo import ZoneInfo
+
+from .rental_contacts import canonical, event, suppression, suppress
+from .rental_requirements import LABELS, QUESTIONS, RequirementsError
+
+
+def now_utc():
+    return datetime.now(timezone.utc)
+
+
+def stamp(value=None):
+    return (value or now_utc()).astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+
+
+def task(db,key,kind,*,root='',case=None,account=None,recipient='',thread='',due=None,status='open',note='',payload=None,max_attempts=2):
+    db.execute('''INSERT INTO rental_tasks(task_key,root_key,case_id,account_id,recipient,thread_key,
+        kind,status,due_at,note,payload_json,max_attempts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(task_key) DO NOTHING''',(key,root,case,account,recipient,thread,kind,status,
+        stamp(due),note,json.dumps(payload or {},ensure_ascii=False),max_attempts))
+
+
+def parse_due(evidence,zone,now=None):
+    """Resolve only explicit absolute dates / tomorrow in an explicitly known zone."""
+    if not zone:return None
+    local=(now or now_utc()).astimezone(ZoneInfo(zone))
+    match=re.search(r'\b(20\d\d)-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d\d))?',evidence)
+    if match:
+        year,month,day,hour,minute=match.groups()
+        try:return datetime(int(year),int(month),int(day),int(hour or 17),int(minute or 0),tzinfo=local.tzinfo).astimezone(timezone.utc)
+        except ValueError:return None
+    if re.search(r'\btomorrow\b|明天',evidence,re.I):
+        return (local+timedelta(days=1)).replace(hour=17,minute=0,second=0,microsecond=0).astimezone(timezone.utc)
+    weekdays={'monday':0,'tuesday':1,'wednesday':2,'thursday':3,'friday':4,'saturday':5,'sunday':6}
+    for name,day in weekdays.items():
+        if re.search(r'\b'+name+r'\b',evidence,re.I):
+            delta=(day-local.weekday())%7 or 7
+            return (local+timedelta(days=delta)).replace(hour=17,minute=0,second=0,microsecond=0).astimezone(timezone.utc)
+    return None
+
+
+def record_turn(app,db,root,message_key,state,output,inbound_id=None):
+    rows=db.execute('SELECT * FROM rental_application_cases WHERE root_key=? OR conversation_key=?',(root,root)).fetchall()
+    # Any real incoming message supersedes a queued silence reminder.
+    db.execute("UPDATE rental_tasks SET status='superseded',updated_at=CURRENT_TIMESTAMP WHERE root_key=? AND kind='no_reply' AND status IN ('open','queued','blocked')",(root,))
+    metadata=output['metadata']
+    if output.get('scope_ambiguous') and rows:
+        row=rows[0]
+        task(db,f'office_scope:{root}:{message_key}','office_scope',root=root,account=row['account_id'],recipient=row['recipient'],
+             note='已自动询问本轮各项报价分别属于哪一间办公室；保留旧办公室已核实的条件')
+    if output['stop_contact']:
+        if rows:suppress(db,metadata['stop_scope'],rows[0]['recipient'] if metadata['stop_scope']=='contact' else root,'对方明确要求停止联系')
+    for row in rows:
+        if row['last_message_key']!=message_key:continue
+        child=json.loads(row['state_json']);decision=json.loads(row['plan_json'])
+        if decision['status']=='withdrawn' and metadata['stop_scope']=='office':
+            suppress(db,'office',row['conversation_key'],'对方要求停止此办公室的沟通')
+        if row['status'] in {'ready_for_application','review_required'}:
+            task(db,f"handoff:{row['id']}",'handoff',root=root,case=row['id'],account=row['account_id'],
+                 recipient=row['recipient'],thread=row['thread_key'],due=now_utc()+timedelta(hours=24),
+                 note='24小时内认领并检查报价、材料和例外；接手不等于成交')
+        zone_row=db.execute('SELECT timezone FROM rental_contacts WHERE email=?',(row['recipient'],)).fetchone()
+        zone=zone_row['timezone'] if zone_row else ''
+        if child.get('intent')=='wait' and not child.get('commitments'):
+            task(db,f'wait:{root}:{message_key}','promise',root=root,case=row['id'],recipient=row['recipient'],status='blocked',
+                 note='对方要求等待，尚无明确再次联系时间；请人工明确期限后处理')
+        for index,item in enumerate(child.get('commitments',[])):
+            due=parse_due(item['evidence'],zone)
+            task(db,f"promise:{row['id']}:{message_key}:{index}",'promise',root=root,case=row['id'],account=row['account_id'],
+                 recipient=row['recipient'],thread=row['thread_key'],due=due,status='open' if due else 'blocked',
+                 note=item['evidence'] if due else '承诺时间或联系人时区待人工明确：'+item['evidence'],payload=item)
+            material_type={'walkthrough_video':'interior_video','exterior_video':'exterior_video',
+                'door_sign_video':'company_sign_outdoor','independent_water_bill':'water_bill',
+                'independent_electricity_bill':'electricity_bill','garbage_bill':'garbage_bill','internet_bill':'internet_bill'}.get(item['field'])
+            if material_type:
+                db.execute("INSERT INTO rental_materials(case_id,material_type,status,evidence,due_at) VALUES(?,?,'promised',?,?) ON CONFLICT(case_id,material_type,filename) DO NOTHING",(row['id'],material_type,item['evidence'],stamp(due) if due else ''))
+        for field,item in child.get('conditions',{}).items():
+            task(db,f"condition:{row['id']}:{field}",'condition',root=root,case=row['id'],recipient=row['recipient'],
+                 status='blocked',note=f"{LABELS[field]}有前置条件：{item['evidence']}",payload=item)
+        for field in ('video_fee','mail_fee'):
+            quote=child.get('facts',{}).get(field)
+            if quote:
+                prefix=f"fee:{row['id']}:{field}:"
+                db.execute("UPDATE rental_tasks SET status='superseded',note='对方报价已更新，按最新报价决定' WHERE case_id=? AND kind='fee_decision' AND task_key LIKE ? AND task_key<>? AND status IN ('open','blocked')",(row['id'],prefix+'%',prefix+quote.get('message_key','')))
+                task(db,f"fee:{row['id']}:{field}:{quote.get('message_key','')}",'fee_decision',root=root,case=row['id'],
+                     recipient=row['recipient'],note='已记录对方报价；我方尚未同意，需负责人决定',payload={'field':field,'quote':quote,'stage':'awaiting_our_decision'})
+        if inbound_id and len(rows)==1:
+            for attachment in db.execute("SELECT id,filename FROM external_attachments WHERE inbound_id=? AND direction='received'",(inbound_id,)):
+                db.execute("INSERT INTO rental_materials(case_id,material_type,status,attachment_id,filename,evidence) VALUES(?,'unclassified','received_unverified',?,?,?) ON CONFLICT(case_id,material_type,filename) DO UPDATE SET attachment_id=excluded.attachment_id,status='received_unverified',verified_by='',evidence=excluded.evidence,updated_at=CURRENT_TIMESTAMP",
+                    (row['id'],attachment['id'],attachment['filename'],'已收到邮件附件，尚未核验内容与办公室归属'))
+                event(db,'material.received',{'attachment_id':attachment['id'],'filename':attachment['filename']},root,row['id'])
+        event(db,'turn.recorded',{'message_key':message_key,'status':row['status'],'issues':child.get('validation_issues',[])},root,row['id'])
+
+
+def after_sent(app,db,account_id,thread_key,recipient,job_id=None):
+    roots=db.execute('SELECT DISTINCT root_key FROM rental_application_cases WHERE account_id=? AND thread_key=?',(account_id,thread_key)).fetchall()
+    thread=db.execute('SELECT state FROM auto_reply_threads WHERE account_id=? AND thread_key=?',(account_id,thread_key)).fetchone()
+    root=roots[0]['root_key'] if roots else f'mail:{account_id}:{thread_key}'
+    if job_id:
+        db.execute("UPDATE rental_tasks SET status='sent',updated_at=CURRENT_TIMESTAMP WHERE job_id=? AND status='queued'",(job_id,))
+    if not thread or thread['state'] in {'paused','handoff'} or suppression(db,recipient,root):return
+    latest=db.execute('SELECT result_json FROM rentflow_turns WHERE conversation_key=? ORDER BY version DESC LIMIT 1',(root,)).fetchone()
+    if latest and json.loads(latest['result_json']).get('application_status')=='waiting_options':return
+    offices=db.execute('SELECT status,outcome,conversation_key FROM rental_application_cases WHERE root_key=?',(root,)).fetchall()
+    if offices and not any(o['status'] in {'collecting','not_suitable'} and o['outcome'] not in {'leased','lost'}
+            and not suppression(db,recipient,root,o['conversation_key']) for o in offices):return
+    if db.execute("SELECT 1 FROM rental_tasks WHERE root_key=? AND kind='promise' AND status='blocked'",(root,)).fetchone():return
+    limit=int(app.config.get('RENTAL_FOLLOWUP_MAX_ATTEMPTS',2))
+    if limit<=0:return
+    count=db.execute("SELECT COUNT(*) AS n FROM rental_tasks WHERE root_key=? AND kind='no_reply' AND status='sent'",(root,)).fetchone()['n']
+    if count>=limit:return
+    if db.execute("SELECT 1 FROM rental_tasks WHERE root_key=? AND kind='no_reply' AND status IN ('open','queued','blocked')",(root,)).fetchone():return
+    # Respect a promised deadline before sending a silence reminder.
+    due=now_utc()+timedelta(hours=int(app.config.get('RENTAL_FOLLOWUP_HOURS',48)))
+    promises=db.execute("SELECT MAX(due_at) AS due FROM rental_tasks WHERE root_key=? AND kind='promise' AND status='open'",(root,)).fetchone()['due']
+    if promises:due=max(due,datetime.strptime(promises,'%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc)+timedelta(hours=24))
+    task(db,f'no_reply:{root}:{count}:{make_msgid()}', 'no_reply',root=root,account=account_id,recipient=canonical(db,recipient),thread=thread_key,
+         due=due,max_attempts=limit,note=f'无回复跟进 {count+1}/{limit}；开启自动跟进后按联系人工作时间排队')
+
+
+def guard_task(db,job):
+    row=db.execute('SELECT * FROM rental_tasks WHERE job_id=?',(job['id'],)).fetchone()
+    if not row:return
+    from .rental_dispatch import SuppressedRentalContact
+    if row['status']!='queued':raise SuppressedRentalContact('此跟进任务已撤销或被新来信替代')
+    if row['kind']=='no_reply':
+        switch=db.execute("SELECT value FROM settings WHERE key='rental_followup_enabled'").fetchone()
+        if switch and switch['value']=='0':raise SuppressedRentalContact('自动跟进已暂停')
+        latest=db.execute('SELECT last_inbound_at FROM rental_application_cases WHERE root_key=? ORDER BY last_inbound_at DESC LIMIT 1',(row['root_key'],)).fetchone()
+        if latest and latest['last_inbound_at']>row['created_at']:raise SuppressedRentalContact('已有新来信，不再发送无回复跟进')
+
+
+def queue_task(app,db,row,now=None):
+    now=now or now_utc()
+    if row['kind'] not in {'no_reply','return_question'}:raise ValueError('此任务为人工处理事项，不会自动发邮件')
+    thread=db.execute('SELECT * FROM auto_reply_threads WHERE account_id=? AND thread_key=?',(row['account_id'],row['thread_key'])).fetchone()
+    if not thread or thread['state'] in {'paused','handoff'} or suppression(db,row['recipient'],row['root_key']):return False
+    from .rental_dispatch import contact_zone
+    from .knowledge import lookup
+    from .contact_timezone import next_working_window,working_hours_config
+    info=lookup(db,[row['recipient']]).get(row['recipient'],[{}])[0]
+    zone=contact_zone(db,row['recipient'],info,app.config).get('timezone')
+    if not zone:
+        db.execute("UPDATE rental_tasks SET status='blocked',note='需明确联系人时区后才能发送跟进' WHERE id=?",(row['id'],));return False
+    start,end=working_hours_config(app.config)
+    due=next_working_window(zone,now,start,end,weekdays_only=True)
+    if row['kind']=='return_question':
+        payload=json.loads(row['payload_json']);questions=[QUESTIONS[f] for f in payload['fields']]
+        if payload.get('request_lower_fee'):
+            questions=['Could you offer a lower fee for '+('the requested filming' if f=='video_fee' else 'receiving letters and sending photos')+'? Please confirm the exact scope, amount, currency and billing basis of any revised quote. We have not accepted additional charges.' for f in payload['fields']]
+        body='Hello,\n\nOur application team would appreciate clarification on the following:\n\n'+'\n'.join(questions)+'\n\nKind regards,'
+    else:
+        body='Hello,\n\nI am following up on our office rental enquiry. Is the office still available, and have you had a chance to review our outstanding questions? If you need more time or have another suitable office, please let us know.\n\nKind regards,'
+    result=db.execute('''INSERT INTO mail_jobs(account_id,recipients,subject,body,scheduled_at,status,
+        external_thread_key,external_case_id,outbound_id,knowledge_snapshot,knowledge_required,account_pool)
+        VALUES(?,?,?, ?,?,'queued',?,?,?,?,0,0) RETURNING id''',(row['account_id'],row['recipient'],'Re: Office rental enquiry',body,
+        stamp(due),row['thread_key'],'rentflow:followup:'+str(row['id']),make_msgid(domain='rentflow.local'),json.dumps({'recipient_timezone':{'timezone':zone}}))).fetchone()['id']
+    db.execute("UPDATE rental_tasks SET status='queued',job_id=?,attempts=attempts+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",(result,row['id']))
+    event(db,'followup.queued',{'task_id':row['id'],'job_id':result},row['root_key'],row['case_id'])
+    return True
+
+
+def tick(app):
+    from .rental_requirements import enabled
+    if not enabled(app.config):return 0
+    from .db import get_db,begin_write
+    with app.context():
+        db=get_db();begin_write(db);count=0
+        try:
+            setting=db.execute("SELECT value FROM settings WHERE key='rental_followup_enabled'").fetchone()
+            enabled_followup=setting['value']=='1' if setting else app.config.get('RENTAL_FOLLOWUP_ENABLED',False)
+            for row in db.execute("SELECT * FROM rental_tasks WHERE status='open' AND due_at<=? AND kind IN ('no_reply','return_question') ORDER BY id LIMIT 50",(stamp(),)).fetchall():
+                if row['kind']=='no_reply' and not enabled_followup:continue
+                if row['attempts']>=row['max_attempts']:
+                    db.execute("UPDATE rental_tasks SET status='exhausted' WHERE id=?",(row['id'],));continue
+                count+=bool(queue_task(app,db,row))
+            for row in db.execute("SELECT t.id,j.status,j.error_message FROM rental_tasks t JOIN mail_jobs j ON j.id=t.job_id WHERE t.status='queued' AND j.status IN ('failed','uncertain','cancelled')").fetchall():
+                uncertain=row['status']=='uncertain' or '投递结果待确认' in row['error_message']
+                db.execute("UPDATE rental_tasks SET status=?,note='发送未完成，请核对发送记录后处理；不会盲目重发' WHERE id=?",('uncertain' if uncertain else 'blocked',row['id']))
+            db.commit()
+        except Exception:db.rollback();raise
+    return count
+
+
+def process_candidates(app):
+    from .db import get_db,begin_write
+    from .rental_requirements import enabled
+    from .auto_reply import _handle_message,is_enabled
+    if not enabled(app.config) or not is_enabled(app):return 0
+    processed=0
+    with app.context():
+        db=get_db()
+        ids=[r['id'] for r in db.execute("SELECT id FROM rental_contact_candidates WHERE status='approved' ORDER BY id LIMIT 10")]
+        for candidate_id in ids:
+            begin_write(db)
+            row=db.execute("SELECT * FROM rental_contact_candidates WHERE id=? AND status='approved'",(candidate_id,)).fetchone()
+            if not row:db.commit();continue
+            account=db.execute('SELECT * FROM mail_accounts WHERE id=?',(row['account_id'],)).fetchone()
+            db.execute("UPDATE rental_contact_candidates SET status='processing' WHERE id=?",(candidate_id,))
+            db.execute('DELETE FROM auto_reply_dedup WHERE account_id=? AND message_id=?',(row['account_id'],row['message_id']))
+            db.commit()
+            try:
+                _handle_message(app,account,bytes(row['raw_message']),row['message_id'])
+            except Exception:
+                db.rollback()
+                db.execute("UPDATE rental_contact_candidates SET status='approved',note='处理暂时失败，将按原消息重试' WHERE id=?",(candidate_id,))
+            else:
+                db.execute("UPDATE rental_contact_candidates SET status='processed' WHERE id=?",(candidate_id,));processed+=1
+            db.commit()
+    return processed
+
+
+def update_case(db,case_id,action,owner,note='',fields=None):
+    row=db.execute('SELECT * FROM rental_application_cases WHERE id=?',(case_id,)).fetchone()
+    if not row:raise LookupError('办公室记录不存在')
+    if not str(owner).strip() or len(owner)>100 or len(note)>4000:raise ValueError('请填写负责人及有效备注')
+    root=row['root_key'] or row['conversation_key']
+    if action in {'submitted','leased','lost'}:
+        if not note.strip():raise ValueError('请记录申请、成交或失败的实际依据')
+        if action=='leased' and row['status']!='application_in_progress':raise ValueError('请先由人工接手申请，再记录真实成交')
+        db.execute('UPDATE rental_application_cases SET outcome=?,outcome_note=?,outcome_at=?,assigned_to=?,needs_attention=\'\',updated_at=? WHERE id=?',
+            (action,note,stamp(),owner,stamp(),case_id))
+        if action in {'leased','lost'}:
+            db.execute("UPDATE rental_tasks SET status='done' WHERE case_id=? AND status IN ('open','blocked','queued')",(case_id,))
+            suppress(db,'office',row['conversation_key'],'人工已记录'+('成交' if action=='leased' else '未成交'))
+            others=db.execute("SELECT 1 FROM rental_application_cases WHERE root_key=? AND id<>? AND status='collecting' AND outcome NOT IN ('leased','lost')",(root,case_id)).fetchone()
+            if not others:
+                db.execute("UPDATE rental_tasks SET status='cancelled' WHERE root_key=? AND kind='no_reply' AND status IN ('open','blocked','queued')",(root,))
+                db.execute("UPDATE auto_reply_threads SET state='handoff' WHERE account_id=? AND thread_key=? AND state<>'paused'",(row['account_id'],row['thread_key']))
+    elif action=='return_questions':
+        if row['status']!='application_in_progress':raise ValueError('只有人工已接手的申请可以退回补问')
+        fields=list(dict.fromkeys(fields or []))
+        if not fields or any(f not in QUESTIONS for f in fields):raise ValueError('请选择需补问的事项')
+        if suppression(db,row['recipient'],root,row['conversation_key']):raise ValueError('该范围已停止联系，请先明确解除停止状态')
+        child=json.loads(row['state_json']);child['reask_fields']=fields
+        db.execute('UPDATE rental_application_cases SET state_json=? WHERE id=?',(json.dumps(child,ensure_ascii=False),case_id))
+        latest=db.execute('SELECT version,state_json FROM rentflow_turns WHERE conversation_key=? ORDER BY version DESC LIMIT 1',(root,)).fetchone()
+        if latest:
+            state=json.loads(latest['state_json']);office_id=row['conversation_key'].split('#office:',1)[1] if '#office:' in row['conversation_key'] else 'base'
+            if office_id in state.get('office_contexts',{}):state['office_contexts'][office_id]['state']['reask_fields']=fields
+            if state.get('active_office','base')==office_id:state['reask_fields']=fields
+            db.execute('INSERT INTO rentflow_turns(conversation_key,message_key,version,state_json,result_json) VALUES(?,?,?,?,?)',
+                (root,'operator:'+make_msgid(),latest['version']+1,json.dumps(state,ensure_ascii=False),json.dumps({'action':'none','reply':'','reason':'人工指定退回补问'},ensure_ascii=False)))
+        db.execute("UPDATE rental_application_cases SET status='collecting',operator_note=?,needs_attention='',updated_at=? WHERE id=?",(note,stamp(),case_id))
+        db.execute("UPDATE auto_reply_threads SET state='waiting_customer',updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND thread_key=? AND state<>'paused'",(row['account_id'],row['thread_key']))
+        task(db,f'return:{case_id}:{make_msgid()}', 'return_question',root=root,case=case_id,account=row['account_id'],recipient=row['recipient'],thread=row['thread_key'],
+             payload={'fields':fields},note=note,max_attempts=1)
+    else:raise ValueError('未知申请操作')
+    event(db,'application.'+action,{'note':note,'fields':fields},root,case_id,owner)
+
+
+def workboard(db):
+    from .rental_application import view
+    cases=[view(row) for row in db.execute('SELECT * FROM rental_application_cases ORDER BY updated_at DESC,id DESC LIMIT 300')]
+    tasks=[dict(row) for row in db.execute('SELECT * FROM rental_tasks ORDER BY CASE WHEN status IN (\'open\',\'blocked\') THEN 0 ELSE 1 END,due_at,id DESC LIMIT 300')]
+    for row in tasks:
+        row['payload']=json.loads(row.pop('payload_json'));row['overdue']=row['status']=='open' and row['due_at']<stamp()
+    return {'cases':cases,'tasks':tasks,'materials':[dict(row) for row in db.execute('SELECT * FROM rental_materials ORDER BY id DESC LIMIT 300')],
+        'attachments':[dict(row) for row in db.execute("SELECT a.id,a.filename,a.inbound_id,i.sender,i.thread_key FROM external_attachments a JOIN external_inbound i ON i.id=a.inbound_id WHERE a.direction='received' AND a.data IS NOT NULL ORDER BY a.id DESC LIMIT 100")],
+        'events':[dict(row) for row in db.execute('SELECT id,case_id,root_key,kind,actor,payload_json,created_at FROM rental_events ORDER BY id DESC LIMIT 100')],
+        'counts':{'contacts':db.execute('SELECT COUNT(DISTINCT recipient) AS n FROM rental_application_cases').fetchone()['n'],
+            'offices':db.execute('SELECT COUNT(*) AS n FROM rental_application_cases').fetchone()['n'],
+            **{name:db.execute('SELECT COUNT(*) AS n FROM rental_application_cases WHERE outcome=?',(name,)).fetchone()['n'] for name in ('submitted','leased','lost')}},
+        'fields':[{'value':f,'label':l} for f,l in LABELS.items() if f in QUESTIONS]}
+
+
+def export_cases(db):
+    output=io.StringIO();writer=csv.writer(output)
+    writer.writerow(['案件','联系人','办公室','状态','负责人','实际结果','结果依据','结果时间','条件与原话','例外','前置条件','任务','材料'])
+    for row in db.execute('SELECT * FROM rental_application_cases ORDER BY id'):
+        state=json.loads(row['state_json']);decision=json.loads(row['plan_json'])
+        values=[row['id'],row['recipient'],row['office_reference'] or row['property_id'],row['status'],row['assigned_to'],row['outcome'],row['outcome_note'],row['outcome_at'],
+            json.dumps(state.get('facts',{}),ensure_ascii=False),json.dumps(decision.get('review_reasons',[]),ensure_ascii=False),json.dumps(state.get('conditions',{}),ensure_ascii=False),
+            json.dumps([dict(t) for t in db.execute('SELECT kind,status,due_at,note FROM rental_tasks WHERE case_id=?',(row['id'],))],ensure_ascii=False),
+            json.dumps([dict(m) for m in db.execute('SELECT material_type,status,filename,evidence,verified_by,note FROM rental_materials WHERE case_id=?',(row['id'],))],ensure_ascii=False)]
+        writer.writerow([("'"+str(v)) if str(v).lstrip().startswith(('=','+','-','@')) else v for v in values])
+    return ('\ufeff'+output.getvalue()).encode('utf-8')

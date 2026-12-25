@@ -1,0 +1,274 @@
+"""Pure turn processing shared by live replies and the no-mail conversation lab."""
+import copy
+import hashlib
+import re
+
+from .rental_requirements import (
+    VERSION, LABELS, QUESTIONS, RequirementsError, apply_extraction, plan, reply_for, upgrade_state,
+)
+
+BASE_KEYS={'intent','updates','questions','ambiguities','compensation_refusals'}
+SWITCH=re.compile(r'\b(?:another|other|different|alternative|second)\s+(?:office|suite|unit|property|space)\b|另一(?:间|套|处)|另外.{0,3}(?:房|办公室)',re.I)
+REFERENCE=re.compile(r'(?i:Suite|Unit|Office|Room)\s*[-#]?\s*(?:[A-Z](?![a-z])|\d[A-Za-z0-9-]*)\b')
+
+
+def reference_key(reference):
+    text=re.sub(r'[^\w]','',str(reference).casefold())
+    return hashlib.sha256(text.encode()).hexdigest()[:20]
+
+
+def case_key(root_key,office_id):
+    return root_key if office_id=='base' else root_key+'#office:'+office_id
+
+
+def _citation(item,sources):
+    if not isinstance(item,dict):raise RequirementsError('关联信息必须包含原文来源')
+    sid=item.get('source_id','current');quote=item.get('evidence','')
+    if not isinstance(sid,str) or sid not in sources or not isinstance(quote,str) or not quote or quote not in sources[sid]:
+        raise RequirementsError('办公室或承诺的原话来源无效')
+    return sid,quote
+
+
+def _scoped_reference(item,sources):
+    sid,quote=_citation(item,sources)
+    reference=item.get('reference','')
+    if sid!='current' or not isinstance(reference,str) or not reference.strip() or len(reference)>300 or reference not in quote:
+        raise RequirementsError('办公室引用必须来自本轮明确的地址、房号或原话')
+    normalized=re.sub(r'[^\w]','',reference.casefold())
+    if any(re.sub(r'[^\w]','',marker.casefold()) not in normalized for marker in REFERENCE.findall(quote)):
+        raise RequirementsError('同一段包含不同办公室，需拆分条件原话')
+    return reference.strip(),quote
+
+
+def safe_extract(state,raw,sources,message_key,last_question=''):
+    """Quarantine ungrounded fields and clarify them; never invent replacements."""
+    state=copy.deepcopy(state)
+    raw=raw if isinstance(raw,dict) else {}
+    intent=raw.get('intent','business')
+    if intent not in {'business','courtesy','wait','stop_contact','human'}:intent='business'
+    shell={'intent':intent,'updates':[],'questions':[]}
+    shell['questions']=[q for q in raw.get('questions',[]) if isinstance(q,str) and q and q in sources.get('current','')][:12] if isinstance(raw.get('questions',[]),list) else []
+    state=apply_extraction(state,shell,sources,message_key,last_question)
+    issues=[];ambiguities=[]
+    updates=raw.get('updates',[])
+    if not isinstance(updates,list):updates=[];issues.append({'field':'','code':'invalid_updates'})
+    for update in updates[:len(LABELS)]:
+        try:
+            single={'intent':intent,'updates':[update],'questions':shell['questions']}
+            state=apply_extraction(state,single,sources,message_key,last_question)
+            ambiguities.extend(state.get('ambiguities',[]))
+        except (RequirementsError,TypeError,KeyError,ValueError):
+            field=update.get('field','') if isinstance(update,dict) else ''
+            issues.append({'field':field if isinstance(field,str) and field in LABELS else '',
+                           'code':'needs_clarification'})
+    if raw.get('compensation_refusals'):
+        try:
+            state=apply_extraction(state,{'intent':intent,'updates':[],'questions':shell['questions'],
+                'compensation_refusals':raw['compensation_refusals']},sources,message_key,last_question)
+        except (RequirementsError,TypeError,ValueError):issues.append({'field':'','code':'unclear_paid_refusal'})
+    # Do not lose an ambiguity discovered in an earlier individually validated item.
+    state['validation_issues']=issues
+    state['ambiguities']=ambiguities
+    state['reask_fields']=[f for f in state.get('reask_fields',[]) if state.get('facts',{}).get(f,{}).get('message_key')!=str(message_key)]
+    state['questions']=shell['questions']
+    return state
+
+
+def _prepare(previous,property_id):
+    state=upgrade_state(previous) if previous.get('workflow_version') in {VERSION,'rental-application-v1'} else {
+        'workflow_version':VERSION,'facts':{},'conflicts':{},'history':[]}
+    if not isinstance(state.get('office_contexts'),dict):
+        child={k:copy.deepcopy(v) for k,v in state.items() if k not in {'history','office_contexts','office_decisions'}}
+        state['office_contexts']={'base':{'reference':'','property_id':str(property_id),'state':child}}
+        state['active_office']='base'
+    return state
+
+
+def _meta(raw,sources):
+    metadata={'commitments':[],'conditions':[],'opportunities':[],'stop_scope':'','issues':[]}
+    for name in ('commitments','conditions','opportunities'):
+        values=raw.get(name,[])
+        if not isinstance(values,list):metadata['issues'].append(name);continue
+        for item in values[:12]:
+            try:
+                sid,quote=_citation(item,sources)
+                if sid!='current':continue
+                clean={'evidence':quote[:6000],'source_id':sid}
+                for key in ('field','kind','condition','description','reference'):
+                    value=item.get(key,'')
+                    if not isinstance(value,str) or len(value)>1000:raise RequirementsError('关联信息格式错误')
+                    if key in {'condition','description'} and value and value not in quote:
+                        raise RequirementsError('条件与承诺必须引用原话')
+                    clean[key]=value
+                if name=='conditions' and clean['field'] not in LABELS:continue
+                metadata[name].append(clean)
+            except (RequirementsError,TypeError,ValueError):metadata['issues'].append(name)
+    stop=raw.get('stop_scope')
+    if isinstance(stop,dict):
+        try:
+            sid,_=_citation(stop,sources)
+            if sid=='current' and stop.get('scope') in {'contact','conversation','office'}:
+                metadata['stop_scope']=stop['scope']
+        except RequirementsError:pass
+    return metadata
+
+
+def _adapt_plan(child,metadata):
+    decision=plan(child)
+    reask=child.get('reask_fields',[])
+    if reask and decision['status'] not in {'withdrawn','not_suitable'}:
+        decision={**decision,'status':'collecting','missing':list(dict.fromkeys([*reask,*decision['missing']])),
+                  'next_fields':reask[:2],'manual_reask':True}
+    conditions={item['field']:item for item in metadata['conditions']}
+    child.setdefault('conditions',{}).update(conditions)
+    # A verified impossibility remains an impossibility; conditional availability
+    # never turns an unverified hard requirement into true.
+    missing_conditions=[f for f in decision['missing'] if f in child['conditions']]
+    if missing_conditions and decision['status']=='collecting' and any(
+        re.search(r'after.{0,25}(?:application|approval)|application.{0,20}first|申请.{0,15}(?:后|先)|先.{0,10}申请',
+                  child['conditions'][f]['evidence'],re.I) for f in missing_conditions):
+        decision={**decision,'status':'review_required','next_fields':[],
+            'review_reasons':decision['review_reasons']+['对方明确要求先申请；有关条件仍未核实，需人工按前提处理']}
+    issues=child.get('validation_issues',[])
+    if issues and decision['status'] not in {'withdrawn','not_suitable'}:
+        fields=list(dict.fromkeys(i['field'] for i in issues if i['field'] in QUESTIONS))
+        decision={**decision,'status':'collecting','next_fields':fields[:1] or decision['next_fields'][:1],
+                  'clarification':True,'validation_issues':issues}
+    detail=metadata.get('conversation_intent','')
+    if detail=='no_options':
+        decision={**decision,'status':'waiting_options','next_fields':[],'review_reasons':[]}
+    if decision['status']=='not_suitable':decision['continue_contact']=True
+    if decision['status']=='collecting' and not decision.get('negotiation_fields') and not decision.get('clarification') and not decision.get('conflict') and not decision.get('manual_reask'):
+        # Resolve eligibility and rental structure before optional service detail.
+        priority=['rental_available','commercial_address','shared_office','independent_office',
+                  'monthly_rent','independent_water_bill','independent_electricity_bill',
+                  'sublease_allowed','b_tenant_a_guarantor','deposit_one_pay_one','rent_payment_methods']
+        ordered=sorted(decision['missing'],key=lambda f:priority.index(f) if f in priority else len(priority)+list(QUESTIONS).index(f))
+        decision['next_fields']=ordered[:1] if child.get('ambiguities') else ordered[:2]
+    return decision
+
+
+def _render(child,decision):
+    if decision['status']=='waiting_options':
+        return 'Hello,\n\nThanks for letting us know. Please keep us in mind if a suitable independent commercial office becomes available. We will respect your preferred timing for any further contact.\n\nKind regards,'
+    if decision.get('continue_contact'):
+        return ('Hello,\n\nThank you for clarifying. This particular office does not meet our requirements. '
+                'Do you have or know of another available independent commercial office, not shared/coworking, '
+                'with full separate water and electricity bills and a monthly rent of no more than USD 5,000? '
+                'We are flexible on lease length.\n\nKind regards,')
+    body=reply_for(child,decision)
+    if decision.get('clarification'):
+        question=' '.join(QUESTIONS[f] for f in decision['next_fields']) or 'Could you clarify the rental detail or question in your message?'
+        body='Hello,\n\nThanks for the information. We need to clarify one point before recording it as confirmed. '+question+'\n\nKind regards,'
+    if metadata_opportunities:=child.get('opportunities'):
+        if any(i.get('kind')=='viewing' for i in metadata_opportunities):
+            body=body.replace('Hello,\n\n','Hello,\n\nThank you for offering a viewing. We have noted the proposed arrangements; our team will confirm attendance rather than assume a booking.\n\n',1)
+    return body
+
+
+def process_turn(previous,raw,sources,message_key,property_id,last_question='',actual_question_confirmed=True,controlled_offices=None):
+    state=_prepare(previous,property_id);contexts=state['office_contexts'];active=state.get('active_office','base')
+    if active not in contexts:active=next(iter(contexts))
+    raw=raw if isinstance(raw,dict) else {}
+    metadata=_meta(raw,sources)
+    detail=raw.get('conversation_intent','')
+    metadata['conversation_intent']=detail if detail in {'viewing','application_offer','no_options'} else ''
+    if detail=='no_options' and not re.search(r'no.{0,20}(?:available|vacan|office|options)|nothing available|暂无|没有.{0,8}(?:房|办公室)',sources.get('current',''),re.I):metadata['conversation_intent']=''
+    current=sources.get('current','');groups=[];scope_problem=False
+    office_items=raw.get('offices')
+    if isinstance(office_items,list) and office_items:
+        for item in office_items[:8]:
+            try:
+                ref,quote=_scoped_reference(item,sources)
+                extraction=item.get('extraction',{})
+                if not isinstance(extraction,dict):raise RequirementsError('办公室事实格式错误')
+                groups.append((reference_key(ref),ref,extraction,{'current':quote}))
+            except RequirementsError:scope_problem=True
+    elif isinstance(raw.get('office_reference'),dict):
+        try:
+            ref,quote=_scoped_reference(raw['office_reference'],sources)
+            groups=[(reference_key(ref),ref,{k:v for k,v in raw.items() if k in BASE_KEYS},{'current':quote})]
+        except RequirementsError:scope_problem=True
+    else:
+        known_ref=contexts[active]['reference'] or contexts[active].get('property_id','')
+        markers=REFERENCE.findall(current)
+        known_norm=re.sub(r'[^\w]','',known_ref.casefold())
+        different_marker=any(re.sub(r'[^\w]','',r.casefold())!=known_norm for r in markers)
+        has_old=bool(contexts[active]['state'].get('facts'))
+        previous_offices={t['office_id'] for t in state.get('last_question_targets',[])}
+        if has_old and (SWITCH.search(current) or different_marker or (len(previous_offices)>1 and raw.get('updates'))):
+            scope_problem=True
+        else:
+            scoped_sources={'current':current} if len(contexts)>1 else sources
+            groups=[(active,contexts[active]['reference'],{k:v for k,v in raw.items() if k in BASE_KEYS},scoped_sources)]
+    if len({g[0] for g in groups})!=len(groups):scope_problem=True
+    if not groups or scope_problem:
+        # No price or utility update is applied until the room is unambiguous.
+        office=contexts[active];child=copy.deepcopy(office['state']);child['validation_issues']=[{'field':'','code':'office_scope_unclear'}]
+        decision={'status':'collecting','missing':plan(child)['missing'],'next_fields':[],
+                  'review_reasons':['请先明确本轮条件属于哪一间办公室，未沿用其他办公室的条件'],'clarification':True}
+        office['state']=child
+        reply='Hello,\n\nThank you for the options. Which specific office, address or suite does each quoted rent and condition refer to? Please separate the details for each office so we can evaluate them accurately.\n\nKind regards,'
+        return state,[(active,office,child,decision)],{'reply':reply,'active_plan':decision,
+            'handoff_after_send':False,'stop_contact':False,'metadata':metadata,'clarification':True,'scope_ambiguous':True}
+    results=[];bodies=[];targets=[]
+    previous_targets=state.get('last_question_targets',[])
+    for office_id,ref,extraction,scoped_sources in groups:
+        if office_id in (controlled_offices or set()):continue
+        if office_id not in contexts:
+            contexts[office_id]={'reference':ref,'property_id':ref,'state':{'workflow_version':VERSION,'facts':{},'conflicts':{}}}
+        office=contexts[office_id];child=copy.deepcopy(office['state'])
+        # Bare acknowledgements can only answer a single actually submitted target.
+        allowed=actual_question_confirmed and (not previous_targets or (len(previous_targets)==1 and previous_targets[0]['office_id']==office_id))
+        if not allowed:
+            child['last_asked_fields']=[];child['last_negotiation_fields']=[]
+        elif len(previous_targets)==1:
+            child['last_asked_fields']=[previous_targets[0]['field']]
+            child['last_negotiation_fields']=child['last_asked_fields'] if previous_targets[0].get('negotiation') else []
+        scoped_metadata={**metadata,**{name:[i for i in metadata[name] if (not i.get('reference') and len(groups)==1) or i.get('reference')==ref] for name in ('conditions','commitments','opportunities')}}
+        conditional={i['field'] for i in scoped_metadata['conditions']}
+        for field in conditional:
+            if field in child.get('facts',{}):child.setdefault('conditional_previous',{})[field]=child['facts'].pop(field)
+        extraction=copy.deepcopy(extraction)
+        if isinstance(extraction.get('updates'),list):extraction['updates']=[u for u in extraction['updates'] if not (isinstance(u,dict) and u.get('field') in conditional)]
+        child=safe_extract(child,extraction,scoped_sources,message_key,last_question)
+        for field,item in child.get('facts',{}).items():
+            if item.get('message_key')==str(message_key) and field not in conditional:
+                child.get('conditions',{}).pop(field,None)
+        child['opportunities']=scoped_metadata['opportunities']
+        child['commitments']=scoped_metadata['commitments']
+        decision=_adapt_plan(child,scoped_metadata)
+        child['last_asked_fields']=decision['next_fields'] if child.get('intent')=='business' else []
+        child['last_negotiation_fields']=decision.get('negotiation_fields',[]) if child.get('intent')=='business' else []
+        office['state']=child;office['decision']=decision;active=office_id;results.append((office_id,office,child,decision))
+        body=_render(child,decision)
+        if body:bodies.append((ref,body))
+        targets.extend({'office_id':office_id,'field':f,'negotiation':f in decision.get('negotiation_fields',[])} for f in child['last_asked_fields'])
+    if not results:
+        decision={'status':'application_in_progress','missing':[],'next_fields':[],'review_reasons':['此办公室由人工跟进']}
+        return state,[],{'reply':'','active_plan':decision,'handoff_after_send':False,'stop_contact':False,'metadata':metadata}
+    child=contexts[active]['state'];state.update({k:copy.deepcopy(v) for k,v in child.items() if k!='office_contexts'})
+    state.update(office_contexts=contexts,active_office=active,last_question_targets=targets)
+    stop=any(item[3]['status']=='withdrawn' for item in results)
+    if stop:
+        scope=metadata['stop_scope'] or ('contact' if re.search(r'unsubscribe|stop (?:all )?(?:email|contact)|do not contact|don.t contact|不要再联系|退订',current,re.I) else 'conversation')
+        metadata['stop_scope']=scope
+        if scope!='office':bodies=[]
+    if len(bodies)==1:reply=bodies[0][1]
+    else:
+        parts=[f"Regarding {ref or 'this office'}:\n"+body.removeprefix('Hello,\n\n').removesuffix('\n\nKind regards,') for ref,body in bodies]
+        reply='Hello,\n\n'+'\n\n'.join(parts)+'\n\nKind regards,' if parts else ''
+    other_collecting=any(office_id not in (controlled_offices or set()) and (office.get('reference') or office['state'].get('facts'))
+        and office.get('decision',plan(office['state']))['status'] in {'collecting','waiting_options'} for office_id,office in contexts.items())
+    terminal=all(i[3]['status'] in {'ready_for_application','review_required'} for i in results) and not other_collecting
+    return state,results,{'reply':reply,'active_plan':results[-1][3],
+        'handoff_after_send':bool(reply and terminal),'stop_contact':stop and metadata['stop_scope']!='office',
+        'metadata':metadata,'clarification':any(i[3].get('clarification') for i in results)}
+
+
+DIALOGUE_EXTENSION='''
+Optional multi-office output: offices=[{"reference":"verbatim address/suite","source_id":"current","evidence":"contiguous paragraph for THIS office including its reference","extraction":{intent,updates,questions,ambiguities,compensation_refusals}}]. Each update's current evidence must occur inside that office paragraph. Never copy facts between offices. For a single explicitly identified office you may use office_reference={reference,source_id,evidence} with the ordinary top-level extraction. When changing offices always supply its explicit reference. If multiple offices are offered, scope each set separately, never put mixed facts in top-level updates.
+Optional commitments/conditions/opportunities are lists of {field,kind,source_id,evidence,description,condition,reference}. Evidence must be verbatim current mail; description and condition must themselves be verbatim parts of it. Do not invent dates. conditions mark requirements available only AFTER a prerequisite, not already satisfied. opportunities kind is viewing/application_offer. conversation_intent may be viewing/application_offer/no_options. No available office is not the same as stop all contact.
+Optional stop_scope={scope:"contact|conversation|office",source_id,evidence} must reflect the actual scope requested. Do not infer global unsubscribe from one unsuitable room.
+For an unclear currency/unit or unsupported claim, omit that uncertain update and keep other grounded facts; do not guess USD from a bare $.
+'''

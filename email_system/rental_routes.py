@@ -1,0 +1,194 @@
+"""Authenticated rental operations pages, registered after the primary routes."""
+import json
+from io import BytesIO
+
+from .routes import router, http_endpoint, login_required, request, current_runtime
+from .http_api import jsonify, redirect, send_file
+from .web_page import render_page
+from .db import get_db,begin_write
+from .rental_contacts import save_contact,list_contacts,approve_candidate,suppress,event,canonical,normalize
+from .rental_workflow import workboard,update_case,export_cases,stamp
+
+
+def mutate(callback,destination='/rental-work'):
+    db=get_db();begin_write(db)
+    try:
+        callback(db);db.commit()
+    except (ValueError,LookupError) as exc:
+        db.rollback();return jsonify(error=str(exc)),400
+    except Exception:db.rollback();raise
+    return redirect(destination)
+
+
+@router.get('/rental-contacts')
+@http_endpoint
+@login_required
+def rental_contacts_page():
+    db=get_db()
+    return render_page('rental_contacts.html',contacts=list_contacts(db),
+        candidates=db.execute("SELECT id,account_id,message_id,sender,canonical,thread_key,subject,preview,status,note,created_at FROM rental_contact_candidates ORDER BY id DESC LIMIT 100").fetchall(),
+        accounts=db.execute('SELECT id,label,email_address FROM mail_accounts ORDER BY id').fetchall(),
+        suppressions=db.execute('SELECT * FROM rental_suppressions ORDER BY created_at DESC').fetchall())
+
+
+@router.post('/rental-contacts/save')
+@http_endpoint
+@login_required
+def rental_contact_save():
+    return mutate(lambda db:save_contact(db,request.form.get('email'),request.form.get('label',''),
+        request.form.get('timezone',''),request.form.get('account_id',type=int)),'/rental-contacts')
+
+
+@router.post('/rental-contacts/candidates/{candidate_id:int}/{action}')
+@http_endpoint
+@login_required
+def rental_candidate_action(candidate_id,action):
+    def change(db):
+        if action=='approve':approve_candidate(db,candidate_id)
+        elif action=='reject':db.execute("UPDATE rental_contact_candidates SET status='rejected' WHERE id=? AND status='pending'",(candidate_id,))
+        else:raise ValueError('未知操作')
+    return mutate(change,'/rental-contacts')
+
+
+@router.post('/rental-contacts/suppression')
+@http_endpoint
+@login_required
+def rental_contact_stop():
+    def change(db):
+        scope=request.form.get('scope');target=request.form.get('target','').strip();reason=request.form.get('reason','').strip()
+        if scope not in {'contact','conversation','office'} or not target or not reason:raise ValueError('请填写范围、目标和处理依据')
+        if scope=='contact':target=canonical(db,normalize(target))
+        if request.form.get('action')=='resume':
+            db.execute('DELETE FROM rental_suppressions WHERE scope=? AND target=?',(scope,target))
+            event(db,'contact.resumed',{'scope':scope,'target':target,'reason':reason},actor='operator')
+        else:suppress(db,scope,target,reason)
+    return mutate(change,'/rental-contacts')
+
+
+@router.get('/rental-work')
+@http_endpoint
+@login_required
+def rental_work_page():
+    db=get_db();data=workboard(db)
+    setting=db.execute("SELECT value FROM settings WHERE key='rental_followup_enabled'").fetchone()
+    data['followup_enabled']=setting['value']=='1' if setting else bool(current_runtime.config.get('RENTAL_FOLLOWUP_ENABLED'))
+    return render_page('rental_work.html',**data)
+
+
+@router.post('/rental-work/followup')
+@http_endpoint
+@login_required
+def rental_followup_switch():
+    return mutate(lambda db:db.execute("INSERT INTO settings(key,value) VALUES('rental_followup_enabled',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",('1' if request.form.get('enabled')=='1' else '0',)))
+
+
+@router.post('/rental-work/cases/{case_id:int}')
+@http_endpoint
+@login_required
+def rental_case_action(case_id):
+    return mutate(lambda db:update_case(db,case_id,request.form.get('action'),request.form.get('owner',''),request.form.get('note',''),request.form.getlist('fields')))
+
+
+@router.post('/rental-work/tasks/{task_id:int}')
+@http_endpoint
+@login_required
+def rental_task_action(task_id):
+    def change(db):
+        row=db.execute('SELECT * FROM rental_tasks WHERE id=?',(task_id,)).fetchone()
+        if not row:raise ValueError('任务不存在')
+        owner=request.form.get('owner','').strip();note=request.form.get('note','').strip();action=request.form.get('action')
+        if not owner or not note:raise ValueError('请填写处理人和处理依据')
+        if action in {'done','cancelled'}:
+            db.execute('UPDATE rental_tasks SET status=?,owner=?,note=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',(action,owner,note,task_id))
+        elif action=='reschedule':
+            if row['kind']=='opening':raise ValueError('首次询价请先配置联系人时区；已有发送任务请在发送记录中重试')
+            if row['status'] in {'sent','uncertain','queued'}:raise ValueError('已排队、已发送或投递待确认的任务不能直接重排')
+            from datetime import datetime
+            due=request.form.get('due_at','').strip()
+            try:datetime.strptime(due,'%Y-%m-%d %H:%M:%S')
+            except ValueError:raise ValueError('请填写UTC时间：YYYY-MM-DD HH:MM:SS') from None
+            db.execute("UPDATE rental_tasks SET status='open',due_at=?,owner=?,note=? WHERE id=?",(due,owner,note,task_id))
+        elif action in {'accepted_for_application','negotiate','declined'}:
+            if row['kind']!='fee_decision':raise ValueError('只有报价待办可以记录费用决定')
+            if row['status'] not in {'open','blocked'}:raise ValueError('该报价已处理或已被更新，请操作最新报价')
+            payload=json.loads(row['payload_json']);payload['stage']=action
+            db.execute("UPDATE rental_tasks SET status='done',payload_json=?,owner=?,note=? WHERE id=?",(json.dumps(payload,ensure_ascii=False),owner,note,task_id))
+            if action=='negotiate':
+                from .rental_application import claim
+                case=db.execute('SELECT status FROM rental_application_cases WHERE id=?',(row['case_id'],)).fetchone()
+                if not case or case['status'] not in {'ready_for_application','review_required','application_in_progress'}:
+                    raise ValueError('请在条件问清并进入人工审核后决定是否退回议价')
+                if case['status']!='application_in_progress':claim(db,row['case_id'],owner,note)
+                update_case(db,row['case_id'],'return_questions',owner,note,[payload['field']])
+                returned=db.execute("SELECT id,payload_json FROM rental_tasks WHERE case_id=? AND kind='return_question' ORDER BY id DESC LIMIT 1",(row['case_id'],)).fetchone()
+                request_payload=json.loads(returned['payload_json']);request_payload['request_lower_fee']=True
+                db.execute('UPDATE rental_tasks SET payload_json=? WHERE id=?',(json.dumps(request_payload),returned['id']))
+        else:raise ValueError('未知待办操作')
+        event(db,'task.'+action,{'task_id':task_id,'note':note},row['root_key'],row['case_id'],owner)
+    return mutate(change)
+
+
+@router.post('/rental-work/materials')
+@http_endpoint
+@login_required
+def rental_material_action():
+    def change(db):
+        material_id=request.form.get('id',type=int);owner=request.form.get('owner','').strip();note=request.form.get('note','').strip()
+        status=request.form.get('status');kind=request.form.get('material_type','unclassified')
+        if not owner or not note or status not in {'promised','received_unverified','verified','rejected'}:raise ValueError('请填写核验人、依据和有效状态')
+        if kind not in {'interior_video','exterior_video','company_sign_outdoor','water_bill','electricity_bill','garbage_bill','internet_bill','unclassified'}:raise ValueError('材料类别无效')
+        row=db.execute('SELECT * FROM rental_materials WHERE id=?',(material_id,)).fetchone()
+        if row is None:
+            if material_id:raise ValueError('材料不存在')
+            case_id=request.form.get('case_id',type=int);attachment_id=request.form.get('attachment_id',type=int)
+            attached=db.execute('''SELECT a.filename FROM external_attachments a JOIN external_inbound i ON i.id=a.inbound_id
+                JOIN rental_application_cases c ON c.account_id=i.account_id AND c.thread_key=i.thread_key
+                WHERE c.id=? AND a.id=? AND a.direction='received' AND a.data IS NOT NULL''',(case_id,attachment_id)).fetchone()
+            if not attached:raise ValueError('请选用该办公室对应邮件会话中已收到的真实附件')
+            result=db.execute("INSERT INTO rental_materials(case_id,material_type,status,attachment_id,filename) VALUES(?,?,'received_unverified',?,?) ON CONFLICT(case_id,material_type,filename) DO UPDATE SET attachment_id=excluded.attachment_id,status='received_unverified',verified_by='' RETURNING id",(case_id,kind,attachment_id,attached['filename'])).fetchone()['id']
+            material_id=result
+            row=db.execute('SELECT * FROM rental_materials WHERE id=?',(material_id,)).fetchone()
+        if status in {'verified','received_unverified'}:
+            attachment=db.execute('SELECT data FROM external_attachments WHERE id=?',(row['attachment_id'],)).fetchone()
+            if not attachment or not attachment['data']:raise ValueError('尚未收到可读取的材料文件，不能标记已收到或已核验')
+        db.execute('UPDATE rental_materials SET material_type=?,status=?,verified_by=?,note=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',(kind,status,owner,note,material_id))
+        event(db,'material.'+status,{'id':material_id,'note':note},case_id=row['case_id'],actor=owner)
+    return mutate(change)
+
+
+@router.get('/rental-work/materials/{material_id:int}/download')
+@http_endpoint
+@login_required
+def rental_material_download(material_id):
+    row=get_db().execute('SELECT a.data,a.filename,a.content_type FROM rental_materials m JOIN external_attachments a ON a.id=m.attachment_id WHERE m.id=?',(material_id,)).fetchone()
+    if not row or not row['data']:return jsonify(error='材料文件尚未收到'),404
+    return send_file(BytesIO(bytes(row['data'])),as_attachment=True,download_name=row['filename'],mimetype='application/octet-stream')
+
+
+@router.get('/rental-work/export')
+@http_endpoint
+@login_required
+def rental_handoff_export():
+    return send_file(BytesIO(export_cases(get_db())),as_attachment=True,download_name='rental-handoff.csv',mimetype='text/csv; charset=utf-8')
+
+
+@router.get('/rental-lab')
+@http_endpoint
+@login_required
+def rental_lab_page():
+    from .rental_lab import readiness
+    return render_page('rental_lab.html',readiness=readiness(current_runtime,get_db()))
+
+
+@router.post('/rental-lab')
+@http_endpoint
+@login_required
+def rental_lab_turn():
+    from .rental_lab import replay,readiness
+    db=get_db()
+    try:
+        raw=json.loads(request.form.get('extraction','{}'))
+        result=replay(current_runtime,db,request.form.get('session_id',''),request.form.get('content',''),raw,request.form.get('mode')=='model');db.commit()
+    except (ValueError,RuntimeError) as exc:
+        db.rollback();return jsonify(error=str(exc)),400
+    return render_page('rental_lab.html',result=result,readiness=readiness(current_runtime,db))

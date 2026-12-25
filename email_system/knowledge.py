@@ -346,6 +346,10 @@ UNREGISTERED_SENDER = "来件邮箱未收录在知识库，已跳过自动回复
 def has_registered_email(database, value):
     """Check the live knowledge-base email index without model matching or snapshots."""
     email = normalize_email(value)
+    from .rental_requirements import enabled
+    if enabled():
+        from .rental_contacts import registered
+        return bool(email and registered(database, email))
     return bool(email and database.execute(
         "SELECT 1 FROM knowledge_emails e WHERE e.email=? COLLATE NOCASE LIMIT 1", (email,),
     ).fetchone())
@@ -358,13 +362,23 @@ def lookup(database, emails):
         email = normalize_email(raw_email)
         if not email:
             continue
+        from .rental_requirements import enabled
+        effective = email
+        if enabled():
+            from .rental_contacts import canonical
+            effective = canonical(database, email)
         rows = database.execute(
             """SELECT r.* FROM knowledge_records r
                JOIN knowledge_emails e ON e.record_id=r.id
                WHERE e.email=? COLLATE NOCASE ORDER BY r.id""",
-            (email,),
+            (effective,),
         ).fetchall()
         result[email] = [dict(row) for row in rows]
+        if not rows and enabled() and has_registered_email(database, email):
+            contact = database.execute('SELECT * FROM rental_contacts WHERE email=?', (effective,)).fetchone()
+            result[email] = [{'id':0,'code':'CONTACT:'+effective,'address':'','price':'','area':'',
+                'agent_name':contact['label'] if contact else '', 'emails':[email],
+                'timezone':contact['timezone'] if contact else '', 'source_name':'联系人'}]
     missing = [email for email, records in result.items() if not records]
     if missing and not current_runtime.config.get("RENTFLOW_MANAGES_MAIL"):
         result.update(_llm_lookup(database, missing))

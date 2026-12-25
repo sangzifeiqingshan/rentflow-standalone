@@ -12,7 +12,7 @@ function closed(id:string){if(!collapsed.value)expandedGroups.value=expandedGrou
 watch(collapsed,async value=>{if(!value){await nextTick();for(const id of expandedGroups.value)menu.value?.open(id)}})
 const groups=[
  {id:'send',label:'邮件发送',icon:Promotion,items:[['/quick-send','一键群发'],['/jobs','发送记录'],['/auto-reply/logs','自动回复记录']]},
- {id:'reply',label:'邮件回复',icon:ChatDotRound,items:[['/inbox/follow-up','收件箱'],['/rental-applications','人工申请']]},
+ {id:'reply',label:'邮件回复',icon:ChatDotRound,items:[['/inbox/follow-up','收件箱'],['/rental-contacts','租赁联系人'],['/rental-work','跟进工作台'],['/rental-applications','人工申请'],['/rental-lab','对话测试台']]},
  {id:'knowledge',label:'知识库',icon:Collection,items:[['/knowledge','房源知识库'],['/reply-knowledge','内部知识库'],['/accounts','发件邮箱']]}
 ]
 const active=computed(()=>route.path.startsWith('/inbox')?'/inbox/follow-up':groups.flatMap(g=>g.items).find(([path])=>route.path===path||route.path.startsWith(path+'/'))?.[0]||route.path)

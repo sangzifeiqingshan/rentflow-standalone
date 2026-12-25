@@ -100,7 +100,27 @@ def seed_application_demo(app):
             db.execute('INSERT INTO inbox_sync_messages(account_id,uid_validity,message_uid,status,result_json) VALUES(1,1,?,?,?)',
                        (uid, 'done', json.dumps(item, ensure_ascii=False)))
             save_projection(db, 'mail:1:'+thread, message, code, 1, state, decision)
+            from .rental_contacts import save_contact
+            from .rental_workflow import record_turn
+            save_contact(db,peer,'演示联系人 '+str(uid),'America/New_York',1,source='demo')
+            record_turn(app.state.runtime,db,'mail:1:'+thread,message,state,
+                        {'metadata':{'commitments':[],'conditions':[],'opportunities':[],'stop_scope':''},'stop_contact':False})
             db.execute("UPDATE rental_application_cases SET handoff_delivery='not_required' WHERE conversation_key=?", ('mail:1:'+thread,))
+        save_contact(db,'broker-only@example.com','演示：只有经纪人，暂无地址','America/Los_Angeles',1,source='demo')
+        from .rental_dialogue import process_turn,case_key
+        root='mail:1:<demo-thread-1@example.com>';message='<demo-office-b@example.com>'
+        previous=json.loads(db.execute('SELECT state_json FROM rental_application_cases WHERE conversation_key=?',(root,)).fetchone()[0])
+        text='Suite B is available. The monthly rent is USD 4800 per month.'
+        raw={'intent':'business','updates':[{'field':'monthly_rent','value':{'amount':4800,'currency':'USD','period':'month'},'source_id':'current','evidence':'The monthly rent is USD 4800 per month.','correction':False}],
+             'questions':[],'office_reference':{'reference':'Suite B','source_id':'current','evidence':text}}
+        aggregate,rooms,output=process_turn(previous,raw,{'current':text},message,'DEMO-SPA')
+        db.execute("INSERT INTO auto_reply_messages(account_id,message_id,thread_key,sender,subject,status,question,reply_body,replied_at) VALUES(1,?,'<demo-thread-1@example.com>','agent@example.com','[DEMO] Another office','replied',?,?,CURRENT_TIMESTAMP)",(message,'[DEMO: fictitious]\n'+text,output['reply']))
+        for office_id,office,child,decision in rooms:
+            save_projection(db,case_key(root,office_id),message,office['property_id'],2,child,decision,root_key=root,office_reference=office['reference'])
+        db.execute("UPDATE auto_reply_threads SET state='waiting_customer' WHERE thread_key='<demo-thread-1@example.com>'")
+        details[6]={'uid':6,'subject':'[DEMO] Another office','sender':'agent@example.com','date':'2026-12-24 06:00:00','body':'[DEMO: fictitious]\n'+text,'message_id':message,'references':'<demo-thread-1@example.com>','in_reply_to':'<demo-thread-1@example.com>','attachments':[], 'demo_description':'同一经纪人另推 Suite B；没有沿用上一套的水电账单和服务条件'}
+        db.execute("INSERT INTO inbox_sync_messages(account_id,uid_validity,message_uid,status,result_json) VALUES(1,1,6,'done',?)",(json.dumps({**details[6],'information':[{'text':details[6]['demo_description'],'source':'虚构演示正文'}]},ensure_ascii=False),))
+        db.execute('INSERT INTO rentflow_turns(conversation_key,message_key,version,state_json,result_json) VALUES(?,?,?,?,?)',(root,message,2,json.dumps(aggregate,ensure_ascii=False),json.dumps({'action':'none','reply':'','reason':'虚构演示'},ensure_ascii=False)))
         db.execute('INSERT INTO reply_knowledge(title,question,answer,category,enabled) VALUES(?,?,?,?,1)',
                    ('演示：申请资料需真实授权', 'company registration documents', 'Provide only the actual authorized company documents during application review.', '租赁申请'))
         db.commit()

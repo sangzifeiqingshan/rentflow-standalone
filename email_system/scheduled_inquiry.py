@@ -36,6 +36,10 @@ def _existing_openings(database):
 
 def enqueue_scheduled_inquiries(app, now=None):
     """Persist a rotated sender/recipient matrix without making SMTP or model calls."""
+    from .rental_requirements import enabled
+    if enabled(app.config):
+        from .rental_dispatch import schedule_openings
+        return schedule_openings(app,now)
     now = now or datetime.now(timezone.utc)
     with app.context():
         database = get_db()
@@ -140,6 +144,10 @@ def enqueue_scheduled_inquiries(app, now=None):
 
 def registered_scheduled_inquiry(database, job_id):
     """Require the assigned sender, recipient and property to remain registered."""
+    from .rental_requirements import enabled
+    if enabled():
+        from .rental_dispatch import registered_opening
+        return registered_opening(database,job_id)
     return database.execute(
         """SELECT 1 FROM scheduled_sender_inquiries s JOIN mail_jobs j ON j.id=s.job_id
            JOIN knowledge_emails e ON LOWER(e.email)=s.recipient

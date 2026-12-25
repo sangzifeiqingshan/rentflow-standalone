@@ -270,15 +270,16 @@ def test_unsent_draft_cannot_make_a_bare_yes_confirm_a_condition(system, monkeyp
         assert third['application_status']=='ready_for_application'
 
 
-def test_bad_model_result_creates_no_turn_or_application(system, monkeypatch):
+def test_bad_model_result_is_quarantined_and_clarified(system, monkeypatch):
     monkeypatch.setattr('email_system.rental_application.OpenAICompatibleClient.complete',
                         Mock(return_value=extraction('commercial_address', True, 'fabricated')))
     with system.state.runtime.context():
         db = get_db()
-        with pytest.raises(RequirementsError):
-            run_turn(system.state.runtime, db, 'mail:1:thread-1', 'm1', 'P1', 'Hello', [])
-        assert db.execute('SELECT COUNT(*) FROM rental_application_cases').fetchone()[0] == 0
-        assert db.execute('SELECT COUNT(*) FROM rentflow_turns').fetchone()[0] == 0
+        result=run_turn(system.state.runtime,db,'mail:1:thread-1','m1','P1','Hello',[])
+        assert result['application_status']=='collecting'
+        assert result['requirements']['clarification']
+        state=json.loads(db.execute('SELECT state_json FROM rentflow_turns').fetchone()[0])
+        assert not state['facts'] and state['validation_issues']
 
 
 def test_application_page_claim_requires_login_and_csrf(system, monkeypatch):

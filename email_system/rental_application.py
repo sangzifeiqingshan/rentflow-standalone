@@ -26,7 +26,8 @@ def _identity(db, conversation_key, message_key):
             row = db.execute('SELECT sender FROM external_inbound WHERE account_id=? AND message_id=?',
                              (int(account), message_key)).fetchone()
         if row:
-            return int(account), row['sender'].strip().lower(), thread
+            from .rental_contacts import canonical
+            return int(account), canonical(db,row['sender']), thread
     elif conversation_key.startswith('case:'):
         row = db.execute('SELECT c.account_id,c.recipient,j.outbound_id FROM rentflow_cases c '
                          'LEFT JOIN mail_jobs j ON j.id=c.first_job_id WHERE c.id=?',
@@ -36,46 +37,51 @@ def _identity(db, conversation_key, message_key):
     raise RequirementsError('租赁会话无法关联到真实的账号和联系人')
 
 
-def save_projection(db, conversation_key, message_key, property_id, version, state, decision):
-    account, recipient, thread = _identity(db, conversation_key, message_key)
+def save_projection(db, conversation_key, message_key, property_id, version, state, decision, root_key=None, office_reference=""):
+    root_key=root_key or conversation_key
+    account, recipient, thread = _identity(db, root_key, message_key)
     delivery = 'pending' if decision['status'] in HANDOFF_STATUSES and decision['status'] != 'withdrawn' else 'not_required'
     db.execute('''INSERT INTO rental_application_cases
         (conversation_key,account_id,recipient,thread_key,property_id,status,state_json,plan_json,
-         version,last_message_key,handoff_delivery,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+         version,last_message_key,handoff_delivery,updated_at,root_key,office_reference,last_inbound_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(conversation_key) DO UPDATE SET
           recipient=excluded.recipient,thread_key=excluded.thread_key,property_id=excluded.property_id,
           status=excluded.status,state_json=excluded.state_json,plan_json=excluded.plan_json,
           version=excluded.version,last_message_key=excluded.last_message_key,
-          handoff_delivery=excluded.handoff_delivery,updated_at=excluded.updated_at''',
+          handoff_delivery=excluded.handoff_delivery,updated_at=excluded.updated_at,
+          root_key=excluded.root_key,office_reference=excluded.office_reference,last_inbound_at=excluded.last_inbound_at''',
         (conversation_key, account, recipient, thread, str(property_id), decision['status'],
          json.dumps(state, ensure_ascii=False), json.dumps(decision, ensure_ascii=False),
-         version, str(message_key), delivery, _stamp()))
+         version, str(message_key), delivery, _stamp(),root_key,office_reference,_stamp()))
 
 
 def run_turn(app, db, conversation_key, message_key, property_id, content, history, inbound_id=None):
-    row = db.execute('SELECT result_json FROM rentflow_turns WHERE conversation_key=? AND message_key=?',
+    row = db.execute('SELECT version,result_json FROM rentflow_turns WHERE conversation_key=? AND message_key=?',
                      (conversation_key, str(message_key))).fetchone()
     if row:
+        owned=db.execute("SELECT 1 FROM rental_application_cases WHERE (root_key=? OR conversation_key=?) AND last_message_key=? AND (status='application_in_progress' OR outcome IN ('leased','lost'))",(conversation_key,conversation_key,str(message_key))).fetchone()
+        superseded=db.execute("SELECT 1 FROM rentflow_turns WHERE conversation_key=? AND version>? AND message_key LIKE 'operator:%'",(conversation_key,row['version'])).fetchone()
         db.commit()
+        if owned:return {'action':'handoff','reply':'','handoff':True,'completed':False,'reason':'该邮件的申请已由人工接手，旧草稿不再自动发送','workflow_version':VERSION}
+        if superseded:return {'action':'none','reply':'','handoff':False,'completed':False,'reason':'人工已明确退回补问，旧草稿已被替代','workflow_version':VERSION}
         return json.loads(row['result_json'])
-    controlled = db.execute('SELECT status,assigned_to FROM rental_application_cases WHERE conversation_key=?',
-                            (conversation_key,)).fetchone()
-    if controlled and controlled['status'] == 'application_in_progress':
+    from .rental_dialogue import process_turn, DIALOGUE_EXTENSION, SWITCH, REFERENCE, case_key
+    controlled = db.execute("SELECT * FROM rental_application_cases WHERE (root_key=? OR conversation_key=?) AND (status='application_in_progress' OR outcome IN ('leased','lost'))",(conversation_key,conversation_key)).fetchall()
+    # Continue receiving human-owned conversations, while explicitly new offices
+    # may be qualified independently in the same broker relationship.
+    if controlled and not SWITCH.search(content) and not REFERENCE.search(content):
+        for item in controlled:
+            db.execute("UPDATE rental_application_cases SET needs_attention='new_mail',last_inbound_at=? WHERE id=?",(_stamp(),item['id']))
         db.commit()
-        return {'action': 'handoff', 'reply': '', 'handoff': True, 'completed': False,
-                'reason': '人工已接手租赁申请，自动沟通已停止', 'workflow_version': VERSION}
-    if controlled and controlled['status'] == 'withdrawn':
-        db.commit()
-        return {'action': 'none', 'reply': '', 'handoff': False, 'completed': False,
-                'stop_contact': True, 'reason': '对方已要求停止联系', 'workflow_version': VERSION}
+        return {'action':'handoff','reply':'','handoff':True,'completed':False,
+                'reason':'人工负责的申请收到新邮件，请负责人查看','workflow_version':VERSION}
     previous = db.execute('SELECT version,state_json FROM rentflow_turns WHERE conversation_key=? ORDER BY version DESC LIMIT 1',
                           (conversation_key,)).fetchone()
     version = previous['version'] if previous else 0
-    previous_state = json.loads(previous['state_json']) if previous else {}
-    state = upgrade_state(previous_state) if previous_state.get('workflow_version') in {VERSION, 'rental-application-v1'} else {
-        'workflow_version': VERSION, 'facts': {}, 'conflicts': {}, 'history': history,
-    }
+    state = json.loads(previous['state_json']) if previous else {}
+    from .rental_contacts import suppression
+    office_stops={r['target'] for r in db.execute("SELECT target FROM rental_suppressions WHERE scope='office'") if r['target']==conversation_key or r['target'].startswith(conversation_key+'#office:')}
     if not app.config.get('LLM_API_KEY'):
         db.commit()
         raise RuntimeError('请配置 LLM_API_KEY 后使用租赁条件识别；不会自动发信或付款')
@@ -95,25 +101,36 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
                           if item.get('speaker') == 'assistant'), '')
     saved_draft = next((item.get('text', '') for item in reversed(state.get('history', []))
                         if item.get('speaker') == 'assistant'), '')
+    if last_question and last_question!=saved_draft:
+        returned=db.execute("SELECT t.payload_json,c.conversation_key FROM rental_tasks t JOIN mail_jobs j ON j.id=t.job_id JOIN rental_application_cases c ON c.id=t.case_id WHERE t.root_key=? AND t.kind='return_question' AND j.status='sent' AND j.body=? ORDER BY t.id DESC LIMIT 1",(conversation_key,last_question)).fetchone()
+        if returned:
+            office_id=returned['conversation_key'].split('#office:',1)[1] if '#office:' in returned['conversation_key'] else 'base'
+            state['last_question_targets']=[{'office_id':office_id,'field':f} for f in json.loads(returned['payload_json'])['fields']]
+            saved_draft=last_question
     if not last_question or last_question != saved_draft:
         state['last_asked_fields'] = []
         state['last_negotiation_fields'] = []
     db.commit()
     client = OpenAICompatibleClient(app.config['LLM_BASE_URL'], app.config['LLM_API_KEY'],
         app.config['LLM_MODEL'], timeout=app.config['LLM_TIMEOUT'], connect_retries=app.config['LLM_RETRIES'])
-    raw = client.complete(extraction_messages(state, sources, last_question))
-    state = apply_extraction(state, raw, sources, str(message_key), last_question)
-    decision = plan(state)
-    reply = reply_for(state, decision)
-    state['last_asked_fields'] = decision['next_fields'] if state['intent'] == 'business' else []
-    state['last_negotiation_fields'] = decision.get('negotiation_fields', []) if state['intent'] == 'business' else []
+    messages=extraction_messages(state, sources, last_question)
+    messages[0]['content'] += DIALOGUE_EXTENSION
+    if state.get('office_contexts'):
+        messages.append({'role':'system','content':'Existing office references: '+json.dumps(
+            {k:v['reference'] for k,v in state['office_contexts'].items()},ensure_ascii=False)})
+    raw = client.complete(messages)
+    protected={r['conversation_key'].split('#office:',1)[1] if '#office:' in r['conversation_key'] else 'base' for r in controlled}
+    protected|={k.split('#office:',1)[1] if '#office:' in k else 'base' for k in office_stops}
+    state, office_results, output = process_turn(state,raw,sources,str(message_key),property_id,last_question,
+                                                bool(last_question and last_question==saved_draft),protected)
+    decision=output['active_plan'];reply=output['reply']
     state['history'] = [*actual_history, {'speaker': 'customer', 'text': content},
                         *([{'speaker': 'assistant', 'text': reply}] if reply else [])][-48:]
     state['property_id'] = str(property_id)
     result = {'action': 'send_email' if reply else 'none', 'reply': reply,
               'handoff': False, 'completed': False, 'finance_pending': False,
-              'handoff_after_send': decision['status'] in HANDOFF_STATUSES and bool(reply),
-              'stop_contact': decision['status'] == 'withdrawn',
+              'handoff_after_send': output['handoff_after_send'],
+              'stop_contact': output['stop_contact'],
               'application_status': decision['status'], 'reason': '；'.join(decision['review_reasons']),
               'requirements': decision, 'workflow_version': VERSION}
     begin_write(db)
@@ -127,7 +144,22 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
                              (conversation_key,)).fetchone()['version'] or 0
         if current != version:
             raise RuntimeError('租赁会话已更新，请按原消息重试')
-        save_projection(db, conversation_key, str(message_key), property_id, version + 1, state, decision)
+        latest_control={r['conversation_key'] for r in db.execute("SELECT conversation_key FROM rental_application_cases WHERE (root_key=? OR conversation_key=?) AND (status='application_in_progress' OR outcome IN ('leased','lost'))",(conversation_key,conversation_key))}
+        if latest_control!={r['conversation_key'] for r in controlled}:
+            raise RuntimeError('人工处理状态已更新，请按原消息重新处理')
+        from .rental_workflow import record_turn
+        for office_id,office,child,office_plan in office_results:
+            key=case_key(conversation_key,office_id)
+            old=db.execute('SELECT status,outcome FROM rental_application_cases WHERE conversation_key=?',(key,)).fetchone()
+            if old and output.get('scope_ambiguous'):
+                continue
+            if old and (old['status']=='application_in_progress' or old['outcome'] in {'leased','lost'}):
+                # Human ownership wins over any automatic extraction.
+                db.execute("UPDATE rental_application_cases SET needs_attention='new_mail',last_inbound_at=? WHERE conversation_key=?",(_stamp(),key))
+                continue
+            save_projection(db,key,str(message_key),office.get('property_id') or property_id,version+1,child,office_plan,
+                            root_key=conversation_key,office_reference=office['reference'])
+        record_turn(app,db,conversation_key,str(message_key),state,output,inbound_id=inbound_id)
         db.execute('INSERT INTO rentflow_turns(conversation_key,message_key,version,state_json,result_json) VALUES(?,?,?,?,?)',
                    (conversation_key, str(message_key), version + 1, json.dumps(state, ensure_ascii=False),
                     json.dumps(result, ensure_ascii=False)))
@@ -153,11 +185,16 @@ def delivered(db, account_id, thread_key, *, message_key=None, job_id=None):
             continue
         db.execute("UPDATE rental_application_cases SET handoff_delivery=?,updated_at=? WHERE id=?",
                    ('not_required' if row['status'] == 'withdrawn' else 'sent', _stamp(), row['id']))
+        if json.loads(row['plan_json']).get('continue_contact'):
+            continue
+        others=db.execute("SELECT COUNT(*) AS n FROM rental_application_cases WHERE account_id=? AND thread_key=? AND status IN ('collecting','waiting_options')",(account_id,thread_key)).fetchone()['n']
+        if others:
+            continue
         db.execute("UPDATE auto_reply_threads SET state=CASE WHEN state='paused' THEN state ELSE 'handoff' END,"
                    "updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND thread_key=?", (account_id, thread_key))
         if row['conversation_key'].startswith('case:'):
             db.execute("UPDATE rentflow_cases SET state='handoff',updated_at=? WHERE id=?",
-                       (_stamp(), row['conversation_key'][5:]))
+                       (_stamp(), (row['root_key'] or row['conversation_key']).split('#office:',1)[0][5:]))
 
 
 def _display(field, item):
@@ -198,12 +235,16 @@ def view(row):
     data['next_questions'] = [compensation_question(f) if f in decision.get('negotiation_fields', []) else QUESTIONS[f]
                               for f in decision['next_fields']]
     data['negotiating'] = [LABELS[f] for f in decision.get('negotiation_fields', [])]
+    data['conditions']=state.get('conditions',{})
+    data['validation_issues']=state.get('validation_issues',[])
     data['budget_usd'] = BUDGET_USD
     data['lease_term_policy'] = '租期不限，记录对方条件'
     return data
 
 
 def contact_cases(db, account_id, recipient):
+    from .rental_contacts import canonical
+    recipient=canonical(db,recipient)
     return [view(row) for row in db.execute(
         'SELECT * FROM rental_application_cases WHERE account_id=? AND recipient=? ORDER BY updated_at DESC,id DESC',
         (account_id, recipient.strip().lower())).fetchall()]
@@ -227,9 +268,14 @@ def claim(db, case_id, owner, note=''):
         raise RequirementsError('请填写负责人（最多100字）及有效备注（最多2000字）')
     db.execute("UPDATE rental_application_cases SET status='application_in_progress',assigned_to=?,operator_note=?,"
                'claimed_at=?,updated_at=? WHERE id=?', (owner, note, row['claimed_at'] or _stamp(), _stamp(), case_id))
+    db.execute("UPDATE rental_tasks SET status='done',owner=? WHERE case_id=? AND kind='handoff' AND status IN ('open','blocked')",(owner,case_id))
+    db.execute("UPDATE rental_tasks SET status='cancelled',note='申请由人工接手' WHERE root_key=? AND kind IN ('no_reply','return_question') AND status IN ('open','queued','blocked')",(row['root_key'] or row['conversation_key'],))
+    from .rental_contacts import event
+    event(db,'application.claimed',{'note':note},row['root_key'] or row['conversation_key'],case_id,owner)
     # An operator claim is an explicit handoff, even if the final reply failed.
-    db.execute("UPDATE auto_reply_threads SET state='handoff',updated_at=CURRENT_TIMESTAMP "
-               "WHERE account_id=? AND thread_key=? AND state<>'paused'", (row['account_id'], row['thread_key']))
+    others=db.execute("SELECT 1 FROM rental_application_cases WHERE account_id=? AND thread_key=? AND id<>? AND status IN ('collecting','waiting_options')",(row['account_id'],row['thread_key'],case_id)).fetchone()
+    if not others:
+        db.execute("UPDATE auto_reply_threads SET state='handoff',updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND thread_key=? AND state<>'paused'",(row['account_id'],row['thread_key']))
     if row['conversation_key'].startswith('case:'):
-        db.execute("UPDATE rentflow_cases SET state='handoff',updated_at=? WHERE id=?", (_stamp(), row['conversation_key'][5:]))
+        db.execute("UPDATE rentflow_cases SET state='handoff',updated_at=? WHERE id=?", (_stamp(), (row['root_key'] or row['conversation_key']).split('#office:',1)[0][5:]))
     return view(db.execute('SELECT * FROM rental_application_cases WHERE id=?', (case_id,)).fetchone())

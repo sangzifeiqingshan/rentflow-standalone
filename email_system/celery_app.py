@@ -90,6 +90,9 @@ def process_inbox_exports():
 @celery.task(name="email_system.celery_app.schedule_opening_inquiries")
 def schedule_opening_inquiries():
     """Queue new knowledge-base inquiries for each recipient's working window."""
+    from .rental_workflow import tick,process_candidates
+    tick(runtime)
+    process_candidates(runtime)
     return enqueue_scheduled_inquiries(runtime)
 
 

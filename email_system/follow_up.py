@@ -45,6 +45,13 @@ def follow_up_contacts(database):
     registered = {r["email"].strip().casefold() for r in database.execute(
         "SELECT DISTINCT email FROM knowledge_emails"
     ).fetchall()}
+    from .rental_requirements import enabled
+    normalize_peer = lambda email: email
+    if enabled():
+        from .rental_contacts import canonical, list_contacts
+        normalize_peer = lambda email: canonical(database, email)
+        registered = {normalize_peer(email) for email in registered}
+        registered |= {row['email'] for row in list_contacts(database) if row['active']}
     accounts = {r["id"]: dict(r) for r in database.execute(
         "SELECT id,label,email_address FROM mail_accounts"
     ).fetchall()}
@@ -64,7 +71,7 @@ def follow_up_contacts(database):
     ):
         if row["account_id"] not in accounts:
             continue
-        peers = {email.casefold() for _, email in getaddresses([row["recipients"]])}
+        peers = {normalize_peer(email.casefold()) for _, email in getaddresses([row["recipients"]])}
         for peer in peers & registered:
             group = group_for(row["account_id"], peer)
             group["sent"].append(dict(row))
@@ -95,7 +102,7 @@ def follow_up_contacts(database):
         if row["account_id"] not in accounts:
             continue
         item = {**json.loads(row["result_json"]), "uid": key[2], "validity": key[1]}
-        peer = parseaddr(item.get("sender", ""))[1].casefold()
+        peer = normalize_peer(parseaddr(item.get("sender", ""))[1].casefold())
         if peer not in registered:
             continue
         if key in summaries:

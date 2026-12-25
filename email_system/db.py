@@ -662,6 +662,96 @@ CREATE TABLE IF NOT EXISTS rental_application_cases (
 );
 CREATE INDEX IF NOT EXISTS idx_rental_application_contact
     ON rental_application_cases(account_id, recipient);
+
+CREATE TABLE IF NOT EXISTS rental_contacts (
+    email TEXT PRIMARY KEY,
+    label TEXT NOT NULL DEFAULT '',
+    timezone TEXT NOT NULL DEFAULT '',
+    owner_account_id INTEGER,
+    active INTEGER NOT NULL DEFAULT 1,
+    source TEXT NOT NULL DEFAULT 'operator',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS rental_contact_links (
+    alias TEXT PRIMARY KEY,
+    canonical TEXT NOT NULL,
+    account_id INTEGER,
+    thread_key TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL,
+    approved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS rental_contact_candidates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES mail_accounts(id),
+    message_id TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    canonical TEXT NOT NULL,
+    thread_key TEXT NOT NULL,
+    subject TEXT NOT NULL DEFAULT '',
+    preview TEXT NOT NULL DEFAULT '',
+    raw_message BLOB,
+    status TEXT NOT NULL DEFAULT 'pending',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(account_id,message_id)
+);
+CREATE TABLE IF NOT EXISTS rental_suppressions (
+    scope TEXT NOT NULL,
+    target TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(scope,target)
+);
+CREATE TABLE IF NOT EXISTS rental_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_key TEXT NOT NULL UNIQUE,
+    root_key TEXT NOT NULL DEFAULT '',
+    case_id INTEGER,
+    account_id INTEGER,
+    recipient TEXT NOT NULL DEFAULT '',
+    thread_key TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    due_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 2,
+    job_id INTEGER,
+    owner TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_rental_tasks_due ON rental_tasks(status,due_at);
+CREATE TABLE IF NOT EXISTS rental_materials (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id INTEGER NOT NULL REFERENCES rental_application_cases(id),
+    material_type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'promised',
+    attachment_id INTEGER,
+    filename TEXT NOT NULL DEFAULT '',
+    evidence TEXT NOT NULL DEFAULT '',
+    due_at TEXT NOT NULL DEFAULT '',
+    verified_by TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(case_id,material_type,filename)
+);
+CREATE TABLE IF NOT EXISTS rental_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id INTEGER,
+    root_key TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'system',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS rental_lab_sessions (
+    id TEXT PRIMARY KEY,
+    state_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 
@@ -720,11 +810,14 @@ def init_db():
         "mail_jobs": ("outbound_id", "failed_at", "external_case_id", "external_thread_key", "reply_to_id", "references_header"),
         "auto_reply_threads": ("peer", "expected_id", "pending_id", "external_case_id"),
         "auto_reply_messages": ("question", "reply_body", "parent_id", "outbound_id", "failed_at", "evidence_json", "model_config_hash"),
+        "rental_application_cases": ("root_key", "office_reference", "outcome", "outcome_note", "outcome_at", "last_inbound_at", "needs_attention"),
     }.items():
         present = columns_for(table)
         for field in fields:
             if field not in present:
                 database.execute(f"ALTER TABLE {table} ADD COLUMN {field} TEXT NOT NULL DEFAULT ''")
+    database.execute("UPDATE rental_application_cases SET root_key=conversation_key WHERE root_key=''")
+    database.execute("CREATE INDEX IF NOT EXISTS idx_rental_cases_root ON rental_application_cases(root_key,status)")
     columns = columns_for("mail_jobs")
     limit_columns = columns_for("send_limits")
     for name, definition in {

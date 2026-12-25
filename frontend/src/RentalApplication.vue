@@ -7,7 +7,7 @@ watch(()=>props.cases.map(c=>c.id).join(','),()=>{
  else if(!props.cases.some(c=>c.id===selected.value))selected.value=null
 },{immediate:true})
 const current=computed(()=>props.cases.find(c=>c.id===selected.value))
-const labels:Record<string,string>={collecting:'自动沟通中',ready_for_application:'条件已确认 · 待人工申请',review_required:'存在例外 · 待人工判断',application_in_progress:'人工已接手申请',not_suitable:'不符合硬条件',withdrawn:'已停止联系'}
+const labels:Record<string,string>={waiting_options:'等待替代办公室',collecting:'自动沟通中',ready_for_application:'条件已确认 · 待人工申请',review_required:'存在例外 · 待人工判断',application_in_progress:'人工已接手申请',not_suitable:'不符合硬条件',withdrawn:'已停止联系'}
 const count=computed(()=>current.value?.requirements.filter((r:any)=>r.confirmed).length||0)
 const problematic=(r:any)=>r.conflict||(r.confirmed&&(r.field==='shared_office'?r.value===true:r.value===false))
 </script>
@@ -25,6 +25,8 @@ const problematic=(r:any)=>r.conflict||(r.confirmed&&(r.field==='shared_office'?
    <p v-if="current.missing_labels.length"><b>待确认：</b>{{current.missing_labels.join('、')}}</p>
    <p v-else-if="current.status==='ready_for_application'"><b>条件已问清，等待人工审核报价、资料并发起租赁申请。</b></p>
    <p v-if="current.handoff_delivery==='pending'">最后一封确认邮件尚待提交；此处不表示对方已收到通知。</p>
+   <p v-for="(condition,key) in current.conditions||{}" :key="String(key)"><b>有前置条件，尚未核实：</b>{{condition.evidence}}</p>
+   <p v-if="current.validation_issues?.length"><b>有信息需要澄清，本轮未把不明确的信息记为确认。</b></p>
    <el-table :data="current.requirements" row-key="field" class="requirements-table">
     <el-table-column prop="label" label="确认事项" min-width="180"/>
     <el-table-column label="已确认条件 / 报价" min-width="200"><template #default="{row}"><span :class="{'condition-warning':problematic(row)}">{{row.field==='lease_term'&&!row.confirmed?'我方租期不限，可按对方提供的租期办理':row.display}}</span><el-tag v-if="row.conflict" type="danger" size="small">前后矛盾，需澄清</el-tag></template></el-table-column>

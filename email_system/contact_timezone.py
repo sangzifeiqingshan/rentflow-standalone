@@ -158,6 +158,13 @@ def _zones_for_address(address):
 
 def estimate_contact_timezone(record):
     """Return one estimated zone, multiple candidates, or an unknown result."""
+    configured=str(record.get('timezone') or '').strip()
+    if configured:
+        try:
+            ZoneInfo(configured)
+        except (ValueError,ZoneInfoNotFoundError):
+            return {'status':'unknown','timezone':None,'candidates':[],'source':'invalid_contact_setting'}
+        return {'status':'configured','timezone':configured,'candidates':[configured],'source':'contact'}
     address = str(record.get("address") or "").strip()
     candidates = _zones_for_address(address) if address else ()
     if len(candidates) == 1:
@@ -172,6 +179,8 @@ def estimate_contact_timezone(record):
 
 def timezone_preview(estimate):
     """Explain the estimate on the campaign review screen."""
+    if estimate['status']=='configured':
+        return '联系人时区：'+estimate['timezone']
     if estimate["status"] == "estimated":
         return f"地址时区估计：{estimate['timezone']}"
     if estimate["status"] == "ambiguous":

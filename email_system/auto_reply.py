@@ -338,6 +338,16 @@ def _handle_message(app, account, raw, message_id):
                 "SELECT 1 FROM auto_reply_messages WHERE account_id=? AND content_hash=?", (aid, fingerprint)
             ).fetchone():
                 return 0
+        peer = sender
+        from .rental_requirements import enabled as application_enabled
+        if application_enabled(app.config):
+            from .rental_contacts import canonical, inspect_unknown, suppression
+            if not row and sender and not automatic and not _is_configured_account(db,sender) and not has_registered_email(db, sender):
+                inspect_unknown(db, aid, sender, msg, raw, message_id)
+            peer = canonical(db, sender)
+            if suppression(db, sender):
+                db.execute('INSERT OR IGNORE INTO auto_reply_dedup(account_id,message_id) VALUES(?,?)', (aid, message_id))
+                return 1
         wire_parent = parent
         if parent:
             known_alias = db.execute("SELECT outbound_id FROM mail_gateway_references WHERE account_id=? AND gateway_id=?",
@@ -347,13 +357,13 @@ def _handle_message(app, account, raw, message_id):
         thread = db.execute(
             """SELECT * FROM auto_reply_threads
             WHERE account_id=? AND peer=? AND expected_id=? AND expected_id<>''""",
-            (aid, sender, parent),
+            (aid, peer, parent),
         ).fetchone()
         resumed = bool(row and row["error_message"] == RESUMED_REPLY)
         if resumed:
             thread = db.execute("""SELECT * FROM auto_reply_threads
                 WHERE account_id=? AND thread_key=? AND peer=?""",
-                (aid, row["thread_key"], sender)).fetchone()
+                (aid, row["thread_key"], peer)).fetchone()
             if thread:
                 parent = thread["expected_id"]
         if not thread and parent:
@@ -361,8 +371,8 @@ def _handle_message(app, account, raw, message_id):
                 """SELECT t.* FROM auto_reply_threads t JOIN mail_jobs j ON j.account_id=t.account_id
                    AND t.thread_key=COALESCE(NULLIF(j.external_thread_key,''),j.outbound_id)
                    WHERE t.account_id=? AND t.peer=? AND t.external_case_id<>''
-                     AND j.outbound_id=? AND j.status='sent' LIMIT 1""",
-                (aid, sender, parent),
+                   AND j.outbound_id=? AND j.status='sent' LIMIT 1""",
+                (aid, peer, parent),
             ).fetchone()
         known_parent = not thread and parent and db.execute(
             """SELECT 1 FROM mail_jobs WHERE account_id=? AND outbound_id=?
@@ -370,12 +380,12 @@ def _handle_message(app, account, raw, message_id):
             (aid, parent, aid, parent),
         ).fetchone()
         if not thread and parent and not known_parent:
-            thread = _gateway_reply_thread(db, aid, sender, subject, inbound_date, references, wire_parent)
+            thread = _gateway_reply_thread(db, aid, peer, subject, inbound_date, references, wire_parent)
             if thread:
                 parent = thread["expected_id"]
         valid_sender = bool(sender and not automatic and not _is_configured_account(db, sender))
         known_sender = bool(valid_sender and has_registered_email(db, sender))
-        if not row and not has_registered_email(db, sender):
+        if not row and sender and not automatic and not _is_configured_account(db,sender) and not has_registered_email(db, sender):
             # Unknown senders leave only an opaque dedup marker, not a reply-log entry.
             db.execute('INSERT OR IGNORE INTO auto_reply_dedup(account_id,message_id) VALUES(?,?)',
                        (aid, message_id))
@@ -383,7 +393,7 @@ def _handle_message(app, account, raw, message_id):
         if all_registered and known_sender:
             if row:
                 thread = db.execute("SELECT * FROM auto_reply_threads WHERE account_id=? AND peer=? AND thread_key=?",
-                                    (aid, sender, row["thread_key"])).fetchone()
+                                    (aid, peer, row["thread_key"])).fetchone()
             elif not thread and parent:
                 # A new reply to an older outgoing message belongs to the same conversation.
                 thread = db.execute(
@@ -391,14 +401,14 @@ def _handle_message(app, account, raw, message_id):
                        t.thread_key=? OR EXISTS (SELECT 1 FROM auto_reply_messages m
                        WHERE m.account_id=t.account_id AND m.thread_key=t.thread_key AND m.outbound_id=?)
                        OR EXISTS (SELECT 1 FROM mail_jobs j WHERE j.account_id=t.account_id AND j.outbound_id=?
-                       AND j.external_thread_key=t.thread_key)) LIMIT 1""", (aid, sender, parent, parent, parent),
+                       AND j.external_thread_key=t.thread_key)) LIMIT 1""", (aid, peer, parent, parent, parent),
                 ).fetchone()
             if not thread:
                 # Do not guess which old property is intended when thread headers are missing.
                 key = message_id
                 db.execute("""INSERT INTO auto_reply_threads(account_id,thread_key,peer,expected_id,state)
                               VALUES(?,?,?,?,'waiting_customer') ON CONFLICT(account_id,thread_key) DO NOTHING""",
-                           (aid, key, sender, parent))
+                           (aid, key, peer, parent))
                 thread = db.execute("SELECT * FROM auto_reply_threads WHERE account_id=? AND thread_key=?",
                                     (aid, key)).fetchone()
             if thread and _waiting_for_new_mail(db, thread) and thread["state"] in ("completed", "handoff"):
@@ -409,6 +419,14 @@ def _handle_message(app, account, raw, message_id):
             if thread:
                 parent = thread["expected_id"]
         key = thread["thread_key"] if thread else (row["thread_key"] if row else parent)
+        if application_enabled(app.config) and thread:
+            from .rental_contacts import remember_cc
+            root_key = ('case:'+thread['external_case_id'][9:]) if thread['external_case_id'].startswith('rentflow:') else f'mail:{aid}:{key}'
+            if suppression(db, sender, root_key):
+                db.execute('INSERT OR IGNORE INTO auto_reply_dedup(account_id,message_id) VALUES(?,?)', (aid,message_id))
+                return 1
+            if not row and valid_sender and has_registered_email(db,sender):
+                remember_cc(db,aid,thread,sender,msg)
         args = (aid, message_id)
         registered = bool(thread and valid_sender and has_registered_email(db, sender))
         if not row and registered and wire_parent and parent != wire_parent:
@@ -540,6 +558,9 @@ def _handle_message(app, account, raw, message_id):
         ).fetchone()
         enabled = db.execute("SELECT value FROM settings WHERE key='auto_reply_enabled'").fetchone()
         allowed = enabled["value"] == "1" if enabled else app.config.get("AUTO_REPLY_ENABLED")
+        if active and application_enabled(app.config) and suppression(db,sender,root_key):
+            no_reply,completed=True,False
+            decision={**decision,'action':'none','reply':'','stop_contact':True,'reason':'该范围已停止联系'}
         if active and not has_registered_email(db, sender):
             db.commit()
             no_reply, completed = True, False
@@ -650,6 +671,9 @@ def _handle_message(app, account, raw, message_id):
     if success or (no_reply and decision.get('stop_contact')):
         from .rental_application import delivered
         delivered(db, aid, key, message_key=message_id)
+        if success and application_enabled(app.config):
+            from .rental_workflow import after_sent
+            after_sent(app,db,aid,key,peer)
     if success:
         enqueue_event(db, "auto_reply.sent", {"account_id": aid, "thread_key": key,
                                                 "message_id": message_id, "recipient": sender})

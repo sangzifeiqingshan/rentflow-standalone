@@ -1,0 +1,121 @@
+"""Contact-first openings with one stable sender, explicit time zones and stop rules."""
+import json
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .db import begin_write, get_db
+from .rental_contacts import canonical, list_contacts, owner_for, registered, suppression
+from .mailer import PermanentDeliveryError
+
+
+class SuppressedRentalContact(PermanentDeliveryError):
+    pass
+
+
+def contact_zone(db, email, record, config):
+    from .contact_timezone import estimate_contact_timezone
+    contact = db.execute('SELECT timezone FROM rental_contacts WHERE email=?',(canonical(db,email),)).fetchone()
+    zone = contact['timezone'] if contact else ''
+    if zone:
+        try:
+            ZoneInfo(zone)
+            return {'status':'configured','timezone':zone,'candidates':[zone],'source':'contact'}
+        except (ValueError,ZoneInfoNotFoundError):
+            return {'status':'unknown','timezone':None,'candidates':[],'source':'invalid_contact_timezone'}
+    estimate = estimate_contact_timezone(record)
+    if estimate.get('timezone'):
+        return estimate
+    fallback = config.get('RENTAL_CONTACT_DEFAULT_TIMEZONE','')
+    if fallback:
+        try:
+            ZoneInfo(fallback)
+            return {'status':'configured','timezone':fallback,'candidates':[fallback],'source':'configured_default'}
+        except (ValueError,ZoneInfoNotFoundError):
+            pass
+    return estimate
+
+
+def schedule_openings(app, now=None):
+    from .scheduled_inquiry import inquiry_settings
+    from .knowledge import lookup
+    from .contact_timezone import next_working_window, working_hours_config
+    from .rentflow_agent.service import opening_for_mail
+    now=now or datetime.now(timezone.utc)
+    with app.context():
+        db=get_db();enabled,_=inquiry_settings(db);db.commit()
+        if not enabled:
+            return 0
+        accounts=[row['id'] for row in db.execute('SELECT id FROM mail_accounts ORDER BY id')]
+        if not accounts:
+            return 0
+        contacts=list_contacts(db);created=0;start,end=working_hours_config(app.config);db.commit()
+        begin_write(db)
+        try:
+            for contact in contacts:
+                email=contact['email'];key='opening:'+email
+                if not contact['active'] or suppression(db,email):
+                    continue
+                task=db.execute('SELECT * FROM rental_tasks WHERE task_key=?',(key,)).fetchone()
+                if task and task['status'] not in {'blocked'}:
+                    continue
+                previous=db.execute("SELECT id,account_id FROM mail_jobs WHERE LOWER(recipients)=? AND external_thread_key='' ORDER BY id LIMIT 1",(email,)).fetchone()
+                if previous:
+                    db.execute("INSERT INTO rental_contacts(email,owner_account_id,source) VALUES(?,?,'history') ON CONFLICT(email) DO NOTHING",(email,previous['account_id']))
+                    continue
+                account=owner_for(db,email,accounts)
+                record=lookup(db,[email])[email][0]
+                estimate=contact_zone(db,email,record,app.config)
+                if not estimate.get('timezone'):
+                    db.execute("INSERT INTO rental_tasks(task_key,account_id,recipient,kind,status,due_at,note) VALUES(?,?,?,'opening','blocked',?,?) "
+                        "ON CONFLICT(task_key) DO UPDATE SET note=excluded.note,updated_at=CURRENT_TIMESTAMP",
+                        (key,account,email,now.strftime('%Y-%m-%d %H:%M:%S'),'请配置联系人时区或明确的默认时区；未静默跳过，也未猜测时区'))
+                    continue
+                scheduled=next_working_window(estimate['timezone'],now,start,end,weekdays_only=True)
+                snapshot=json.dumps({'email':email,'records':[record],'personalize_opening':True,
+                    'recipient_timezone':estimate,'contact_only':not bool(record.get('address'))},ensure_ascii=False)
+                subject,body=opening_for_mail(snapshot)
+                job=db.execute("INSERT INTO mail_jobs(account_id,recipients,subject,body,scheduled_at,knowledge_snapshot,knowledge_required,scheduled_inquiry,account_pool) VALUES(?,?,?,?,?,?,0,1,0) RETURNING id",
+                    (account,email,subject,body,scheduled.strftime('%Y-%m-%d %H:%M:%S'),snapshot)).fetchone()['id']
+                db.execute("INSERT INTO rental_tasks(task_key,account_id,recipient,kind,status,due_at,job_id) VALUES(?,?,?,'opening','queued',?,?) "
+                    "ON CONFLICT(task_key) DO UPDATE SET status='queued',job_id=excluded.job_id,due_at=excluded.due_at,note='',updated_at=CURRENT_TIMESTAMP",
+                    (key,account,email,scheduled.strftime('%Y-%m-%d %H:%M:%S'),job))
+                created+=1
+                if created>=min(100,int(app.config['MAX_CAMPAIGN_RECIPIENTS'])):
+                    break
+            db.commit()
+        except Exception:
+            db.rollback();raise
+        return created
+
+
+def guard_send(db, job):
+    from .rental_workflow import guard_task
+    guard_task(db,job)
+    email=job['recipients'].strip().lower()
+    task=db.execute('SELECT root_key,case_id FROM rental_tasks WHERE job_id=?',(job['id'],)).fetchone()
+    root=task['root_key'] if task else ''
+    office=''
+    if task and task['case_id']:
+        row=db.execute('SELECT conversation_key FROM rental_application_cases WHERE id=?',(task['case_id'],)).fetchone()
+        office=row['conversation_key'] if row else ''
+    if not root and job['external_thread_key']:
+        external=job['external_case_id']
+        root='case:'+external[9:] if external.startswith('rentflow:') and not external.startswith('rentflow:followup:') else f"mail:{job['account_id']}:{job['external_thread_key']}"
+    reason=suppression(db,email,root,office)
+    if reason:
+        raise SuppressedRentalContact('已停止相应范围联系：'+reason)
+    if not job['external_thread_key']:
+        owner=db.execute('SELECT owner_account_id FROM rental_contacts WHERE email=?',(canonical(db,email),)).fetchone()
+        if owner and owner['owner_account_id'] and owner['owner_account_id']!=job['account_id']:
+            raise SuppressedRentalContact('该联系人已有其他固定发件身份，已阻止重复询价')
+
+
+def registered_opening(db, job_id):
+    row=db.execute('SELECT * FROM mail_jobs WHERE id=?',(job_id,)).fetchone()
+    if not row or not registered(db,row['recipients']):
+        return False
+    try:
+        guard_send(db,row)
+    except SuppressedRentalContact:
+        return False
+    return True

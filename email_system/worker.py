@@ -48,7 +48,7 @@ def utc_now_text():
 def merge_work_clock(job, now=None):
     """True when the recipient's local time (from the listing address) is inside working hours."""
     config = current_work_config()
-    automatic = "scheduled_inquiry" in job.keys() and bool(job["scheduled_inquiry"])
+    automatic = ("scheduled_inquiry" in job.keys() and bool(job["scheduled_inquiry"])) or ("external_case_id" in job.keys() and job["external_case_id"].startswith("rentflow:followup:"))
     if not automatic and not work_hours_enabled(config):
         return True
     zone = job_timezone(job)
@@ -277,6 +277,10 @@ def process_one(app):
         try:
             if account is None:
                 raise RuntimeError("发件邮箱已不存在")
+            from .rental_requirements import enabled as rental_enabled
+            if rental_enabled(app.config):
+                from .rental_dispatch import guard_send
+                guard_send(database,job)
             if job["external_thread_key"] and not job["external_case_id"].startswith("rentflow:"):
                 raise PermanentDeliveryError("该回复任务由旧接口创建，现由 RentFlow 统一处理邮件回复")
             if job["external_thread_key"] and not has_registered_email(database, job["recipients"]):
@@ -336,9 +340,10 @@ def process_one(app):
                     (message, job["id"]),
                 )
             elif isinstance(exc, PermanentDeliveryError):
+                from .rental_dispatch import SuppressedRentalContact
                 database.execute(
-                    "UPDATE mail_jobs SET status='failed', failed_at=CURRENT_TIMESTAMP, error_message=? WHERE id=?",
-                    (message, job["id"]),
+                    "UPDATE mail_jobs SET status=?, failed_at=CURRENT_TIMESTAMP, error_message=? WHERE id=?",
+                    ('cancelled' if isinstance(exc,SuppressedRentalContact) else 'failed',message, job["id"]),
                 )
             elif job["attempts"] <= max_retries:
                 delay = int(app.config.get("MAIL_RETRY_BACKOFF_SECONDS", 10)) * job["attempts"]
@@ -385,7 +390,13 @@ def process_one(app):
             "SELECT status FROM mail_jobs WHERE id=?", (job["id"],)
         ).fetchone()["status"] == "failed":
             enqueue_event(database, "mail.failed", {"job_id": job["id"], "account_id": job["account_id"]})
+        from .rental_requirements import enabled as rental_enabled
+        if sent_successfully and rental_enabled(app.config):
+            from .rental_workflow import after_sent
+            after_sent(app,database,account['id'],job['external_thread_key'] or job['outbound_id'],job['recipients'],job['id'])
         finish(database, job["account_id"], f"job-{job['id']}", sent_successfully or uncertain)
+        if uncertain:
+            database.execute("UPDATE rental_tasks SET status='uncertain',note='SMTP投递结果待确认，禁止自动重发' WHERE job_id=?",(job['id'],))
         finish_outreach(database, job, sent_successfully, uncertain)
         database.commit()
         if sent_successfully:
@@ -482,6 +493,9 @@ class MailWorker:
                         next_inquiry_scan = time.monotonic() + 60
                         try:
                             enqueue_scheduled_inquiries(self.app)
+                            from .rental_workflow import tick,process_candidates
+                            tick(self.app)
+                            process_candidates(self.app)
                         except Exception:
                             self.app.logger.exception("定时询价排队失败")
                     if time.monotonic() >= next_progress_sync:
