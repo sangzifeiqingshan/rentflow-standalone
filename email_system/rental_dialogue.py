@@ -6,7 +6,7 @@ import re
 from .rental_evidence import conditional_bills, rent_total_uncertain
 
 from .rental_requirements import (
-    VERSION, LABELS, QUESTIONS, RequirementsError, apply_extraction, plan, reply_for, upgrade_state,
+    VERSION, LABELS, QUESTIONS, RequirementsError, apply_extraction, plan, reply_for, upgrade_state, preface_answers,
 )
 
 BASE_KEYS={'intent','updates','questions','ambiguities','compensation_refusals'}
@@ -173,7 +173,7 @@ def _render(child,decision):
     return body
 
 
-def process_turn(previous,raw,sources,message_key,property_id,last_question='',actual_question_confirmed=True,controlled_offices=None):
+def process_turn(previous,raw,sources,message_key,property_id,last_question='',actual_question_confirmed=True,controlled_offices=None,preferences=None):
     from .mail_content import current_business_text,direct_control
     sources={**sources,'current':current_business_text(sources.get('current',''))}
     control,control_reason=direct_control(sources.get('current',''))
@@ -223,6 +223,10 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
                   'review_reasons':['请先明确本轮条件属于哪一间办公室，未沿用其他办公室的条件'],'clarification':True}
         office['state']=child
         reply='Hello,\n\nThank you for the options. Which specific office, address or suite does each quoted rent and condition refer to? Please separate the details for each office so we can evaluate them accurately.\n\nKind regards,'
+        questions=raw.get('questions',[])
+        if not isinstance(questions,list):questions=[]
+        reply=preface_answers({'reply_preferences':dict(preferences or {}),'intent':'business',
+            'questions':[q for q in questions if isinstance(q,str) and q and q in current]},reply)
         return state,[(active,office,child,decision)],{'reply':reply,'active_plan':decision,
             'handoff_after_send':False,'stop_contact':False,'metadata':metadata,'clarification':True,'scope_ambiguous':True}
     results=[];bodies=[];targets=[]
@@ -232,6 +236,7 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
         if office_id not in contexts:
             contexts[office_id]={'reference':ref,'property_id':ref,'state':{'workflow_version':VERSION,'facts':{},'conflicts':{}}}
         office=contexts[office_id];child=copy.deepcopy(office['state'])
+        child['reply_preferences']=dict(preferences or {})
         # Bare acknowledgements can only answer a single actually submitted target.
         allowed=actual_question_confirmed and (not previous_targets or (len(previous_targets)==1 and previous_targets[0]['office_id']==office_id))
         if not allowed:

@@ -124,8 +124,10 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
     raw = {'intent':'business','updates':[],'questions':[]} if direct_action else client.complete(messages)
     protected={r['conversation_key'].split('#office:',1)[1] if '#office:' in r['conversation_key'] else 'base' for r in controlled}
     protected|={k.split('#office:',1)[1] if '#office:' in k else 'base' for k in office_stops}
+    from .rental_preferences import load_preferences
     state, office_results, output = process_turn(state,raw,sources,str(message_key),property_id,last_question,
-                                                bool(last_question and last_question==saved_draft),protected)
+                                                bool(last_question and last_question==saved_draft),protected,
+                                                preferences=load_preferences(db))
     decision=output['active_plan'];reply=output['reply']
     state['history'] = [*actual_history, {'speaker': 'customer', 'text': content},
                         *([{'speaker': 'assistant', 'text': reply}] if reply else [])][-48:]

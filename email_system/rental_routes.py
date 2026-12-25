@@ -70,9 +70,19 @@ def rental_contact_stop():
 @login_required
 def rental_work_page():
     db=get_db();data=workboard(db)
+    from .rental_preferences import load_preferences
+    data['preferences']=load_preferences(db)
     setting=db.execute("SELECT value FROM settings WHERE key='rental_followup_enabled'").fetchone()
     data['followup_enabled']=setting['value']=='1' if setting else bool(current_runtime.config.get('RENTAL_FOLLOWUP_ENABLED'))
     return render_page('rental_work.html',**data)
+
+
+@router.post('/rental-work/preferences')
+@http_endpoint
+@login_required
+def rental_preferences_save():
+    from .rental_preferences import save_preferences,FIELDS
+    return mutate(lambda db:save_preferences(db,{field:request.form.get(field,'') for field in FIELDS}))
 
 
 @router.post('/rental-work/followup')
@@ -99,6 +109,7 @@ def rental_task_action(task_id):
         owner=request.form.get('owner','').strip();note=request.form.get('note','').strip();action=request.form.get('action')
         if not owner or not note:raise ValueError('请填写处理人和处理依据')
         if action in {'done','cancelled'}:
+            if row['kind']=='fee_decision' and action=='done':raise ValueError('费用请明确选择交申请审核、继续协商或不接受，不能用普通完成代替决定')
             db.execute('UPDATE rental_tasks SET status=?,owner=?,note=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',(action,owner,note,task_id))
         elif action=='reschedule':
             if row['kind']=='opening':raise ValueError('首次询价请先配置联系人时区；已有发送任务请在发送记录中重试')
@@ -137,6 +148,7 @@ def rental_material_action():
         status=request.form.get('status');kind=request.form.get('material_type','unclassified')
         if not owner or not note or status not in {'promised','received_unverified','verified','rejected'}:raise ValueError('请填写核验人、依据和有效状态')
         if kind not in {'interior_video','exterior_video','company_sign_outdoor','water_bill','electricity_bill','garbage_bill','internet_bill','unclassified'}:raise ValueError('材料类别无效')
+        if status=='verified' and kind=='unclassified':raise ValueError('核验前请明确材料内容，不能将待分类文件标记为通过')
         row=db.execute('SELECT * FROM rental_materials WHERE id=?',(material_id,)).fetchone()
         if row is None:
             if material_id:raise ValueError('材料不存在')
@@ -149,9 +161,11 @@ def rental_material_action():
             material_id=result
             row=db.execute('SELECT * FROM rental_materials WHERE id=?',(material_id,)).fetchone()
         if status in {'verified','received_unverified'}:
-            attachment=db.execute('SELECT data FROM external_attachments WHERE id=?',(row['attachment_id'],)).fetchone()
+            attachment=db.execute('''SELECT a.data FROM external_attachments a JOIN external_inbound i ON i.id=a.inbound_id
+                JOIN rental_application_cases c ON c.account_id=i.account_id AND c.thread_key=i.thread_key
+                WHERE a.id=? AND c.id=? AND a.direction='received' ''',(row['attachment_id'],row['case_id'])).fetchone()
             if not attachment or not attachment['data']:raise ValueError('尚未收到可读取的材料文件，不能标记已收到或已核验')
-        db.execute('UPDATE rental_materials SET material_type=?,status=?,verified_by=?,note=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',(kind,status,owner,note,material_id))
+        db.execute('UPDATE rental_materials SET material_type=?,status=?,verified_by=?,note=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',(kind,status,owner if status=='verified' else '',note,material_id))
         event(db,'material.'+status,{'id':material_id,'note':note},case_id=row['case_id'],actor=owner)
     return mutate(change)
 

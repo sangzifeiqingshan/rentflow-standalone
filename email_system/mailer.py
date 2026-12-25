@@ -55,14 +55,16 @@ def parse_addresses(raw: str) -> list[str]:
 def connect(account, timeout=10):
     """按账号配置建立 SSL、STARTTLS 或明文 SMTP 连接。"""
     context = ssl.create_default_context()
+    domain=str(account['email_address'] if 'email_address' in account.keys() else account['username']).rsplit('@',1)[-1]
+    local_hostname=domain if re.fullmatch(r'[A-Za-z0-9.-]+',domain) else 'localhost'
     client = None
     try:
         if account["security"] == "ssl":
             client = smtplib.SMTP_SSL(
-                account["smtp_host"], account["smtp_port"], timeout=timeout, context=context
+                account["smtp_host"], account["smtp_port"], timeout=timeout, context=context,local_hostname=local_hostname
             )
         else:
-            client = smtplib.SMTP(account["smtp_host"], account["smtp_port"], timeout=timeout)
+            client = smtplib.SMTP(account["smtp_host"], account["smtp_port"], timeout=timeout,local_hostname=local_hostname)
             client.ehlo()
             if account["security"] == "starttls":
                 client.starttls(context=context)
@@ -163,6 +165,10 @@ def build_message(account, job):
 def send_job(account, job):
     """连接 SMTP 并发送一封邮件任务。"""
     message, envelope_recipients = build_message(account, job)
+    if has_context():
+        from .mail_test_policy import permits
+        if not permits(current_runtime.config,account['email_address'],envelope_recipients):
+            raise PermanentDeliveryError('测试邮箱模式只允许白名单内的发件人与全部收件人（包括抄送、密送）')
     delivery_account = dict(account)
     lifetime = current_runtime.config.get("SMTP_REUSE_SECONDS", 0) if has_context() else 0
     key = tuple(delivery_account[field] for field in (

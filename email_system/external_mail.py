@@ -59,8 +59,12 @@ def store_inbound(db, thread, message, message_id, sender, subject, body):
     })
     from .rental_requirements import enabled
     if enabled():
+        db.execute("UPDATE mail_jobs SET status='cancelled',error_message='已有新来信，待发跟进已作废' WHERE status='queued' AND id IN (SELECT job_id FROM rental_tasks WHERE account_id=? AND thread_key=? AND kind IN ('no_reply','return_question') AND status IN ('open','queued','blocked'))",(aid,key))
+        db.execute("UPDATE rental_tasks SET status='superseded',note='已有新来信，先处理原文；本待发跟进已作废',updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND thread_key=? AND kind IN ('no_reply','return_question') AND status IN ('open','queued','blocked')",(aid,key))
         from .landlord_knowledge import archive_inbound
         archive_inbound(db,inbound)
+        from .rental_workflow import note_manual_inbound
+        note_manual_inbound(db,thread,message_id,inbound)
     return inbound
 
 

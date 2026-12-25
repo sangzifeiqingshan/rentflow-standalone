@@ -5,10 +5,10 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 from email.utils import make_msgid
-from zoneinfo import ZoneInfo
 
 from .rental_contacts import canonical, event, suppression, suppress
 from .rental_requirements import LABELS, QUESTIONS, RequirementsError
+from .rental_due import parse_due
 
 
 def now_utc():
@@ -26,30 +26,16 @@ def task(db,key,kind,*,root='',case=None,account=None,recipient='',thread='',due
         stamp(due),note,json.dumps(payload or {},ensure_ascii=False),max_attempts))
 
 
-def parse_due(evidence,zone,now=None):
-    """Resolve only explicit absolute dates / tomorrow in an explicitly known zone."""
-    if not zone:return None
-    local=(now or now_utc()).astimezone(ZoneInfo(zone))
-    match=re.search(r'\b(20\d\d)-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d\d))?',evidence)
-    if match:
-        year,month,day,hour,minute=match.groups()
-        try:return datetime(int(year),int(month),int(day),int(hour or 17),int(minute or 0),tzinfo=local.tzinfo).astimezone(timezone.utc)
-        except ValueError:return None
-    if re.search(r'\btomorrow\b|明天',evidence,re.I):
-        return (local+timedelta(days=1)).replace(hour=17,minute=0,second=0,microsecond=0).astimezone(timezone.utc)
-    weekdays={'monday':0,'tuesday':1,'wednesday':2,'thursday':3,'friday':4,'saturday':5,'sunday':6}
-    for name,day in weekdays.items():
-        if re.search(r'\b'+name+r'\b',evidence,re.I):
-            delta=(day-local.weekday())%7 or 7
-            return (local+timedelta(days=delta)).replace(hour=17,minute=0,second=0,microsecond=0).astimezone(timezone.utc)
-    return None
-
-
 def record_turn(app,db,root,message_key,state,output,inbound_id=None):
     rows=db.execute('SELECT * FROM rental_application_cases WHERE root_key=? OR conversation_key=?',(root,root)).fetchall()
     # Any real incoming message supersedes a queued silence reminder.
     db.execute("UPDATE rental_tasks SET status='superseded',updated_at=CURRENT_TIMESTAMP WHERE root_key=? AND kind='no_reply' AND status IN ('open','queued','blocked')",(root,))
     metadata=output['metadata']
+    if output.get('human_control') and rows:
+        row=rows[0]
+        task(db,f'contact_review:{root}:{message_key}','contact_review',root=root,case=row['id'],
+             account=row['account_id'],recipient=row['recipient'],thread=row['thread_key'],
+             note=metadata.get('control_reason','对方请求人工处理'),payload={'message_key':message_key})
     if output.get('scope_ambiguous') and rows:
         row=rows[0]
         task(db,f'office_scope:{root}:{message_key}','office_scope',root=root,account=row['account_id'],recipient=row['recipient'],
@@ -90,8 +76,16 @@ def record_turn(app,db,root,message_key,state,output,inbound_id=None):
         for field in ('video_fee','mail_fee'):
             quote=child.get('facts',{}).get(field)
             if quote:
+                def signature(value):
+                    return sorted((str(i.get('scope')),i.get('amount'),str(i.get('currency')),str(i.get('unit','')).strip().casefold())
+                                  for i in value.get('items',[]))
+                latest=db.execute("SELECT payload_json,status FROM rental_tasks WHERE case_id=? AND kind='fee_decision' AND task_key LIKE ? ORDER BY id DESC LIMIT 1",
+                                  (row['id'],f"fee:{row['id']}:{field}:%")).fetchone()
+                if latest and latest['status'] not in {'superseded','cancelled'}:
+                    old_quote=json.loads(latest['payload_json']).get('quote',{}).get('value',{})
+                    if signature(old_quote)==signature(quote['value']):continue
                 prefix=f"fee:{row['id']}:{field}:"
-                db.execute("UPDATE rental_tasks SET status='superseded',note='对方报价已更新，按最新报价决定' WHERE case_id=? AND kind='fee_decision' AND task_key LIKE ? AND task_key<>? AND status IN ('open','blocked')",(row['id'],prefix+'%',prefix+quote.get('message_key','')))
+                db.execute("UPDATE rental_tasks SET status='superseded',note='对方报价已更新，旧决定不适用于新报价' WHERE case_id=? AND kind='fee_decision' AND task_key LIKE ? AND task_key<>? AND status IN ('open','blocked','done')",(row['id'],prefix+'%',prefix+quote.get('message_key','')))
                 task(db,f"fee:{row['id']}:{field}:{quote.get('message_key','')}",'fee_decision',root=root,case=row['id'],
                      recipient=row['recipient'],note='已记录对方报价；我方尚未同意，需负责人决定',payload={'field':field,'quote':quote,'stage':'awaiting_our_decision'})
         if inbound_id and len(rows)==1:
@@ -102,6 +96,20 @@ def record_turn(app,db,root,message_key,state,output,inbound_id=None):
         from .landlord_knowledge import archive_case
         archive_case(db,row)
         event(db,'turn.recorded',{'message_key':message_key,'status':row['status'],'issues':child.get('validation_issues',[])},root,row['id'])
+
+
+def note_manual_inbound(db,thread,message_key,inbound_id):
+    """Receive and surface later mail while the automatic reply remains paused."""
+    rows=db.execute('SELECT * FROM rental_application_cases WHERE account_id=? AND thread_key=?',
+                    (thread['account_id'],thread['thread_key'])).fetchall()
+    for row in rows:
+        if row['status'] not in {'ready_for_application','review_required','application_in_progress'} and not thread['manual_handoff']:continue
+        db.execute("UPDATE rental_application_cases SET needs_attention='new_mail',last_inbound_at=? WHERE id=?",(stamp(),row['id']))
+        task(db,f"human_reply:{row['id']}:{message_key}",'human_reply',root=row['root_key'] or row['conversation_key'],case=row['id'],
+             account=row['account_id'],recipient=row['recipient'],thread=row['thread_key'],
+             note='人工跟进期间收到新邮件，请查看原文及附件；系统没有自动回复',
+             payload={'message_key':message_key,'inbound_id':inbound_id})
+        db.execute('UPDATE rental_tasks SET owner=? WHERE task_key=?',(row['assigned_to'],f"human_reply:{row['id']}:{message_key}"))
 
 
 def after_sent(app,db,account_id,thread_key,recipient,job_id=None):
@@ -163,10 +171,22 @@ def queue_task(app,db,row,now=None):
         body='Hello,\n\nOur application team would appreciate clarification on the following:\n\n'+'\n'.join(questions)+'\n\nKind regards,'
     else:
         body='Hello,\n\nI am following up on our office rental enquiry. Is the office still available, and have you had a chance to review our outstanding questions? If you need more time or have another suitable office, please let us know.\n\nKind regards,'
+    from .external_mail import MESSAGE_ID_PATTERN
+    incoming=db.execute('SELECT message_id,references_header,subject FROM external_inbound WHERE account_id=? AND thread_key=? ORDER BY id DESC LIMIT 1',
+                        (row['account_id'],row['thread_key'])).fetchone()
+    original=db.execute("SELECT subject,outbound_id FROM mail_jobs WHERE account_id=? AND (outbound_id=? OR external_thread_key=?) AND status='sent' ORDER BY id LIMIT 1",
+                        (row['account_id'],row['thread_key'],row['thread_key'])).fetchone()
+    parent=(incoming['message_id'] if incoming else '') or (original['outbound_id'] if original else '') or row['thread_key']
+    parent=parent if MESSAGE_ID_PATTERN.fullmatch(parent) else ''
+    references=list(dict.fromkeys(MESSAGE_ID_PATTERN.findall(' '.join([row['thread_key'],incoming['references_header'] if incoming else '',parent]))))[-20:]
+    topic=' '.join(((incoming['subject'] if incoming else '') or (original['subject'] if original else '') or 'Office rental enquiry').splitlines())
+    subject=topic if re.match(r'^(?:re|回复|答复)\s*[:：]',topic,re.I) else 'Re: '+topic
+    account=db.execute('SELECT email_address FROM mail_accounts WHERE id=?',(row['account_id'],)).fetchone()
+    domain=account['email_address'].split('@')[-1]
     result=db.execute('''INSERT INTO mail_jobs(account_id,recipients,subject,body,scheduled_at,status,
-        external_thread_key,external_case_id,outbound_id,knowledge_snapshot,knowledge_required,account_pool)
-        VALUES(?,?,?, ?,?,'queued',?,?,?,?,0,0) RETURNING id''',(row['account_id'],row['recipient'],'Re: Office rental enquiry',body,
-        stamp(due),row['thread_key'],'rentflow:followup:'+str(row['id']),make_msgid(domain='rentflow.local'),json.dumps({'recipient_timezone':{'timezone':zone}}))).fetchone()['id']
+        external_thread_key,external_case_id,outbound_id,knowledge_snapshot,knowledge_required,account_pool,reply_to_id,references_header)
+        VALUES(?,?,?, ?,?,'queued',?,?,?,?,0,0,?,?) RETURNING id''',(row['account_id'],row['recipient'],subject,body,
+        stamp(due),row['thread_key'],'rentflow:followup:'+str(row['id']),make_msgid(domain=domain),json.dumps({'recipient_timezone':{'timezone':zone}}),parent,' '.join(references))).fetchone()['id']
     db.execute("UPDATE rental_tasks SET status='queued',job_id=?,attempts=attempts+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",(result,row['id']))
     event(db,'followup.queued',{'task_id':row['id'],'job_id':result},row['root_key'],row['case_id'])
     return True
@@ -255,7 +275,7 @@ def update_case(db,case_id,action,owner,note='',fields=None):
             db.execute('INSERT INTO rentflow_turns(conversation_key,message_key,version,state_json,result_json) VALUES(?,?,?,?,?)',
                 (root,'operator:'+make_msgid(domain='rentflow.local'),latest['version']+1,json.dumps(state,ensure_ascii=False),json.dumps({'action':'none','reply':'','reason':'人工指定退回补问'},ensure_ascii=False)))
         db.execute("UPDATE rental_application_cases SET status='collecting',operator_note=?,needs_attention='',updated_at=? WHERE id=?",(note,stamp(),case_id))
-        db.execute("UPDATE auto_reply_threads SET state='waiting_customer',updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND thread_key=? AND state<>'paused'",(row['account_id'],row['thread_key']))
+        db.execute("UPDATE auto_reply_threads SET state='waiting_customer',manual_handoff=0,updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND thread_key=? AND state<>'paused'",(row['account_id'],row['thread_key']))
         task(db,f"return:{case_id}:{make_msgid(domain='rentflow.local')}", 'return_question',root=root,case=case_id,account=row['account_id'],recipient=row['recipient'],thread=row['thread_key'],
              payload={'fields':fields},note=note,max_attempts=1)
     else:raise ValueError('未知申请操作')

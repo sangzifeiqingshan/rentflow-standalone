@@ -21,6 +21,8 @@ def direct_control(body):
         return 'stop','对方明确拒绝继续邮件沟通，转人工处理电话联系'
     if re.search(r'(?:have|let|want|need|prefer)[^\n]{0,40}(?:a |the )?human[^\n]{0,30}(?:contact|speak|talk)|do not negotiate with AI bots',text,re.I):
         return 'human','对方明确要求人工接手'
+    if re.search(r'(?:please|could you|can you|would you)\s+(?:give (?:me|us) a call|call (?:me|us)|phone (?:me|us))\b|给我打电话|请.{0,8}电话联系',text,re.I):
+        return 'human','对方请求电话沟通，需负责人按原文联系方式接手；未自动拨打或约定通话'
     if re.search(r'already provided[^\n]{0,80}another person|sent multiple emails[^\n]{0,80}other individuals',text,re.I):
         return 'human','对方投诉重复或跨人员联系，需要人工合并核对'
     if re.search(r'tax returns|bank statements|articles of incorporation|financial statements',text,re.I) and re.search(r'before we provide|prior to|lease application|in order to consider',text,re.I):

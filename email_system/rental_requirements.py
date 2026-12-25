@@ -424,6 +424,13 @@ def _reply_body(state, decision):
 def _policy_answers(state):
     """Answer known rental preferences without inventing company background."""
     answers = []
+    preferences=state.get('reply_preferences',{})
+    size=('Our confirmed office size preference is: '+preferences['office_size']+'. '
+          if preferences.get('office_size') else 'We have not confirmed a precise size or square-footage requirement. ')
+    location=('Our confirmed search area is: '+preferences['search_area']+'. '
+              if preferences.get('search_area') else 'We have not confirmed a preferred city, neighborhood or search area. ')
+    viewing=('Our team has indicated this availability for discussing a viewing: '+preferences['viewing_availability']+'. '
+             if preferences.get('viewing_availability') else 'Our team has not confirmed its availability or a viewing time. ')
     for question in state.get('questions', []):
         matched = False
         for pattern, answer in (
@@ -431,14 +438,16 @@ def _policy_answers(state):
              'Yes, these emails are handled by an automated assistant. If you prefer a person, our team can take over; we will not pretend to be a human.'),
             (r'what (?:are you looking for|kind of (?:space|office))',
              'We are looking for a separate, independent commercial office with full independent water and electricity bills. Our total monthly rent budget is up to USD 5,000.'),
-            (r'what size|square footage requirement|how (?:much|large).{0,15}(?:space|area)|floor.area|面积|多大',
-             'We have not confirmed a precise size or square-footage requirement. Please suggest independent commercial office options with total monthly rent up to USD 5,000.'),
+            (r'what size|square footage|how many.{0,12}(?:sq|square)|how (?:much|large).{0,15}(?:space|area)|floor.area|面积|多大',
+             size+'Please suggest independent commercial office options with total monthly rent up to USD 5,000.'),
+            (r'(?:what|which|preferred|target).{0,30}(?:city|cities|location|neighbou?rhood|region|market)|(?:what|which) area|where.{0,25}(?:looking|search|office|locat)|地区|区域|城市|哪个区',
+             location+'Please share the locations of suitable independent commercial offices you represent; we will confirm whether they fit.'),
             (r'proposed use|what.{0,30}(?:use|business)|description of (?:the|your) use|用途|经营',
              'We are looking for independent office use. The application team will confirm the tenant company and its exact business activity; we will not invent those details.'),
             (r'which suite|哪个.{0,5}(?:房|办公室)',
              'Please identify the specific available suite and its address so we can keep each office and its conditions separate.'),
-            (r'like to tour|viewing|参观|看房',
-             'Thank you for offering a viewing. Our team needs to confirm availability before any visit is booked; no appointment has been confirmed.'),
+            (r'like to tour|viewing|can you (?:tour|visit)|when.{0,25}(?:tour|visit)|(?:available|free).{0,35}(?:tour|visit)|参观|看房',
+             viewing+'Please share proposed dates, times and the time zone. Our team needs to confirm availability before any visit is booked; no appointment has been confirmed.'),
             (r'budget|maximum.{0,15}rent|how much.{0,20}(?:rent|pay)|预算|最高.{0,5}租金',
              'Our budget for the total monthly rent is up to USD 5,000.'),
             (r'lease.{0,10}(?:term|length|duration)|how long|租期|租多久',
@@ -471,6 +480,11 @@ def _policy_answers(state):
 
 def reply_for(state, decision):
     body = _reply_body(state, decision)
+    return preface_answers(state,body)
+
+
+def preface_answers(state,body):
+    """Answer cited questions even when an office-specific detail needs clarification."""
     if not body:
         return body
     answers = _policy_answers(state)

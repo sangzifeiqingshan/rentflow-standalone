@@ -25,7 +25,8 @@ def replay(app,db,session_id,content,raw=None,model=False):
         raw=OpenAICompatibleClient(app.config['LLM_BASE_URL'],app.config['LLM_API_KEY'],app.config['LLM_MODEL'],
             timeout=app.config['LLM_TIMEOUT'],connect_retries=app.config['LLM_RETRIES']).complete(messages)
     if not isinstance(raw,dict):raise ValueError('结构化结果必须是JSON对象；离线回放不会调用真实模型')
-    state,results,output=process_turn(previous,raw,sources,'lab-'+str(len(history)), 'LAB',question,bool(question))
+    from .rental_preferences import load_preferences
+    state,results,output=process_turn(previous,raw,sources,'lab-'+str(len(history)), 'LAB',question,bool(question),preferences=load_preferences(db))
     state['history']=[*history,{'speaker':'customer','text':content},{'speaker':'assistant','text':output['reply']}][-100:]
     db.execute('INSERT INTO rental_lab_sessions(id,state_json) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json,updated_at=CURRENT_TIMESTAMP',
         (session_id,json.dumps(state,ensure_ascii=False)))

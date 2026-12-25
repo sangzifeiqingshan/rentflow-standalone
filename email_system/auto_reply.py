@@ -146,9 +146,13 @@ _SES_PARENT = re.compile(
 
 def _waiting_for_new_mail(db, thread):
     """Allow new mail after a safe failure, while preserving explicit or uncertain handoff."""
+    from .rental_requirements import enabled as application_enabled
     aid, key, state = thread["account_id"], thread["thread_key"], thread["state"]
     if state == "waiting_customer":
         return True
+    if application_enabled(current_runtime.config) and state=='handoff':
+        cases=db.execute('SELECT status FROM rental_application_cases WHERE account_id=? AND thread_key=?',(aid,key)).fetchall()
+        if cases and not any(r['status'] in {'collecting','waiting_options'} for r in cases):return False
     if current_runtime.config.get("AUTO_REPLY_ALL_REGISTERED", True):
         # Explicit user controls still win; model completion/handoff does not end mail reception.
         return state in ("completed", "handoff") and not thread["manual_handoff"]
@@ -314,6 +318,10 @@ def _handle_message(app, account, raw, message_id):
                 return 0
             msg = email.message_from_bytes(raw)
             sender = parseaddr(msg.get("From", ""))[1].lower()
+            from .mail_test_policy import permits
+            if not permits(app.config,account['email_address'],[sender]):
+                db.execute('INSERT OR IGNORE INTO auto_reply_dedup(account_id,message_id) VALUES(?,?)',(aid,message_id))
+                return 1
             subject = _decode(msg.get("Subject"))
             parent = _parent_id(msg)
             references = MESSAGE_ID_PATTERN.findall(str(msg.get("References", "")))[-20:]
