@@ -28,7 +28,8 @@ def render_page(template, **context):
     if request.contract_renderer is not None and not request.page_json:
         return request.contract_renderer(template, context)
     from .operating_mode import mode
-    return jsonify(page=template.removesuffix('.html'), data=public_value(context),operating_mode=mode(current_runtime.config),
+    from .rental_autonomy import enabled as autonomous
+    return jsonify(page=template.removesuffix('.html'), data=public_value(context),automation_enabled=autonomous(),operating_mode=mode(current_runtime.config),
                    demo=bool(current_runtime.config.get('DEMO_MODE')),
                    authenticated=bool(session.get('authenticated')), csrf_token=csrf_token(),
                    messages=get_flashed_messages(with_categories=True))

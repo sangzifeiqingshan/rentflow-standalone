@@ -630,6 +630,8 @@ def rental_applications():
 @http_endpoint
 @login_required
 def rental_application_claim(case_id):
+    from .rental_autonomy import enabled
+    if enabled():return jsonify(error='当前为全自动流程，不需要人工认领申请'),400
     from .rental_application import claim
     from .rental_requirements import RequirementsError
     database = get_db()

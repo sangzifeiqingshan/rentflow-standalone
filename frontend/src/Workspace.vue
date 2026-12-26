@@ -12,6 +12,7 @@ import LandlordKnowledge from './LandlordKnowledge.vue'
 import RentalTrial from './RentalTrial.vue'
 import AccountDraft from './AccountDraft.vue'
 import LocalSimulation from './LocalSimulation.vue'
+import AutonomousOperations from './AutonomousOperations.vue'
 import PagePager from './PagePager.vue'
 import {Refresh,Download,ArrowLeft,View,Search,ChatLineSquare,CircleCheck,Timer} from '@element-plus/icons-vue'
 const route=useRoute(),router=useRouter(),session=useSession()
@@ -22,7 +23,7 @@ async function accept(payload:any){
  if(payload.redirect){await router.replace(payload.redirect);await load();return}
  page.value=payload.page||page.value;d.value=payload.data||{};session.csrf=payload.csrf_token||session.csrf
  session.authenticated=!!payload.authenticated;session.demo=!!payload.demo;messages.value=payload.messages||[]
- session.operatingMode=payload.operating_mode||'live'
+ session.operatingMode=payload.operating_mode||'live';session.autonomous=payload.automation_enabled!==false
 }
 async function load(){
  controller?.abort();controller=new AbortController();error.value='';loading.value=true
@@ -56,12 +57,12 @@ const factDialog=ref(false),factCategory=ref<'questions'|'materials'|'informatio
 const factSections=[{key:'questions',label:'问题'},{key:'materials',label:'所需资料'},{key:'information',label:'可用信息'}] as const
 const factTitle=computed(()=>factSections.find(s=>s.key===factCategory.value)?.label||'')
 function openFacts(key:typeof factCategory.value){factCategory.value=key;factDialog.value=true}
-const title=computed(()=>({dashboard:'概览',login:'登录',setup:'初始化管理员',accounts:'发件邮箱',account_form:'邮箱配置',account_import:'批量导入邮箱',account_draft:'待配置邮箱',quick_send:'一键群发',jobs:'发送记录',auto_reply_logs:'自动回复记录',knowledge:'房源知识库',reply_knowledge:'内部知识库',backups:'数据备份',inbox:'邮件原文',follow_up:'收件箱',follow_up_detail:'回信详情看板',reply_history:'邮件往来详情',landlord_knowledge:'房东回复知识库',rental_contacts:'租赁联系人',rental_work:'租赁跟进工作台',rental_trial:'本地试运行',rental_ops:'运行与恢复',rental_simulation:'本地完整收发演练',rental_lab:'对话测试台',rental_applications:'人工申请'}[page.value]||'MailPilot'))
+const title=computed(()=>({dashboard:'概览',login:'登录',setup:'初始化管理员',accounts:'发件邮箱',account_form:'邮箱配置',account_import:'批量导入邮箱',account_draft:'待配置邮箱',quick_send:'一键群发',jobs:'发送记录',auto_reply_logs:'自动回复记录',knowledge:'房源知识库',reply_knowledge:'内部知识库',backups:'数据备份',inbox:'邮件原文',follow_up:'收件箱',follow_up_detail:'回信详情看板',reply_history:'邮件往来详情',landlord_knowledge:'房东回复知识库',rental_contacts:'租赁联系人',rental_work:'租赁跟进工作台',rental_trial:'本地试运行',rental_ops:'运行与恢复',rental_simulation:'本地完整收发演练',rental_lab:'对话测试台',rental_applications:'自动申请进度'}[page.value]||'MailPilot'))
 const informationLabel=(r:any)=>r.information_state==='yes'?'已获得':r.information_state==='unknown'?'待核对':'未获得'
 const replyPath=(r:any)=>`/inbox/follow-up/${r.account_id}/${encodeURIComponent(r.peer)}`
 const replyTable=computed(()=>(d.value.contacts||[]).map((r:any)=>({...r,_key:replyPath(r),questions_count:(r.questions||[]).length,materials_count:(r.materials||[]).length,information_label:informationLabel(r)})))
 const metricLabels:Record<string,string>={queued:'等待发送',sent:'发送成功',failed:'发送失败',cancelled:'已取消',sending:'发送中'}
-const description=computed(()=>({rental_simulation:'用虚拟房东检查连续邮件往来、故障恢复及人工交接。',landlord_knowledge:'按房东查询回复原文、办公室条件及出处；历史测试邮件使用隔离存储。',rental_contacts:'登记经纪人、固定发件身份和关联参与人。',rental_work:'跟踪承诺、材料、费用决定、人工申请及真实成交结果。',rental_trial:'逐轮人工审核拟回复，记录模拟申请和结果；不发真实邮件。',rental_ops:'检查本地数据库、队列、心跳与备份，恢复副本先暂停自动任务。',rental_lab:'不发邮件，逐轮验证办公室条件和回复决策。',rental_applications:'核对租赁条件、费用与例外，由人工接手租赁申请。',dashboard:'集中查看邮件任务、业务状态与自动化运行情况。',quick_send:'创建发送任务，统一管理发件邮箱和收件范围。',jobs:'追踪每封邮件的投递进度与处理结果。',auto_reply_logs:'查看自动回复进度，管理会话与失败重试。',follow_up:'集中整理客户回信，查看问题、所需资料和可用信息。',follow_up_detail:'汇总同一客户的多封回信，保留每条信息的原文依据。',knowledge:'维护房源资料和客户邮箱索引。',reply_knowledge:'管理 AI 回复时使用的内部参考资料。',accounts:'管理发件账号、连接配置与绑定记录。',backups:'查看和下载已有的数据备份。',inbox:'查看客户邮件原文、附件与关联的我方发信。'}[page.value]||'管理邮件业务，保持工作有序。'))
+const description=computed(()=>({rental_simulation:'用虚拟房东检查连续邮件往来、故障恢复及自动申请推进。',landlord_knowledge:'按房东查询回复原文、办公室条件及出处；历史测试邮件使用隔离存储。',rental_contacts:'登记经纪人、固定发件身份和关联参与人。',rental_work:'按预设边界自动跟进、议价、处理材料并推进申请。',rental_trial:'逐轮人工审核拟回复，记录模拟申请和结果；不发真实邮件。',rental_ops:'检查本地数据库、队列、心跳与备份，恢复副本先暂停自动任务。',rental_lab:'不发邮件，逐轮验证办公室条件和回复决策。',rental_applications:'按预设条件自动议价、准备申请并跟踪真实回执。',dashboard:'集中查看邮件任务、业务状态与自动化运行情况。',quick_send:'创建发送任务，统一管理发件邮箱和收件范围。',jobs:'追踪每封邮件的投递进度与处理结果。',auto_reply_logs:'查看自动回复进度，管理会话与失败重试。',follow_up:'集中整理客户回信，查看问题、所需资料和可用信息。',follow_up_detail:'汇总同一客户的多封回信，保留每条信息的原文依据。',knowledge:'维护房源资料和客户邮箱索引。',reply_knowledge:'管理 AI 回复时使用的内部参考资料。',accounts:'管理发件账号、连接配置与绑定记录。',backups:'查看和下载已有的数据备份。',inbox:'查看客户邮件原文、附件与关联的我方发信。'}[page.value]||'管理邮件业务，保持工作有序。'))
 const pages=computed(()=>d.value.pages||d.value.page_count||(page.value==='reply_knowledge'?Math.max(1,Math.ceil((d.value.total||0)/50)):1))
 const paginatedPages=['jobs','auto_reply_logs','follow_up','knowledge','reply_knowledge','accounts']
 const pageTotal=computed(()=>Number(d.value.total??d.value.record_count??d.value.result_count??0))
@@ -92,11 +93,12 @@ onBeforeUnmount(()=>{clearInterval(timer);controller?.abort()})
  <DataTable :rows="d.jobs||[]" :columns="cols('id:ID,recipients:收件人,subject:主题,status:状态,scheduled_at:计划时间（UTC）')"/>
 </template>
 <LandlordKnowledge v-if="page==='landlord_knowledge'" :data="d" @submit="submit" @action="action" @navigate="(path,query)=>router.push({path,query})"/>
+<AutonomousOperations v-if="session.autonomous&&['rental_work','rental_applications'].includes(page)" :data="d" :page="page" @submit="submit"/>
 <LocalSimulation v-if="page==='rental_simulation'" :data="d" @submit="submit"/>
 <AccountDraft v-if="page==='account_draft'" :data="d" @submit="submit"/>
 <RentalTrial v-if="['rental_trial','rental_ops'].includes(page)" :page="page" :data="d" @submit="submit"/>
-<RentalOperations v-if="['rental_contacts','rental_work','rental_lab'].includes(page)" :page="page" :data="d" @submit="submit" @action="action"/>
-<template v-if="page==='rental_applications'">
+<RentalOperations v-if="['rental_contacts','rental_lab',...(!session.autonomous?['rental_work']:[])].includes(page)" :page="page" :data="d" @submit="submit" @action="action"/>
+<template v-if="page==='rental_applications'&&!session.autonomous">
  <el-alert title="条件符合的案件进入待申请；不支持服务或押付方案存在差异的案件先由人工判断。接手不代表已签约、付款或租房成功。" type="info" :closable="false" show-icon/>
  <el-empty v-if="!d.applications?.length" description="暂无待人工处理的租赁申请"/>
  <article v-for="c in d.applications||[]" :key="c.id" class="panel">

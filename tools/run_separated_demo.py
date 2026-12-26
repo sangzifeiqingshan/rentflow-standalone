@@ -37,6 +37,9 @@ def create_demo(instance_dir=None):
         import json
         with app.state.runtime.context():
             details={r['message_uid']:json.loads(r['result_json']) for r in get_db().execute('SELECT message_uid,result_json FROM inbox_sync_messages WHERE account_id=1')}
+    with app.state.runtime.context():
+        from email_system.rental_autonomy import migrate_system_handoffs
+        migrate_system_handoffs(app.state.runtime,get_db());get_db().commit()
     def inbox(app, account, before=None, uid=None, validity=None):
         if account['email_address']=='tenant@simulation.test':
             import json

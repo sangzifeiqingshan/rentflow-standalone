@@ -185,6 +185,11 @@ def delivered(db, account_id, thread_key, *, message_key=None, job_id=None):
     """Pause only after the corresponding acknowledgement actually sends."""
     rows = db.execute('SELECT * FROM rental_application_cases WHERE account_id=? AND thread_key=?',
                       (account_id, thread_key)).fetchall()
+    from .rental_autonomy import enabled as autonomous,delivered as auto_delivered
+    if autonomous():
+        for row in rows:
+            if message_key is not None:auto_delivered(db,row,message_key)
+        return
     for row in rows:
         if row['status'] not in HANDOFF_STATUSES:
             continue
@@ -234,6 +239,7 @@ def view(row):
         if data['status'] != 'application_in_progress':
             data['status'] = decision['status']
     data['plan'] = decision
+    data['automation']=decision.get('automation',{})
     data['requirements'] = [
         {'field': field, 'label': label, 'confirmed': field in state.get('facts', {}),
          'value': state.get('facts', {}).get(field, {}).get('value'),
@@ -263,6 +269,8 @@ def contact_cases(db, account_id, recipient):
 
 
 def application_queue(db):
+    from .rental_autonomy import enabled as autonomous
+    if autonomous():return [view(r) for r in db.execute("SELECT * FROM rental_application_cases WHERE outcome NOT IN ('leased','lost') ORDER BY updated_at DESC,id DESC")]
     rows = [view(row) for row in db.execute(
         "SELECT * FROM rental_application_cases WHERE status IN ('ready_for_application','review_required','application_in_progress') "
         'ORDER BY created_at,id').fetchall()]

@@ -51,7 +51,7 @@ def main():
     from email_system.mail_content import current_business_text
     from email_system.rentflow_agent.llm_client import OpenAICompatibleClient
     runtime=create_app({'TESTING':True,'START_WORKER':False,'DATABASE_URL':'','QUEUE_BACKEND':'thread',
-        'RENTAL_OPERATING_MODE':'live','RENTAL_WORKFLOW':'application','AUTO_REPLY_ENABLED':False,**config})
+        'RENTAL_OPERATING_MODE':'live','RENTAL_WORKFLOW':'application','AUTO_REPLY_ENABLED':False,'RENTAL_AUTONOMOUS_ENABLED':False,**config})
     client=OpenAICompatibleClient(config['LLM_BASE_URL'],config['LLM_API_KEY'],config['LLM_MODEL'],timeout=75,connect_retries=0)
     directory=ROOT/'artifacts/model-testing';directory.mkdir(parents=True,exist_ok=True)
     report={'model':config['LLM_MODEL'],'mail_sent':False,'business_database_used':False,'results':[],

@@ -21,6 +21,8 @@ def application_board(db,case):
     missing=set(decision['missing'])|set(decision.get('negotiation_fields',[]))|reask
     stages=[];stage_fields={};statuses={}
     for key,label,names in STAGES:
+        auto=case.get('automation',{})
+        if key=='application' and auto.get('active'):label='自动申请与签约'
         relevant=list(names)
         if key=='quote' and fields.get('deposit_one_pay_one',{}).get('value') is False:relevant.append('payment_terms_detail')
         if key=='rental_guarantee':
@@ -41,6 +43,7 @@ def application_board(db,case):
             status=('completed' if case.get('outcome') in {'submitted','leased'} else 'in_progress'
                     if case['status']=='application_in_progress' else 'handoff'
                     if case['status'] in {'ready_for_application','review_required'} else 'pending')
+            if auto.get('active'):status='in_progress' if auto.get('phase') in {'application_preparing','awaiting_application_configuration','application_sent','awaiting_contract'} else 'pending'
         else:status='completed' if case.get('outcome')=='leased' else 'failed' if case.get('outcome')=='lost' else 'pending'
         statuses[key]=status;stages.append({'stage':key,'label':label,'status':status})
     if case.get('outcome') in {'leased','lost'}:current='outcome'
@@ -58,7 +61,7 @@ def application_board(db,case):
         payload=json.loads(row['payload_json'])
         events.append({'id':row['id'],'event_type':row['kind'],'actor':row['actor'],'created_at':row['created_at'],
             'evidence':payload.get('note') or payload.get('filename') or '', 'new_status':payload.get('status','')})
-    return {'progress':{'conversation_key':case['conversation_key'],'case_id':str(case['id']),
+    result={'progress':{'conversation_key':case['conversation_key'],'case_id':str(case['id']),
         'account_id':case['account_id'],'recipient':case['recipient'],'property_id':case['office_reference'] or case['property_id'],
         'current_stage':current,'overall_status':case['outcome'] or case['status'],'progress_percent':percent,
         'next_item':current,'blocked_reason':'；'.join(case['review_reasons']),'updated_at':case['updated_at'],'statuses':{},'facts':{}},
@@ -69,3 +72,9 @@ def application_board(db,case):
             'outcome':[['实际结果',{'leased':'人工确认已租到','lost':'未成交','submitted':'已提交申请，尚未确认成交'}.get(case.get('outcome'),'尚未确认租到房子')],
                        ['结果依据',case.get('outcome_note') or '尚无人工结果记录']]},
         'description':'节点展示该办公室已保存的条件与人工进展；条件确认、文件收到、人工核验分别记录，实际成交由人工确认。'}
+    if case.get('automation',{}).get('active'):
+        auto=case['automation'];result['stage_definitions']=[[key,'自动申请与签约' if key=='application' else label] for key,label,_ in STAGES]
+        result['stage_summaries']['application']=[['执行方式','全自动，无人工审批或认领'],['当前步骤',auto['phase_label']],['下一步',auto['next_action']]]
+        result['stage_summaries']['outcome']=[['真实租赁结果','尚未收到完成租赁所需的可核验回执'],['说明','条件符合或申请信息已发出不代表签约、付款或交付完成']]
+        result['description']='系统自动补问、议价、推进申请并记录材料及接口结果；没有逐单人工审核节点。'
+    return result

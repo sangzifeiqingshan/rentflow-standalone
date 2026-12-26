@@ -3,6 +3,7 @@
 import email
 import hashlib
 import imaplib
+import httpx
 import json
 import poplib
 import re
@@ -551,6 +552,7 @@ def _handle_message(app, account, raw, message_id):
     decision = {}
     mail_attempt=False
     slow_error=None
+    slow_model_error=None
     try:
         decision = _rentflow_reply(app, db, aid, key, message_id, question)
         if decision["action"] == "handoff":
@@ -644,9 +646,22 @@ def _handle_message(app, account, raw, message_id):
             )
         elif mail_attempt:
             slow_error=exc
+        else:
+            from .rental_autonomy import enabled as autonomous
+            from .rentflow_agent.llm_client import LLMTemporaryError
+            if autonomous() and isinstance(exc,(LLMTemporaryError,httpx.TransportError)) and 'CERTIFICATE_VERIFY_FAILED' not in str(exc):
+                slow_model_error=exc
     success = status == "replied"
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     begin_write(db)
+    if slow_model_error is not None:
+        from random import SystemRandom
+        due=datetime.now(timezone.utc)+timedelta(seconds=SystemRandom().randint(1800,3600))
+        status='retrying';retries+=1;next_at=due.strftime('%Y-%m-%d %H:%M:%S')
+        error='模型或接口链路暂时故障，系统将在30～60分钟后自动继续；'+str(slow_model_error)[:250]
+        from .rental_workflow import task
+        task(db,f'model_retry:{aid}:{message_id}','model_retry',root=f'mail:{aid}:{key}',account=aid,recipient=peer,thread=key,due=due,note=error)
+        db.execute("UPDATE rental_tasks SET status='open',due_at=?,note=?,attempts=attempts+1 WHERE task_key=?",(next_at,error,f'model_retry:{aid}:{message_id}'))
     if slow_error is not None:
         from .mail_problems import schedule
         source=db.execute('SELECT id FROM auto_reply_messages WHERE account_id=? AND message_id=?',args).fetchone()
@@ -657,6 +672,7 @@ def _handle_message(app, account, raw, message_id):
         from .mail_problems import finish as finish_problem
         source=db.execute('SELECT id FROM auto_reply_messages WHERE account_id=? AND message_id=?',args).fetchone()
         finish_problem(db,'reply',source['id'])
+        db.execute("UPDATE rental_tasks SET status=?,note=? WHERE task_key=?",('done' if success else 'blocked','模型处理完成' if success else error,f'model_retry:{aid}:{message_id}'))
     finish(db, aid, owner, success or status == "uncertain")
     db.execute(
         """UPDATE auto_reply_messages SET status=?,error_message=?,retry_count=?,next_retry_at=?,

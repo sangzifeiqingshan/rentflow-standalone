@@ -34,9 +34,9 @@ def require_demo(app):
 
 
 @contextmanager
-def scope(app,account_id,raw,down=False):
+def scope(app,account_id,raw,down=False,profile=None):
     require_demo(app)
-    payload={'account_id':account_id,'extraction':copy.deepcopy(raw),'down':down,'outbox':[]}
+    payload={'account_id':account_id,'extraction':copy.deepcopy(raw),'down':down,'outbox':[],'profile':profile}
     token=_scope.set(payload)
     try:yield payload
     finally:_scope.reset(token)
@@ -48,6 +48,14 @@ def model_result():
     from .runtime import current_runtime
     require_demo(current_runtime)
     return copy.deepcopy(current['extraction'])
+
+
+def policy_override():
+    current=_scope.get()
+    if not current or not current.get('profile'):return {}
+    from .runtime import current_runtime
+    require_demo(current_runtime)
+    return {'company_profile':current['profile']}
 
 
 def capture(account,job):
@@ -66,7 +74,7 @@ def capture(account,job):
 
 
 @serialized
-def create(db,app,label):
+def create(db,app,label,with_profile=False):
     require_demo(app)
     label=str(label).strip()
     if not label or len(label)>150:raise ValueError('请填写演练名称，最多150字')
@@ -79,7 +87,9 @@ def create(db,app,label):
     ident=secrets.token_hex(10);peer='landlord-'+ident+'@simulation.test'
     from .rental_contacts import save_contact
     save_contact(db,peer,'演练：'+label,'America/New_York',account['id'],source='local_simulation')
-    db.execute('INSERT INTO local_simulation_runs(id,label,peer,account_id) VALUES(?,?,?,?)',(ident,label,peer,account['id']));db.commit()
+    db.execute('INSERT INTO local_simulation_runs(id,label,peer,account_id) VALUES(?,?,?,?)',(ident,label,peer,account['id']))
+    if with_profile:db.execute('INSERT INTO settings(key,value) VALUES(?,?)',('simulation_profile:'+ident,'[LOCAL SIMULATION ONLY] Synthetic Tenant B LLC. This is fictional application information for a local test, not a real company or application.'))
+    db.commit()
     return ident
 
 
@@ -116,7 +126,8 @@ def deliver(db,app,ident,scenario_name,key,down=False,retry=False):
         db.execute('INSERT INTO local_simulation_inputs(message_id,run_id,scenario,extraction_json) VALUES(?,?,?,?)',(message_id,ident,scenario_name,json.dumps(raw)))
     db.execute("UPDATE send_limits SET available_at=0,owner='' WHERE account_id=?",(account['id'],))
     db.commit()
-    with scope(app,account['id'],raw,down) as local:
+    profile=db.execute('SELECT value FROM settings WHERE key=?',('simulation_profile:'+ident,)).fetchone()
+    with scope(app,account['id'],raw,down,profile['value'] if profile else None) as local:
         _handle_message(app,account,wire,message_id)
     for output in local['outbox']:
         db.execute('''INSERT INTO local_simulation_outbox(run_id,message_id,parent_id,body,subject,recipient)

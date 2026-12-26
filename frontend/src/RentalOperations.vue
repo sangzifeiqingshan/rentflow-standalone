@@ -3,7 +3,8 @@ import {computed} from 'vue'
 import FormPanel,{type Field} from './FormPanel.vue'
 import DataTable from './DataTable.vue'
 import RentalApplication from './RentalApplication.vue'
-import {endpoint} from './api'
+import {endpoint,useSession} from './api'
+const session=useSession()
 const props=defineProps<{page:string,data:any}>()
 const emit=defineEmits<{submit:[path:string,data:FormData];action:[path:string,values:Record<string,any>]}>()
 const f=(name:string,label:string,type='text',value:any='',required=false):Field=>({name,label,type,value,required})
@@ -25,11 +26,11 @@ const labFields=computed<Field[]>(()=>[hidden('session_id',props.data.result?.se
 <template>
  <template v-if="page==='rental_contacts'">
   <el-alert title="先登记房东或经纪人邮箱即可，不要求先有地址。明确时区后，系统使用固定发件邮箱联系。" type="info" :closable="false"/>
-  <FormPanel title="新增 / 更新联系人" :fields="[f('email','联系邮箱','email','',true),f('label','姓名 / 备注'),f('timezone','IANA 时区，例如 America/Los_Angeles','text','',true),select('account_id','固定发件邮箱',[{value:'',label:'自动分配一个固定邮箱'},...accounts])]" @submit="emit('submit','/rental-contacts/save',$event)"/>
+  <FormPanel title="新增 / 更新联系人" :fields="[f('email','联系邮箱','email','',true),f('label','姓名 / 备注'),f('timezone','联系时区（留空按默认发送时区安排）','text','',!session.autonomous),select('account_id','固定发件邮箱',[{value:'',label:'自动分配一个固定邮箱'},...accounts])]" @submit="emit('submit','/rental-contacts/save',$event)"/>
   <details v-for="c in data.contacts||[]" :key="c.email" class="panel"><summary>{{c.label||c.email}} · {{c.email}} · {{c.timezone||'时区待配置'}} <b v-if="c.suppressed">已停止联系</b></summary><p>关联邮箱：{{c.aliases?.join('、')||'无'}} · 固定发件账号 {{c.owner_account_id||'待分配'}}</p><FormPanel :fields="[hidden('email',c.email),f('label','姓名 / 备注','text',c.label),f('timezone','联系人时区','text',c.timezone),select('account_id','固定发件邮箱',[{value:'',label:'保留现有分配'},...accounts],c.owner_account_id||'')]" @submit="emit('submit','/rental-contacts/save',$event)"/></details>
   <h2>待确认的新参与人</h2><p>仅凭邮件引用无法确认身份时保留原信，确认关联后才进入原会话。已明确抄送的参与人可自动关联。</p>
-  <article v-for="c in data.candidates||[]" :key="c.id" class="panel"><p><b>{{c.sender}}</b> → {{c.canonical}} · {{c.status}}</p><p>{{c.subject}}</p><pre>{{c.preview}}</pre><p>{{c.note}}</p><template v-if="c.status==='pending'"><el-button @click="emit('action',`/rental-contacts/candidates/${c.id}/approve`,{})">确认关联并交后台处理</el-button><el-button @click="emit('action',`/rental-contacts/candidates/${c.id}/reject`,{})">忽略此参与人</el-button></template></article>
-  <FormPanel title="停止 / 恢复联系" :fields="[select('scope','生效范围',scopeOptions,'contact'),f('target','目标（联系邮箱 / 会话 key / 办公室 key）','text','',true),select('action','操作',[{value:'stop',label:'停止联系'},{value:'resume',label:'人工确认解除停止；保留原会话暂停状态'}],'stop'),f('reason','处理依据','textarea','',true)]" @submit="emit('submit','/rental-contacts/suppression',$event)"/>
+  <article v-for="c in data.candidates||[]" :key="c.id" class="panel"><p><b>{{c.sender}}</b> → {{c.canonical}} · {{c.status}}</p><p>{{c.subject}}</p><pre>{{c.preview}}</pre><p>{{c.note}}</p><template v-if="c.status==='pending'&&!session.autonomous"><el-button @click="emit('action',`/rental-contacts/candidates/${c.id}/approve`,{})">确认关联并交后台处理</el-button><el-button @click="emit('action',`/rental-contacts/candidates/${c.id}/reject`,{})">忽略此参与人</el-button></template></article>
+  <FormPanel title="停止 / 恢复联系" :fields="[select('scope','生效范围',scopeOptions,'contact'),f('target','目标（联系邮箱 / 会话 key / 办公室 key）','text','',true),select('action','操作',[{value:'stop',label:'停止联系'},{value:'resume',label:'解除停止；保留显式暂停状态'}],'stop'),f('reason','处理依据','textarea','',true)]" @submit="emit('submit','/rental-contacts/suppression',$event)"/>
   <DataTable :rows="data.suppressions||[]" :columns="cols('scope:范围,target:目标,reason:依据,created_at:记录时间')"/>
  </template>
  <template v-if="page==='rental_work'">

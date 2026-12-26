@@ -14,6 +14,9 @@ import pytest
 def legacy_workflow_regressions(monkeypatch):
     """Historical tests keep their original rules; v1 application tests opt in explicitly."""
     monkeypatch.setenv('RENTAL_WORKFLOW', 'legacy')
+    # Retain coverage for the prior operator-managed workflow. Autonomous tests
+    # explicitly opt into the new default policy in their runtime configuration.
+    monkeypatch.setenv('RENTAL_AUTONOMOUS_ENABLED','false')
 
 
 @pytest.fixture(autouse=True)

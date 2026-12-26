@@ -15,7 +15,10 @@ def inquiry_settings(database):
     row = database.execute(
         "SELECT value FROM settings WHERE key='scheduled_inquiry_enabled'"
     ).fetchone()
-    return bool(row and row["value"] == "1"), 0
+    if row is None:
+        from .rental_autonomy import enabled
+        return enabled(),0
+    return row['value']=='1',0
 
 
 def _existing_openings(database):

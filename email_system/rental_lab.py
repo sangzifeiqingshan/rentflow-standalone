@@ -41,5 +41,5 @@ def readiness(app,db):
         {'name':'模型配置','status':'configured' if config.get('LLM_API_KEY') and config.get('LLM_BASE_URL') else 'missing','detail':'只检查是否配置，未验证真实响应质量'},
         {'name':'绑定邮箱','status':'configured' if db.execute('SELECT 1 FROM mail_accounts').fetchone() else 'missing','detail':'未发送测试信；请使用邮箱配置中的连接测试，再做自有邮箱收发验证'},
         {'name':'真实邮件进箱与回复','status':'unverified','detail':'需要自有测试邮箱完成收发、线程关联、附件和退订联调'},
-        {'name':'真实成交','status':'unverified','detail':'只以人工记录的实际成交结果统计，演示和条件齐全均不算成交'},
+        {'name':'真实成交','status':'unverified','detail':'只以可核验的签约、付款和交付结果统计，演示和条件齐全均不算成交'},
     ]

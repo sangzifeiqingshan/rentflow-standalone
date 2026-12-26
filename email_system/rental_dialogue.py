@@ -269,10 +269,13 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
         child['commitments']=scoped_metadata['commitments']
         decision=_adapt_plan(child,scoped_metadata)
         if control=='human':decision={**decision,'status':'review_required','next_fields':[],'review_reasons':decision['review_reasons']+[control_reason]}
+        from .rental_autonomy import enabled as autonomous,decide,outgoing_text
+        if autonomous():decision,_=decide(child,decision,scoped_metadata,message_key)
         child['last_asked_fields']=decision['next_fields'] if child.get('intent')=='business' else []
         child['last_negotiation_fields']=decision.get('negotiation_fields',[]) if child.get('intent')=='business' else []
         office['state']=child;office['decision']=decision;active=office_id;results.append((office_id,office,child,decision))
         body='' if control=='human' else _render(child,decision)
+        if autonomous():body=outgoing_text(child,decision,_render(child,decision))
         if body:bodies.append((ref,body))
         targets.extend({'office_id':office_id,'field':f,'negotiation':f in decision.get('negotiation_fields',[])} for f in child['last_asked_fields'])
     if not results:
@@ -293,8 +296,8 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
         and office.get('decision',plan(office['state']))['status'] in {'collecting','waiting_options'} for office_id,office in contexts.items())
     terminal=all(i[3]['status'] in {'ready_for_application','review_required'} for i in results) and not other_collecting
     return state,results,{'reply':reply,'active_plan':results[-1][3],
-        'handoff_after_send':bool(reply and terminal),'stop_contact':stop and metadata['stop_scope']!='office',
-        'metadata':metadata,'human_control':control=='human','clarification':any(i[3].get('clarification') for i in results)}
+        'handoff_after_send':bool(reply and terminal and not autonomous()),'stop_contact':stop and metadata['stop_scope']!='office',
+        'metadata':metadata,'human_control':control=='human' and not autonomous(),'clarification':any(i[3].get('clarification') for i in results)}
 
 
 DIALOGUE_EXTENSION='''

@@ -27,9 +27,11 @@ def task(db,key,kind,*,root='',case=None,account=None,recipient='',thread='',due
 
 
 def record_turn(app,db,root,message_key,state,output,inbound_id=None):
+    from .rental_autonomy import enabled as autonomous
     rows=db.execute('SELECT * FROM rental_application_cases WHERE root_key=? OR conversation_key=?',(root,root)).fetchall()
     # Any real incoming message supersedes a queued silence reminder.
     db.execute("UPDATE rental_tasks SET status='superseded',updated_at=CURRENT_TIMESTAMP WHERE root_key=? AND kind='no_reply' AND status IN ('open','queued','blocked')",(root,))
+    if autonomous():db.execute("UPDATE rental_tasks SET status='superseded',note='已收到新来信，按最新条件重新准备申请信息' WHERE root_key=? AND kind='auto_application' AND status IN ('open','queued','blocked')",(root,))
     metadata=output['metadata']
     if output.get('human_control') and rows:
         row=rows[0]
@@ -60,8 +62,10 @@ def record_turn(app,db,root,message_key,state,output,inbound_id=None):
         if child.get('intent')=='wait' and not child.get('commitments'):
             task(db,f'wait:{root}:{message_key}','promise',root=root,case=row['id'],recipient=row['recipient'],status='blocked',
                  note='对方要求等待，尚无明确再次联系时间；请人工明确期限后处理')
+            if autonomous():db.execute("UPDATE rental_tasks SET status='open',due_at=?,note='按默认48小时等待后自动跟进' WHERE task_key=?",(stamp(now_utc()+timedelta(hours=48)),f'wait:{root}:{message_key}'))
         for index,item in enumerate(child.get('commitments',[])):
             due=parse_due(item['evidence'],zone)
+            if autonomous() and not due:due=now_utc()+timedelta(hours=48)
             task(db,f"promise:{row['id']}:{message_key}:{index}",'promise',root=root,case=row['id'],account=row['account_id'],
                  recipient=row['recipient'],thread=row['thread_key'],due=due,status='open' if due else 'blocked',
                  note=item['evidence'] if due else '承诺时间或联系人时区待人工明确：'+item['evidence'],payload=item)
@@ -79,15 +83,21 @@ def record_turn(app,db,root,message_key,state,output,inbound_id=None):
                 def signature(value):
                     return sorted((str(i.get('scope')),i.get('amount'),str(i.get('currency')),str(i.get('unit','')).strip().casefold())
                                   for i in value.get('items',[]))
-                latest=db.execute("SELECT payload_json,status FROM rental_tasks WHERE case_id=? AND kind='fee_decision' AND task_key LIKE ? ORDER BY id DESC LIMIT 1",
+                latest=db.execute("SELECT payload_json,status FROM rental_tasks WHERE case_id=? AND kind IN ('fee_decision','auto_fee') AND task_key LIKE ? ORDER BY id DESC LIMIT 1",
                                   (row['id'],f"fee:{row['id']}:{field}:%")).fetchone()
                 if latest and latest['status'] not in {'superseded','cancelled'}:
                     old_quote=json.loads(latest['payload_json']).get('quote',{}).get('value',{})
                     if signature(old_quote)==signature(quote['value']):continue
                 prefix=f"fee:{row['id']}:{field}:"
-                db.execute("UPDATE rental_tasks SET status='superseded',note='对方报价已更新，旧决定不适用于新报价' WHERE case_id=? AND kind='fee_decision' AND task_key LIKE ? AND task_key<>? AND status IN ('open','blocked','done')",(row['id'],prefix+'%',prefix+quote.get('message_key','')))
-                task(db,f"fee:{row['id']}:{field}:{quote.get('message_key','')}",'fee_decision',root=root,case=row['id'],
-                     recipient=row['recipient'],note='已记录对方报价；我方尚未同意，需负责人决定',payload={'field':field,'quote':quote,'stage':'awaiting_our_decision'})
+                db.execute("UPDATE rental_tasks SET status='superseded',note='对方报价已更新，旧决定不适用于新报价' WHERE case_id=? AND kind IN ('fee_decision','auto_fee') AND task_key LIKE ? AND task_key<>? AND status IN ('open','blocked','done')",(row['id'],prefix+'%',prefix+quote.get('message_key','')))
+                if autonomous():
+                    accepted=field in child.get('automation',{}).get('accepted_service_quotes',{})
+                    task(db,f"fee:{row['id']}:{field}:{quote.get('message_key','')}",'auto_fee',root=root,case=row['id'],
+                         recipient=row['recipient'],status='done' if accepted else 'open',note='按预设上限自动接受报价' if accepted else '自动还价或澄清计费方式',
+                         payload={'field':field,'quote':quote,'stage':'auto_accepted' if accepted else 'auto_negotiating'})
+                else:
+                    task(db,f"fee:{row['id']}:{field}:{quote.get('message_key','')}",'fee_decision',root=root,case=row['id'],
+                         recipient=row['recipient'],note='已记录对方报价；我方尚未同意，需负责人决定',payload={'field':field,'quote':quote,'stage':'awaiting_our_decision'})
         if inbound_id and len(rows)==1:
             for attachment in db.execute("SELECT id,filename FROM external_attachments WHERE inbound_id=? AND direction='received'",(inbound_id,)):
                 db.execute("INSERT INTO rental_materials(case_id,material_type,status,attachment_id,filename,evidence) VALUES(?,'unclassified','received_unverified',?,?,?) ON CONFLICT(case_id,material_type,filename) DO UPDATE SET attachment_id=excluded.attachment_id,status='received_unverified',verified_by='',evidence=excluded.evidence,updated_at=CURRENT_TIMESTAMP",
@@ -117,10 +127,16 @@ def after_sent(app,db,account_id,thread_key,recipient,job_id=None):
     thread=db.execute('SELECT state FROM auto_reply_threads WHERE account_id=? AND thread_key=?',(account_id,thread_key)).fetchone()
     root=roots[0]['root_key'] if roots else f'mail:{account_id}:{thread_key}'
     if job_id:
+        application=db.execute("SELECT case_id FROM rental_tasks WHERE job_id=? AND kind='auto_application'",(job_id,)).fetchone()
+        if application:
+            from .rental_autonomy import delivered as auto_delivered
+            case=db.execute('SELECT * FROM rental_application_cases WHERE id=?',(application['case_id'],)).fetchone()
+            auto_delivered(db,case,case['last_message_key'])
         db.execute("UPDATE rental_tasks SET status='sent',updated_at=CURRENT_TIMESTAMP WHERE job_id=? AND status='queued'",(job_id,))
     if not thread or thread['state'] in {'paused','handoff'} or suppression(db,recipient,root):return
     latest=db.execute('SELECT result_json FROM rentflow_turns WHERE conversation_key=? ORDER BY version DESC LIMIT 1',(root,)).fetchone()
-    if latest and json.loads(latest['result_json']).get('application_status')=='waiting_options':return
+    from .rental_autonomy import enabled as autonomous
+    if latest and json.loads(latest['result_json']).get('application_status')=='waiting_options' and not autonomous():return
     offices=db.execute('SELECT status,outcome,conversation_key FROM rental_application_cases WHERE root_key=?',(root,)).fetchall()
     if offices and not any(o['status'] in {'collecting','not_suitable'} and o['outcome'] not in {'leased','lost'}
             and not suppression(db,recipient,root,o['conversation_key']) for o in offices):return
@@ -143,6 +159,15 @@ def guard_task(db,job):
     if not row:return
     from .rental_dispatch import SuppressedRentalContact
     if row['status']!='queued':raise SuppressedRentalContact('此跟进任务已撤销或被新来信替代')
+    if row['kind']=='auto_application':
+        from .rental_autonomy import application_payload
+        from .runtime import current_runtime
+        switch=db.execute("SELECT value FROM settings WHERE key='auto_reply_enabled'").fetchone()
+        if not (switch['value']=='1' if switch else current_runtime.config.get('AUTO_REPLY_ENABLED')):raise SuppressedRentalContact('自动沟通已暂停，不发送申请信息')
+        case=db.execute('SELECT * FROM rental_application_cases WHERE id=?',(row['case_id'],)).fetchone()
+        current=application_payload(db,case) if case else None;previous=json.loads(row['payload_json'])
+        if not current or current['profile_hash']!=previous['profile_hash'] or current['source_message_key']!=previous['source_message_key']:
+            raise SuppressedRentalContact('申请条件或资料已更新，取消旧申请信息任务')
     if row['kind']=='no_reply':
         switch=db.execute("SELECT value FROM settings WHERE key='rental_followup_enabled'").fetchone()
         if switch and switch['value']=='0':raise SuppressedRentalContact('自动跟进已暂停')
@@ -152,7 +177,7 @@ def guard_task(db,job):
 
 def queue_task(app,db,row,now=None):
     now=now or now_utc()
-    if row['kind'] not in {'no_reply','return_question'}:raise ValueError('此任务为人工处理事项，不会自动发邮件')
+    if row['kind'] not in {'no_reply','return_question','auto_application'}:raise ValueError('该事项不属于自动邮件任务')
     thread=db.execute('SELECT * FROM auto_reply_threads WHERE account_id=? AND thread_key=?',(row['account_id'],row['thread_key'])).fetchone()
     if not thread or thread['state'] in {'paused','handoff'} or suppression(db,row['recipient'],row['root_key']):return False
     from .rental_dispatch import contact_zone
@@ -164,7 +189,16 @@ def queue_task(app,db,row,now=None):
         db.execute("UPDATE rental_tasks SET status='blocked',note='需明确联系人时区后才能发送跟进' WHERE id=?",(row['id'],));return False
     start,end=working_hours_config(app.config)
     due=next_working_window(zone,now,start,end,weekdays_only=True)
-    if row['kind']=='return_question':
+    if row['kind']=='auto_application':
+        from .rental_autonomy import application_payload
+        switch=db.execute("SELECT value FROM settings WHERE key='auto_reply_enabled'").fetchone()
+        if not (switch['value']=='1' if switch else app.config.get('AUTO_REPLY_ENABLED')):return False
+        case=db.execute('SELECT * FROM rental_application_cases WHERE id=?',(row['case_id'],)).fetchone()
+        payload=application_payload(db,case) if case else None
+        if not payload:return False
+        body=payload['reply']
+        db.execute('UPDATE rental_application_cases SET state_json=?,plan_json=? WHERE id=?',(json.dumps(payload['state'],ensure_ascii=False),json.dumps(payload['decision'],ensure_ascii=False),case['id']))
+    elif row['kind']=='return_question':
         payload=json.loads(row['payload_json']);questions=[QUESTIONS[f] for f in payload['fields']]
         if payload.get('request_lower_fee'):
             questions=['Could you offer a lower fee for '+('the requested filming' if f=='video_fee' else 'receiving letters and sending photos')+'? Please confirm the exact scope, amount, currency and billing basis of any revised quote. We have not accepted additional charges.' for f in payload['fields']]
@@ -201,9 +235,11 @@ def tick(app):
     with app.context():
         db=get_db();begin_write(db);count=0
         try:
+            from .rental_autonomy import schedule_applications
+            schedule_applications(app,db)
             setting=db.execute("SELECT value FROM settings WHERE key='rental_followup_enabled'").fetchone()
             enabled_followup=setting['value']=='1' if setting else app.config.get('RENTAL_FOLLOWUP_ENABLED',False)
-            for row in db.execute("SELECT * FROM rental_tasks WHERE status='open' AND due_at<=? AND kind IN ('no_reply','return_question') ORDER BY id LIMIT 50",(stamp(),)).fetchall():
+            for row in db.execute("SELECT * FROM rental_tasks WHERE status='open' AND due_at<=? AND kind IN ('no_reply','return_question','auto_application') ORDER BY id LIMIT 50",(stamp(),)).fetchall():
                 if row['kind']=='no_reply' and not enabled_followup:continue
                 if row['attempts']>=row['max_attempts']:
                     db.execute("UPDATE rental_tasks SET status='exhausted' WHERE id=?",(row['id'],));continue
@@ -292,7 +328,8 @@ def workboard(db):
     tasks=[dict(row) for row in db.execute('SELECT * FROM rental_tasks ORDER BY CASE WHEN status IN (\'open\',\'blocked\') THEN 0 ELSE 1 END,due_at,id DESC LIMIT 300')]
     for row in tasks:
         row['payload']=json.loads(row.pop('payload_json'));row['overdue']=row['status']=='open' and row['due_at']<stamp()
-    return {'cases':cases,'tasks':tasks,'materials':[dict(row) for row in db.execute('SELECT * FROM rental_materials ORDER BY id DESC LIMIT 300')],
+    from .rental_autonomy import policy
+    return {'autonomy_policy':policy(db),'cases':cases,'tasks':tasks,'materials':[dict(row) for row in db.execute('SELECT * FROM rental_materials ORDER BY id DESC LIMIT 300')],
         'attachments':[dict(row) for row in db.execute("SELECT a.id,a.filename,a.inbound_id,i.sender,i.thread_key FROM external_attachments a JOIN external_inbound i ON i.id=a.inbound_id WHERE a.direction='received' AND a.data IS NOT NULL ORDER BY a.id DESC LIMIT 100")],
         'events':[dict(row) for row in db.execute('SELECT id,case_id,root_key,kind,actor,payload_json,created_at FROM rental_events ORDER BY id DESC LIMIT 100')],
         'counts':{'contacts':db.execute('SELECT COUNT(DISTINCT recipient) AS n FROM rental_application_cases').fetchone()['n'],

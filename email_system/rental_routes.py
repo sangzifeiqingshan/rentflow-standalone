@@ -42,7 +42,7 @@ def rental_simulation_action(action):
     db=get_db()
     try:
         local_simulation.require_demo(current_runtime)
-        if action=='new':ident=local_simulation.create(db,current_runtime,request.form.get('label',''))
+        if action=='new':ident=local_simulation.create(db,current_runtime,request.form.get('label',''),request.form.get('with_profile')=='1')
         elif action in {'receive','retry'}:
             ident=request.form.get('run_id','')
             local_simulation.deliver(db,current_runtime,ident,request.form.get('scenario',''),request.form.get('client_key',''),request.form.get('down')=='1',action=='retry')
@@ -115,6 +115,8 @@ def _trial_page(ident=''):
 @http_endpoint
 @login_required
 def rental_trial_page():
+    from .rental_autonomy import enabled
+    if enabled():return redirect('/rental-simulation')
     return _trial_page(request.args.get('run_id',''))
 
 
@@ -131,6 +133,8 @@ def rental_trial_new():
 @http_endpoint
 @login_required
 def rental_trial_action(ident,action):
+    from .rental_autonomy import enabled
+    if enabled():return jsonify(error='逐轮人工审核模式已停用，请使用完整自动收发演练'),400
     from . import rental_trial
     from .rental_preferences import load_preferences
     try:
@@ -230,6 +234,14 @@ def rental_work_page():
     setting=db.execute("SELECT value FROM settings WHERE key='rental_followup_enabled'").fetchone()
     data['followup_enabled']=setting['value']=='1' if setting else bool(current_runtime.config.get('RENTAL_FOLLOWUP_ENABLED'))
     return render_page('rental_work.html',**data)
+
+
+@router.post('/rental-work/autonomy-policy')
+@http_endpoint
+@login_required
+def rental_autonomy_policy_save():
+    from .rental_autonomy import save_policy
+    return mutate(lambda db:save_policy(db,request.form))
 
 
 @router.post('/rental-work/preferences')

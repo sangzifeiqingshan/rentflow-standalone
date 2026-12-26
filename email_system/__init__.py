@@ -80,6 +80,7 @@ def create_app(test_config=None):
         MAIL_MAX_RETRIES=int(os.getenv("MAIL_MAX_RETRIES", "3")),
         MAIL_RETRY_BACKOFF_SECONDS=int(os.getenv("MAIL_RETRY_BACKOFF_SECONDS", "10")),
         MAIL_PROBLEM_RETRY_ENABLED=os.getenv('MAIL_PROBLEM_RETRY_ENABLED','true').lower() in ('1','true','yes','on'),
+        RENTAL_AUTONOMOUS_ENABLED=os.getenv('RENTAL_AUTONOMOUS_ENABLED','true').lower() in ('1','true','yes','on'),
         MAIL_SEND_CONCURRENCY=int(os.getenv("MAIL_SEND_CONCURRENCY", "4")),
         SMTP_REUSE_SECONDS=max(0, int(os.getenv("SMTP_REUSE_SECONDS", "60"))),
         BACKUP_KEEP_DAYS=max(1, int(os.getenv("BACKUP_KEEP_DAYS", "14"))),
@@ -103,8 +104,8 @@ def create_app(test_config=None):
         RENTAL_TRIAL_DATABASE=os.getenv('RENTAL_TRIAL_DATABASE',''),
         MAIL_TEST_MODE=os.getenv('MAIL_TEST_MODE','false').lower() in {'1','true','yes','on'},
         MAIL_TEST_ALLOWLIST=os.getenv('MAIL_TEST_ALLOWLIST',''),
-        RENTAL_CONTACT_DEFAULT_TIMEZONE=os.getenv('RENTAL_CONTACT_DEFAULT_TIMEZONE',''),
-        RENTAL_FOLLOWUP_ENABLED=os.getenv('RENTAL_FOLLOWUP_ENABLED','false').lower() in {'1','true','yes'},
+        RENTAL_CONTACT_DEFAULT_TIMEZONE=os.getenv('RENTAL_CONTACT_DEFAULT_TIMEZONE','America/New_York' if os.getenv('RENTAL_AUTONOMOUS_ENABLED','true').lower() in ('1','true','yes','on') else ''),
+        RENTAL_FOLLOWUP_ENABLED=os.getenv('RENTAL_FOLLOWUP_ENABLED',os.getenv('RENTAL_AUTONOMOUS_ENABLED','true')).lower() in {'1','true','yes'},
         LANDLORD_TEST_DATABASE=os.getenv('LANDLORD_TEST_DATABASE',''),
         RENTAL_FOLLOWUP_HOURS=max(1,int(os.getenv('RENTAL_FOLLOWUP_HOURS','48'))),
         RENTAL_FOLLOWUP_MAX_ATTEMPTS=max(0,min(5,int(os.getenv('RENTAL_FOLLOWUP_MAX_ATTEMPTS','2')))),
@@ -164,6 +165,9 @@ def create_app(test_config=None):
     with app.context():
         if not app.config.get("SKIP_INIT_DB"):
             db.init_db()
+            if app.config.get('RENTAL_AUTONOMOUS_ENABLED') and app.config.get('RENTAL_OPERATING_MODE')!='recovery':
+                from .rental_autonomy import migrate_system_handoffs
+                migrate_system_handoffs(app,db.get_db());db.get_db().commit()
 
     if app.config.get("START_WORKER") and app.config.get("QUEUE_BACKEND") == "thread":
         worker = MailWorker(app)

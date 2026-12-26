@@ -8,7 +8,7 @@ const showDetails=ref(false)
 const selectedStage=ref('')
 const legacyStages=[['quote','报价'],['rental_guarantee','出租 / 担保'],['bills','账单'],['video','房屋视频'],['door_sign','门口视频'],['payment','付款'],['receipt','回执']]
 const stages=computed(()=>props.data?.stage_definitions||legacyStages)
-const states:Record<string,string>={pending:'待处理',promised:'对方已承诺',requested:'已请求',in_progress:'处理中',waiting_customer:'等待客户回复',received:'已收到',completed:'已完成',not_required:'无需提供',blocked:'受阻',handoff:'人工处理',active:'进行中',waiting:'等待中',failed:'失败',unknown:'待同步',collecting:'自动沟通中',ready_for_application:'条件已确认，待人工申请',review_required:'存在例外，待人工判断',application_in_progress:'人工申请中',waiting_options:'等待替代办公室',not_suitable:'该办公室不合适',withdrawn:'已停止联系',submitted:'已提交申请',leased:'人工确认已租到',lost:'未成交'}
+const states:Record<string,string>={pending:'待处理',promised:'对方已承诺',requested:'已请求',in_progress:'处理中',waiting_customer:'等待客户回复',received:'已收到',completed:'已完成',not_required:'无需提供',blocked:'受阻',handoff:'会话已暂停',active:'进行中',waiting:'等待中',failed:'失败',unknown:'待同步',collecting:'自动沟通中',ready_for_application:'条件已确认，待推进申请',review_required:'存在例外，继续协商',application_in_progress:'申请处理中',waiting_options:'等待替代办公室',not_suitable:'该办公室不合适',withdrawn:'已停止联系',submitted:'已提交申请',leased:'已记录租赁完成',lost:'未成交'}
 const stageLabel=(stage:{key:string,status:string})=>props.data?.stage_definitions&&['quote','rental_guarantee','bills','video','door_sign','services'].includes(stage.key)&&stage.status==='completed'?'条件已确认':label(stage.status)
 const items:Record<string,string>={quote:'报价',rental:'出租确认',guarantee:'担保方案',bills:'账单',video:'房屋视频',door_sign_video:'门口视频',tip_bills:'账单补偿',tip_video:'视频补偿',payment:'付款',payment_receipt:'付款回执'}
 const artifactNames:Record<string,string>={interior_video:'室内实况视频',exterior_video:'室外实况视频',company_sign_outdoor:'室外公司名视频',water_bill:'水账单',electricity_bill:'电账单',utility_bill:'水电账单',internet_bill:'网费账单',garbage_bill:'垃圾账单',video:'房屋视频',door_sign_video:'门口视频',payment_receipt:'付款回执'}
@@ -75,7 +75,7 @@ watch(()=>props.data?.progress?.conversation_key,()=>{showDetails.value=false;se
   <section v-if="stageDetail" class="rental-node-detail" aria-label="阶段详情">
    <h3>{{stageDetail.label}} · {{stageLabel(stageDetail)}}</h3>
    <p v-for="[name,value] in data?.stage_summaries?.[stageDetail.key]||[]" :key="name"><b>{{name}}</b>：{{value}}</p>
-   <div v-for="field in nodeFields" :key="field.field" class="rental-flow-field"><b>{{field.label}}</b>：{{field.display}}<el-tag v-if="field.pending_confirmation" type="warning" size="small">人工要求再次确认</el-tag><el-tag v-if="field.conflict" type="danger" size="small">需澄清</el-tag><details v-if="field.evidence"><summary>查看回复原话</summary><pre>{{field.evidence}}</pre></details></div>
+   <div v-for="field in nodeFields" :key="field.field" class="rental-flow-field"><b>{{field.label}}</b>：{{field.display}}<el-tag v-if="field.pending_confirmation" type="warning" size="small">需再次确认</el-tag><el-tag v-if="field.conflict" type="danger" size="small">需澄清</el-tag><details v-if="field.evidence"><summary>查看回复原话</summary><pre>{{field.evidence}}</pre></details></div>
    <ul v-if="stageStatuses.length || stageFacts.length">
     <li v-for="entry in stageStatuses" :key="entry.item">{{items[entry.item]}}：{{label(entry.status)}}</li>
     <li v-for="[name,value] in stageFacts" :key="name">{{name}}：{{value}}</li>

@@ -32,11 +32,14 @@ def scenario(name):
         ('door_sign_video',True,'We can print your company name as a sign outside at the entrance and record an outdoor video.'),
         ('mail_receiving',True,'We can receive company letters.'),('mail_photo',True,'We can photograph received letters and send the photos.'),
         ('sublease_allowed',True,'A permitted sublease is available.')])
-    if name=='fees':
-        video='All indoor, outdoor and outdoor company-name filming costs USD 150 one time.'
+    if name in {'fees','fees_accepted'}:
+        amount=150 if name=='fees' else 80
+        video=('Our revised offer: ' if name=='fees_accepted' else '')+f'All indoor, outdoor and outdoor company-name filming costs USD {amount} one time.'
         mail='Receiving letters and sending photos costs USD 20 per month.'
-        return fields([('video_fee',{'items':[{'scope':'all','amount':150,'currency':'USD','unit':'one time','quote':video}]},video),
+        body,raw=fields([('video_fee',{'items':[{'scope':'all','amount':amount,'currency':'USD','unit':'one time','quote':video}]},video),
                        ('mail_fee',{'items':[{'scope':'both','amount':20,'currency':'USD','unit':'per month','quote':mail}]},mail)])
+        if name=='fees_accepted':raw['updates'][0]['correction']=True
+        return body,raw
     text={'phone':'Please call me to discuss the office.','stop':'Please do not contact us again.',
           'conditional':'Full separate water bills are available only after application approval.'}.get(name)
     if text:return text,{'intent':'business','updates':[],'questions':[]}
@@ -46,4 +49,5 @@ def scenario(name):
 SCENARIOS=[{'value':name,'label':label} for name,label in [
     ('questions','询问我方地区、面积、看房时间'),('qualification','补充商业、独立办公、水电与月租条件'),
     ('services','补充视频、收信与租赁形式'),('fees','提供视频及收信报价（未自动同意）'),
+    ('fees_accepted','同意协商后的视频80美元、收信拍照20美元/月'),
     ('conditional','要求先申请才能提供账单'),('no_options','暂时无办公室，继续争取后续推荐'),('alternate_office','经纪人改推另一间办公室（不继承旧条件）'),('phone','请求电话转人工'),('stop','要求停止联系')]]
