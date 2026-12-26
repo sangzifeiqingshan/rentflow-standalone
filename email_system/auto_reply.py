@@ -546,6 +546,8 @@ def _handle_message(app, account, raw, message_id):
     status, error, next_at = "ignored", "会话或账号已变更", None
     no_reply = completed = False
     decision = {}
+    mail_attempt=False
+    slow_error=None
     try:
         decision = _rentflow_reply(app, db, aid, key, message_id, question)
         if decision["action"] == "handoff":
@@ -595,6 +597,7 @@ def _handle_message(app, account, raw, message_id):
                 (body, outbound, json.dumps(decision, ensure_ascii=False), *args),
             )
             db.commit()
+            mail_attempt=True
             send_job(
                 account,
                 {
@@ -636,9 +639,21 @@ def _handle_message(app, account, raw, message_id):
             next_at = (datetime.now(timezone.utc) + timedelta(seconds=delay)).strftime(
                 "%Y-%m-%d %H:%M:%S"
             )
+        elif mail_attempt:
+            slow_error=exc
     success = status == "replied"
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     begin_write(db)
+    if slow_error is not None:
+        from .mail_problems import schedule
+        source=db.execute('SELECT id FROM auto_reply_messages WHERE account_id=? AND message_id=?',args).fetchone()
+        slow=schedule(app,db,'reply',source['id'],slow_error)
+        if slow:
+            next_at,error=slow;status='retrying';retries+=1
+    if status!='retrying':
+        from .mail_problems import finish as finish_problem
+        source=db.execute('SELECT id FROM auto_reply_messages WHERE account_id=? AND message_id=?',args).fetchone()
+        finish_problem(db,'reply',source['id'])
     finish(db, aid, owner, success or status == "uncertain")
     db.execute(
         """UPDATE auto_reply_messages SET status=?,error_message=?,retry_count=?,next_retry_at=?,

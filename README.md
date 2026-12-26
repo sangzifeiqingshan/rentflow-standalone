@@ -95,3 +95,5 @@ pnpm --dir frontend build
 - [P0离线验收进度](docs/P0离线验收进度.md)
 - [P1开发与验收进度](docs/P1验收进度.md)
 - [租赁需求与流程](docs/RENTAL_REQUIREMENTS.md)
+
+临时邮件故障先快速重试3次，之后进入30～60分钟慢速重发的问题队列，支持重启后继续。查看[问题队列说明](docs/MAIL_PROBLEM_QUEUE.md)。

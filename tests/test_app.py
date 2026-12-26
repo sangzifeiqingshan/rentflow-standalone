@@ -270,6 +270,7 @@ def test_worker_sends_due_job(app, monkeypatch):
 def test_delivery_retry_stops_after_three_retries(app, monkeypatch):
     """首次发送加三次重试后必须停止，避免无限重试。"""
     app.config["MAIL_MIN_INTERVAL_PER_ACCOUNT_SECONDS"] = 0
+    app.config['MAIL_PROBLEM_RETRY_ENABLED']=False  # Explicit quick-retry-only policy.
     calls = []
     def fail(account, job):
         calls.append(job["attempts"])
@@ -294,6 +295,38 @@ def test_delivery_retry_stops_after_three_retries(app, monkeypatch):
     assert process_one(app) is False
     with app.context():
         assert get_db().execute("SELECT status FROM mail_jobs").fetchone()[0] == "failed"
+
+
+@pytest.mark.parametrize('final_error',[None,mailer.PermanentDeliveryError('550 rejected'),mailer.DeliveryUncertain('submission unknown')])
+def test_delivery_enters_durable_slow_queue_then_recovers(app,monkeypatch,final_error):
+    from email_system.mail_problems import pending
+    app.config.update(MAIL_MIN_INTERVAL_PER_ACCOUNT_SECONDS=0,MAIL_PROBLEM_RETRY_ENABLED=True)
+    transport=Mock(side_effect=ConnectionError('SMTP temporarily unavailable'))
+    monkeypatch.setattr('email_system.worker.send_job',transport)
+    with app.context():
+        db=get_db()
+        account=db.execute("INSERT INTO mail_accounts(label,email_address,smtp_host,smtp_port,security,username,encrypted_password) VALUES('test','s@example.com','smtp.example.com',465,'ssl','s@example.com','test')").lastrowid
+        db.execute("INSERT INTO mail_jobs(account_id,recipients,subject,body,scheduled_at) VALUES(?,'r@example.com','test','test','2000-01-01 00:00:00')",(account,));db.commit()
+    for number in range(1,6):
+        before=datetime.now(timezone.utc)
+        assert process_one(app)
+        with app.context():
+            db=get_db();job=db.execute('SELECT * FROM mail_jobs').fetchone()
+            delay=(datetime.fromisoformat(job['scheduled_at']).replace(tzinfo=timezone.utc)-before).total_seconds()
+            assert job['status']=='queued'
+            if number<=3:assert number*10-2<=delay<=number*10+2
+            else:
+                assert 1798<=delay<=3601
+                assert len(pending(db))==1
+                assert pending(db)[0]['slow_attempts']==number-3
+        assert not process_one(app)  # No spin or early resend, even after reopening DB.
+        with app.context():
+            db=get_db();db.execute("UPDATE mail_jobs SET scheduled_at='2000-01-01 00:00:00'");db.commit()
+    transport.side_effect=final_error
+    assert process_one(app) and not process_one(app)
+    with app.context():
+        assert not pending(get_db())
+        assert get_db().execute('SELECT status FROM mail_problem_queue').fetchone()[0]=='finished'
 
 
 def test_auto_reply_final_retry_can_succeed(app, monkeypatch):

@@ -24,6 +24,7 @@ const sample=JSON.stringify({intent:'business',updates:[],questions:[]},null,2)
   <el-alert :title="'当前模式：'+(modes[data.mode]||data.mode)" :type="data.external_automation_enabled?'info':'success'" :closable="false"/>
   <p>本地演练与恢复核对模式下，真实邮件收发、模型和对外通知暂停。数据库、队列连接及心跳单独检查。</p>
   <DataTable :rows="checks" :columns="cols('name:检查项,status_label:结果,detail:说明')"/>
+  <article class="panel"><h2>邮件问题队列</h2><p>临时故障先按10秒、20秒、30秒重试；仍失败的邮件每隔30～60分钟重试一次。时间为UTC。永久拒收及投递结果不确定的邮件不进入自动重发。</p><DataTable :rows="data.mail_problems||[]" :columns="cols('kind:任务类型,source_id:原任务编号,next_retry_at:下次重试（UTC）,slow_attempts:慢速排程次数,last_error:故障原因')"/><p v-if="!data.mail_problems?.length">当前没有等待慢速重试的邮件。</p></article>
   <article class="panel"><h2>备份与恢复</h2><p>{{health[data.backup?.status]||data.backup?.status}} · {{data.backup?.detail}}</p><p>恢复工具只写全新目录，校验文件及数据库后进入恢复核对模式。旧邮件任务隔离，旧Redis队列不自动回放。恢复副本可独立登录检查。</p><p>测试知识库和本地试运行分别存储；模拟申请与成交不计入正式结果。</p></article>
   <p><RouterLink to="/rental-trial">进入本地试运行</RouterLink> · <RouterLink to="/rental-work">返回跟进工作台</RouterLink></p>
  </template>

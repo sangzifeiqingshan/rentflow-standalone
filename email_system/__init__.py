@@ -79,6 +79,7 @@ def create_app(test_config=None):
         MAIL_SEND_INTERVAL_SECONDS=float(os.getenv("MAIL_SEND_INTERVAL_SECONDS", "2")),
         MAIL_MAX_RETRIES=int(os.getenv("MAIL_MAX_RETRIES", "3")),
         MAIL_RETRY_BACKOFF_SECONDS=int(os.getenv("MAIL_RETRY_BACKOFF_SECONDS", "10")),
+        MAIL_PROBLEM_RETRY_ENABLED=os.getenv('MAIL_PROBLEM_RETRY_ENABLED','true').lower() in ('1','true','yes','on'),
         MAIL_SEND_CONCURRENCY=int(os.getenv("MAIL_SEND_CONCURRENCY", "4")),
         SMTP_REUSE_SECONDS=max(0, int(os.getenv("SMTP_REUSE_SECONDS", "60"))),
         BACKUP_KEEP_DAYS=max(1, int(os.getenv("BACKUP_KEEP_DAYS", "14"))),

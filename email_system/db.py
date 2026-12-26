@@ -214,6 +214,18 @@ CREATE TABLE IF NOT EXISTS mail_jobs (
 
 CREATE INDEX IF NOT EXISTS idx_jobs_due ON mail_jobs(status, scheduled_at);
 
+CREATE TABLE IF NOT EXISTS mail_problem_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK(kind IN ('job','reply')),
+    source_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    next_retry_at TEXT NOT NULL,
+    last_error TEXT NOT NULL DEFAULT '',
+    slow_attempts INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(kind,source_id)
+);
+
 CREATE TABLE IF NOT EXISTS inbox_summaries (
     account_id INTEGER NOT NULL REFERENCES mail_accounts(id) ON DELETE CASCADE,
     uid_validity BIGINT NOT NULL,

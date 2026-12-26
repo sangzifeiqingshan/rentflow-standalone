@@ -357,10 +357,15 @@ def process_one(app):
                     (retry_at, f"第 {job['attempts']} 次发送失败，将自动重试：{message}", job["id"]),
                 )
             else:
-                database.execute(
-                    "UPDATE mail_jobs SET status='failed', failed_at=CURRENT_TIMESTAMP, error_message=? WHERE id=?",
-                    (f"已达到最大重试次数：{message}", job["id"]),
-                )
+                from .mail_problems import schedule
+                slow=schedule(app,database,'job',job['id'],exc)
+                if slow:
+                    database.execute("UPDATE mail_jobs SET status='queued',scheduled_at=?,error_message=? WHERE id=?",(*slow,job['id']))
+                else:
+                    database.execute(
+                        "UPDATE mail_jobs SET status='failed', failed_at=CURRENT_TIMESTAMP, error_message=? WHERE id=?",
+                        (f"已达到最大重试次数：{message}", job["id"]),
+                    )
         else:
             database.execute(
                 "UPDATE mail_jobs SET status='sent', sent_at=?, outbound_id=?, error_message='' WHERE id=?",
@@ -400,6 +405,10 @@ def process_one(app):
         if uncertain:
             database.execute("UPDATE rental_tasks SET status='uncertain',note='SMTP投递结果待确认，禁止自动重发' WHERE job_id=?",(job['id'],))
         finish_outreach(database, job, sent_successfully, uncertain)
+        current_status=database.execute('SELECT status FROM mail_jobs WHERE id=?',(job['id'],)).fetchone()['status']
+        if current_status in ('sent','failed','cancelled'):
+            from .mail_problems import finish as finish_problem
+            finish_problem(database,'job',job['id'])
         database.commit()
         if sent_successfully:
             # 通知失败不能回滚或标记已经成功发送的邮件。

@@ -37,5 +37,6 @@ def diagnostics(app,db):
     counts={}
     for table,key in [('mail_jobs','mail_jobs'),('rental_application_cases','offices')]:
         counts[key]=db.execute(f'SELECT COUNT(*) n FROM {table}').fetchone()['n']
-    return {'mode':mode(app.config),'external_automation_enabled':mode(app.config)=='live','checks':checks,'backup':backup,
+    from .mail_problems import pending
+    return {'mail_problems':pending(db),'mode':mode(app.config),'external_automation_enabled':mode(app.config)=='live','checks':checks,'backup':backup,
             'counts':counts,'restoration_requires_new_directory':True,'trial_results_are_not_business_outcomes':True}

@@ -31,6 +31,7 @@ def retry_client(app):
 def test_manual_retry_grants_one_round_and_double_click_does_not_duplicate(system, monkeypatch, failure):
     from email_system.rentflow_agent.llm_client import LLMTemporaryError
     app, account, sent, model = system
+    app.config['MAIL_PROBLEM_RETRY_ENABLED']=False  # Test the manual recovery policy.
     app.config['MAIL_MAX_RETRIES'] = 0
     original_send = auto_reply.send_job
     if failure == 'smtp':
@@ -373,6 +374,38 @@ def test_registered_mail_without_old_thread_replies_once_from_receiving_account(
     assert sent[0][1]["In-Reply-To"] == "<incoming-1@example.com>"
     assert receive(app, account, 1) == 0
     assert len(sent) == 1 and model.call_count == 1
+
+
+@pytest.mark.parametrize('final_state',['success','permanent','uncertain'])
+def test_auto_reply_slow_problem_queue_waits_and_recovers_once(system,monkeypatch,final_state):
+    from datetime import datetime,timezone
+    from email_system.mail_problems import pending
+    app,account,sent,model=system
+    original=auto_reply.send_job
+    transport=Mock(side_effect=ConnectionError('SMTP connection temporarily down'))
+    monkeypatch.setattr(auto_reply,'send_job',transport)
+    receive(app,account,10001)
+    for _ in range(4):
+        with app.context():
+            db=get_db();db.execute("UPDATE auto_reply_messages SET next_retry_at='2000-01-01 00:00:00'");db.commit()
+            auto_reply._retry_due_messages(app,account)
+    with app.context():
+        db=get_db();row=db.execute('SELECT * FROM auto_reply_messages').fetchone()
+        delay=(datetime.fromisoformat(row['next_retry_at']).replace(tzinfo=timezone.utc)-datetime.now(timezone.utc)).total_seconds()
+        assert row['status']=='retrying' and 1795<=delay<=3600
+        assert pending(db)[0]['slow_attempts']==2
+        calls=transport.call_count
+        auto_reply._retry_due_messages(app,account)
+        assert transport.call_count==calls
+        db.execute("UPDATE auto_reply_messages SET next_retry_at='2000-01-01 00:00:00'");db.commit()
+    from email_system.mailer import PermanentDeliveryError,DeliveryUncertain
+    errors={'permanent':PermanentDeliveryError('550 rejected'),'uncertain':DeliveryUncertain('submission unknown')}
+    monkeypatch.setattr(auto_reply,'send_job',original if final_state=='success' else Mock(side_effect=errors[final_state]))
+    with app.context():
+        auto_reply._retry_due_messages(app,account)
+        auto_reply._retry_due_messages(app,account)
+        assert not pending(get_db())
+    assert len(sent)==(1 if final_state=='success' else 0)
 
 
 @pytest.mark.parametrize("action", ["none", "handoff", "done"])
