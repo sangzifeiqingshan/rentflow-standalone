@@ -106,6 +106,8 @@ def run_daily_maintenance(app, now=None):
     archive = root / f"mailpilot-{stamp}.zip"
     completed = root / f"mailpilot-{stamp}.done"
     if completed.exists() and archive.exists():
+        from .backup_recovery import verify_archive
+        verify_archive(archive)
         return
     if not archive.exists():
         with TemporaryDirectory(dir=root) as temporary:
@@ -128,7 +130,13 @@ def run_daily_maintenance(app, now=None):
                 backup.writestr("restore-settings.json", json.dumps({
                     key: app.config[key] for key in ("CREDENTIAL_KEY", "SECRET_KEY") if app.config.get(key)
                 }))
+            from .backup_recovery import append_manifest
+            append_manifest(draft,app)
+            from .backup_recovery import verify_archive
+            verify_archive(draft)
             os.replace(draft, archive)
+    from .backup_recovery import verify_archive
+    verify_archive(archive)
     cutoff = (now - timedelta(days=app.config["HISTORY_KEEP_DAYS"])).strftime("%Y-%m-%d %H:%M:%S")
     with app.context():
         _cleanup(get_db(), cutoff)

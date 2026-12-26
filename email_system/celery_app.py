@@ -75,6 +75,21 @@ def sync_board_inbox():
     return scan_mailboxes(runtime)
 
 
+@celery.task(name='email_system.celery_app.local_probe')
+def local_probe(marker):
+    """Non-mail acceptance probe, available only in explicit local/recovery mode."""
+    import os
+    import re
+    from .operating_mode import local_only
+    if not local_only(runtime) or not isinstance(marker,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',marker):
+        raise ValueError('Local probe requires an isolated operating mode and valid marker')
+    with runtime.context():
+        db=get_db()
+        db.execute('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING',
+                   ('p2-probe:'+marker,datetime.now(timezone.utc).isoformat()));db.commit()
+    return {'marker':marker,'worker_pid':os.getpid(),'mail_sent':False}
+
+
 @celery.task(name="email_system.celery_app.extract_board_replies")
 def extract_board_replies():
     """Extract one pending reply and its supported attachments without sending mail."""

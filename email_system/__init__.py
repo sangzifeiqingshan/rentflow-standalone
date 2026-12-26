@@ -48,7 +48,7 @@ def _read_optional_value(path: Path) -> str:
 def create_app(test_config=None):
     """创建并初始化 运行时、数据库和可选的本地 worker。"""
     testing = (test_config or {}).get("TESTING")
-    instance = None
+    instance = os.getenv('MAILPILOT_INSTANCE_PATH') or None
     if testing:
         import tempfile
         import weakref
@@ -98,6 +98,8 @@ def create_app(test_config=None):
         INTEGRATION_API_KEY=os.getenv("INTEGRATION_API_KEY", ""),
         RENTFLOW_MANAGES_MAIL=True,
         RENTAL_WORKFLOW=os.getenv("RENTAL_WORKFLOW", "application"),
+        RENTAL_OPERATING_MODE=os.getenv('RENTAL_OPERATING_MODE','live'),
+        RENTAL_TRIAL_DATABASE=os.getenv('RENTAL_TRIAL_DATABASE',''),
         MAIL_TEST_MODE=os.getenv('MAIL_TEST_MODE','false').lower() in {'1','true','yes','on'},
         MAIL_TEST_ALLOWLIST=os.getenv('MAIL_TEST_ALLOWLIST',''),
         RENTAL_CONTACT_DEFAULT_TIMEZONE=os.getenv('RENTAL_CONTACT_DEFAULT_TIMEZONE',''),
@@ -154,6 +156,8 @@ def create_app(test_config=None):
     if not app.config.get("TESTING"):
         app.config["DATABASE_URL"] = resolve_database_url(app.config)
 
+    from .operating_mode import mode
+    mode(app.config)
     db.init_app(app)
 
     with app.context():

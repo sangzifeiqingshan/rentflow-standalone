@@ -756,6 +756,8 @@ def _claim_poll_slot(app, account):
 
 def open_imap_connection(app, account, timeout=20, allow_fallback=True):
     """Open an encrypted IMAP connection using the saved account settings."""
+    from .operating_mode import require_remote
+    require_remote('连接真实IMAP服务器',app)
     host = _imap_host(app, account)
     if not host:
         raise ValueError("请配置 IMAP 服务器")
@@ -854,6 +856,8 @@ def poll_account(app, account):
 
 def poll_pop3_account(app, account):
     """在 IMAP 不可用时，依次尝试 POP3 SSL 和 STARTTLS。"""
+    from .operating_mode import require_remote
+    require_remote('连接真实POP3服务器',app)
     host = {"smtp.163.com": "pop.163.com", "smtp.qq.com": "pop.qq.com"}.get(account["smtp_host"])
     if not host:
         return 0
@@ -941,6 +945,8 @@ def _poll_one_account(app, account):
 
 def poll_all_accounts(app):
     """并行轮询所有已配置发件邮箱的未读回复。"""
+    from .operating_mode import local_only
+    if local_only(app):return 0
     with app.context():
         db = get_db()
         if is_enabled(app):

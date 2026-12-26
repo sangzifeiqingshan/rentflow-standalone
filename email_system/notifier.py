@@ -27,6 +27,8 @@ def notify_mail_sent(webhook_url, job, timeout=10, retries=3):
 
 def notify_text(webhook_url, content, timeout=10, retries=3):
     """发送飞书文本通知，复用超时和响应校验。"""
+    from .operating_mode import require_remote
+    require_remote('发送外部通知')
     payload = json.dumps({
         "msg_type": "text",
         "content": {"text": content},

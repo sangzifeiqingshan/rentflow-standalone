@@ -175,6 +175,8 @@ def _record_generation_failure(db, inbound, reason):
 
 
 def process_one(app):
+    from .operating_mode import local_only
+    if local_only(app):return False
     """Claim one case or inbound turn, then apply its result exactly once to the local queue."""
     notified = deliver_finance_notification(app)
     if not configured(app):

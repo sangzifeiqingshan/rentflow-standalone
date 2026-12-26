@@ -1,5 +1,5 @@
 import {defineStore} from 'pinia'
-export const useSession=defineStore('session',{state:()=>({csrf:'',authenticated:false,demo:false})})
+export const useSession=defineStore('session',{state:()=>({csrf:'',authenticated:false,demo:false,operatingMode:'live'})})
 export function endpoint(path:string){return '/api/ui'+(path.startsWith('/')?path:'/'+path)}
 export async function readPage(path:string, signal?:AbortSignal){
  const r=await fetch(endpoint(path),{credentials:'same-origin',cache:'no-store',signal})

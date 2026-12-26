@@ -1,0 +1,90 @@
+# Isolated local exercise. Never includes the regular .env or existing data volumes.
+services:
+  postgres:
+    image: postgres:16
+    ports: ['127.0.0.1:${P2_POSTGRES_PORT:-15439}:5432']
+    environment:
+      POSTGRES_DB: rentflow_p2
+      POSTGRES_USER: rentflow_p2
+      POSTGRES_PASSWORD: ${P2_POSTGRES_PASSWORD:?Generate the local P2 environment first}
+    volumes:
+      - p2_pg_data:/var/lib/postgresql/data
+    networks: [local_only, host_clients]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U rentflow_p2 -d rentflow_p2']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7
+    ports: ['127.0.0.1:${P2_REDIS_PORT:-16389}:6379']
+    command: [redis-server, --appendonly, 'yes']
+    volumes:
+      - p2_redis_data:/data
+    networks: [local_only, host_clients]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  app:
+    image: rentflow-p2-runtime:local
+    profiles: [application]
+    environment: &runtime
+      DATABASE_URL: postgresql://rentflow_p2:${P2_POSTGRES_PASSWORD}@postgres:5432/rentflow_p2
+      REDIS_URL: redis://redis:6379/0
+      QUEUE_BACKEND: celery
+      RENTAL_OPERATING_MODE: local_review
+      AUTO_REPLY_ENABLED: 'false'
+      RENTAL_FOLLOWUP_ENABLED: 'false'
+      FEISHU_WEBHOOK_URL: ''
+      LLM_API_KEY: ''
+      APP_TIMEZONE: UTC
+    ports: ['127.0.0.1:${P2_API_PORT:-18020}:8000']
+    volumes:
+      - p2_instance:/app/instance
+      - ./artifacts/p2-testing:/p2-reports
+    networks: [local_only]
+    depends_on:
+      init: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready',timeout=5).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+  init:
+    image: rentflow-p2-runtime:local
+    profiles: [application]
+    user: root
+    command: [chown, -R, '10001:10001', /app/instance]
+    volumes: [p2_instance:/app/instance]
+    networks: [local_only]
+  worker:
+    image: rentflow-p2-runtime:local
+    profiles: [application]
+    environment: *runtime
+    command: [celery, -A, email_system.celery_app.celery, worker, --loglevel=INFO, --concurrency=2]
+    volumes: [p2_instance:/app/instance]
+    networks: [local_only]
+    depends_on:
+      app: {condition: service_healthy}
+  beat:
+    image: rentflow-p2-runtime:local
+    profiles: [application]
+    environment: *runtime
+    command: [celery, -A, email_system.celery_app.celery, beat, --loglevel=INFO, --schedule=/app/instance/p2-beat]
+    volumes: [p2_instance:/app/instance]
+    networks: [local_only]
+    depends_on:
+      app: {condition: service_healthy}
+volumes:
+  p2_pg_data:
+  p2_redis_data:
+  p2_instance:
+networks:
+  local_only:
+    internal: true
+  host_clients:
+    driver: bridge

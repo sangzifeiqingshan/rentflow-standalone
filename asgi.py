@@ -21,7 +21,8 @@ def create_app(test_config=None, *, runtime=None, contract_renderer=None):
     from email_system.intent_api import router as intent_router, MAX_UPLOAD_BYTES
     from fastapi.routing import APIRoute
     config = dict(test_config or {})
-    config.update(START_WORKER=False, QUEUE_BACKEND='celery')
+    config['START_WORKER']=False
+    config.setdefault('QUEUE_BACKEND','celery')
     engine = runtime or create_runtime(config)
     if contract_renderer is not None and not engine.config.get('TESTING'):
         raise RuntimeError('HTML contract renderer is restricted to isolated tests')

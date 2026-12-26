@@ -32,6 +32,8 @@ class OpenAICompatibleClient:
         self.connect_retries = max(0, int(connect_retries))
 
     def complete(self, messages):
+        from ..operating_mode import require_remote
+        require_remote('调用真实模型')
         if not self.base_url or not self.api_key:
             raise LLMConfigurationError(
                 "请设置 LLM_BASE_URL 和 LLM_API_KEY，地址以端脑云控制台提供的值为准。"

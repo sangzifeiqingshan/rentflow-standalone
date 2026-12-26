@@ -60,6 +60,8 @@ def _summarize(app, account, row, validity):
 
 def process_export(app):
     """Claim a page, process it outside the transaction, then advance the durable cursor."""
+    from .operating_mode import local_only
+    if local_only(app):return False
     with app.context():
         database = get_db()
         now = datetime.now(timezone.utc)

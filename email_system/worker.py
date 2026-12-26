@@ -266,6 +266,8 @@ def refresh_job_knowledge(database, job):
 
 def process_one(app):
     """Send one due job and persist its final status."""
+    from .operating_mode import local_only
+    if local_only(app):return False
     with app.context():
         database = get_db()
         job = claim_one_job(database)

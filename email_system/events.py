@@ -88,6 +88,8 @@ def enqueue_event(database, event_type, payload):
 
 def deliver_one(app):
     """Claim one due delivery, POST it, and persist the result with bounded retry."""
+    from .operating_mode import local_only
+    if local_only(app):return False
     with app.context():
         database = get_db()
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")

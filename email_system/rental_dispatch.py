@@ -36,6 +36,8 @@ def contact_zone(db, email, record, config):
 
 
 def schedule_openings(app, now=None):
+    from .operating_mode import local_only
+    if local_only(app):return 0
     from .scheduled_inquiry import inquiry_settings
     from .knowledge import lookup
     from .contact_timezone import next_working_window, working_hours_config

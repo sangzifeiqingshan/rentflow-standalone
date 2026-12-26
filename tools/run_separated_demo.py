@@ -15,7 +15,7 @@ def create_demo():
     app = create_app({'TESTING': True, 'DATABASE_URL': '', 'DEMO_MODE': True,
         'SESSION_COOKIE_SECURE': False, 'RENTFLOW_MANAGES_MAIL': True,
         'AUTO_REPLY_ENABLED': False, 'LLM_API_KEY': '', 'FEISHU_WEBHOOK_URL': '',
-        'RENTAL_WORKFLOW': 'application'})
+        'RENTAL_WORKFLOW': 'application','RENTAL_OPERATING_MODE':'local_review','QUEUE_BACKEND':'thread'})
     with app.state.business_app.context():
         db=get_db()
         db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('admin_password',?)", (hash_password('demo-test-password'),))

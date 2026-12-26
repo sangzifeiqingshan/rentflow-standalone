@@ -109,6 +109,8 @@ def _mark_payment_notified(db, case_id, now):
 
 
 def start_listener(app):
+    from ..operating_mode import local_only
+    if local_only(app):return None
     """Start the Feishu listener from the scheduler or the local worker."""
     if not all(os.getenv(key, "").strip() for key in (
         "FEISHU_APP_ID", "FEISHU_APP_SECRET", "FEISHU_TARGET_CHAT_ID", "FEISHU_FINANCE_OPEN_IDS",

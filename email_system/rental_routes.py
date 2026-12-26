@@ -10,6 +10,75 @@ from .rental_contacts import save_contact,list_contacts,approve_candidate,suppre
 from .rental_workflow import workboard,update_case,export_cases,stamp
 
 
+@router.get('/rental-ops')
+@http_endpoint
+@login_required
+def rental_ops_page():
+    from .local_ops import diagnostics
+    return render_page('rental_ops.html',**diagnostics(current_runtime,get_db()))
+
+
+def _trial_page(ident=''):
+    from .rental_trial import snapshot
+    from .trial_scenarios import SCENARIOS
+    import secrets
+    return render_page('rental_trial.html',**snapshot(current_runtime,ident),scenarios=SCENARIOS,client_key=secrets.token_urlsafe(18))
+
+
+@router.get('/rental-trial')
+@http_endpoint
+@login_required
+def rental_trial_page():
+    return _trial_page(request.args.get('run_id',''))
+
+
+@router.post('/rental-trial/new')
+@http_endpoint
+@login_required
+def rental_trial_new():
+    from .rental_trial import new_run
+    try:return _trial_page(new_run(current_runtime,request.form.get('label','')))
+    except ValueError as exc:return jsonify(error=str(exc)),400
+
+
+@router.post('/rental-trial/{ident}/{action}')
+@http_endpoint
+@login_required
+def rental_trial_action(ident,action):
+    from . import rental_trial
+    from .rental_preferences import load_preferences
+    try:
+        if action in {'example','draft'}:
+            if action=='example':
+                from .trial_scenarios import scenario
+                content,raw=scenario(request.form.get('scenario',''))
+            else:content=request.form.get('content','');raw=json.loads(request.form.get('extraction','{}'))
+            rental_trial.draft(current_runtime,ident,request.form.get('client_key',''),content,raw,load_preferences(get_db()))
+        elif action=='review':
+            flags=[]
+            for name in ('incoming_effective','new_office_option'):
+                value=request.form.get(name,'')
+                if value not in ('','yes','no'):raise ValueError('来信标记无效')
+                flags.append({'':None,'yes':True,'no':False}[value])
+            rental_trial.review(current_runtime,ident,request.form.get('turn_id',type=int),request.form.get('decision'),request.form.get('reviewer',''),request.form.get('note',''),*flags)
+        elif action=='outcome':
+            rental_trial.outcome(current_runtime,ident,request.form.get('outcome'),request.form.get('reviewer',''),request.form.get('note',''))
+        else:raise ValueError('未知试运行操作')
+        return _trial_page(ident)
+    except ValueError as exc:return jsonify(error=str(exc)),400
+
+
+@router.get('/rental-trial/{ident}/export')
+@http_endpoint
+@login_required
+def rental_trial_export(ident):
+    from .rental_trial import snapshot
+    try:data=snapshot(current_runtime,ident)
+    except ValueError as exc:return jsonify(error=str(exc)),400
+    return send_file(BytesIO(json.dumps(data,ensure_ascii=False,indent=2).encode('utf-8')),as_attachment=True,
+                     download_name='local-trial.json',mimetype='application/json')
+
+
 def mutate(callback,destination='/rental-work'):
     db=get_db();begin_write(db)
     try:

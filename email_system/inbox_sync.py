@@ -19,6 +19,8 @@ def _stamp(seconds=0):
 
 def scan_one_account(app):
     """Lease one due mailbox and persist its new headers before advancing the cursor."""
+    from .operating_mode import local_only
+    if local_only(app):return 0
     with app.context():
         db = get_db()
         begin_write(db)
@@ -74,6 +76,8 @@ def scan_one_account(app):
 
 
 def extract_one_reply(app):
+    from .operating_mode import local_only
+    if local_only(app):return False
     """Atomically claim one extraction; retry failures without blocking newer replies."""
     if not app.config.get("LLM_API_KEY") or not app.config.get("LLM_BASE_URL"):
         return False

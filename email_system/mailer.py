@@ -54,6 +54,8 @@ def parse_addresses(raw: str) -> list[str]:
 
 def connect(account, timeout=10):
     """按账号配置建立 SSL、STARTTLS 或明文 SMTP 连接。"""
+    from .operating_mode import require_remote
+    require_remote('连接真实SMTP服务器')
     context = ssl.create_default_context()
     domain=str(account['email_address'] if 'email_address' in account.keys() else account['username']).rsplit('@',1)[-1]
     local_hostname=domain if re.fullmatch(r'[A-Za-z0-9.-]+',domain) else 'localhost'

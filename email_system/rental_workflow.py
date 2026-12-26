@@ -193,6 +193,8 @@ def queue_task(app,db,row,now=None):
 
 
 def tick(app):
+    from .operating_mode import local_only
+    if local_only(app):return 0
     from .rental_requirements import enabled
     if not enabled(app.config):return 0
     from .db import get_db,begin_write
@@ -215,6 +217,8 @@ def tick(app):
 
 
 def process_candidates(app):
+    from .operating_mode import local_only
+    if local_only(app):return 0
     from .db import get_db,begin_write
     from .rental_requirements import enabled
     from .auto_reply import _handle_message,is_enabled
