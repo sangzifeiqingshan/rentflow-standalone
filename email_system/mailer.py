@@ -165,6 +165,8 @@ def build_message(account, job):
 
 
 def send_job(account, job):
+    from .local_simulation import capture
+    if capture(account,job):return
     """连接 SMTP 并发送一封邮件任务。"""
     message, envelope_recipients = build_message(account, job)
     if has_context():

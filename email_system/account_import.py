@@ -88,7 +88,7 @@ def _connection_settings(row):
     return values
 
 
-def _import_rows(rows):
+def _import_rows(rows,allow_incomplete=False):
     """Identify credential columns and report invalid rows without exposing values."""
     header = next(rows, ())
     indexes = {}
@@ -128,7 +128,11 @@ def _import_rows(rows):
                 try:
                     settings = _connection_settings(values)
                 except ValueError as exc:
-                    result["status"] = str(exc)
+                    if allow_incomplete:
+                        result.update(password=password,settings={},config_issue=str(exc),
+                            config_values={k:str(v)[:1000] for k,v in values.items() if k in {'mail_host','smtp_host','smtp_port','security','imap_host','imap_port','imap_security'}},
+                            label=str(values.get('label') or address)[:100],display_name=str(values.get('display_name') or '')[:100])
+                    else:result["status"] = str(exc)
                 else:
                     result.update(password=password, settings=settings,
                                   label=str(values.get("label") or "").strip()[:100] or address,
@@ -139,7 +143,7 @@ def _import_rows(rows):
     return results
 
 
-def parse_account_file(upload):
+def parse_account_file(upload,allow_incomplete=False):
     """Read a bounded CSV or the first worksheet of an XLSX import."""
     content = upload.stream.read(MAX_FILE_BYTES + 1)
     if len(content) > MAX_FILE_BYTES:
@@ -151,7 +155,7 @@ def parse_account_file(upload):
                 decoded = content.decode("utf-8-sig")
             except UnicodeDecodeError:
                 decoded = content.decode("gb18030")
-            return _import_rows(csv.reader(io.StringIO(decoded), strict=True))
+            return _import_rows(csv.reader(io.StringIO(decoded), strict=True),allow_incomplete)
         if suffix == ".xlsx":
             with ZipFile(io.BytesIO(content)) as archive:
                 if sum(entry.file_size for entry in archive.infolist()) > 16 * MAX_FILE_BYTES:
@@ -161,7 +165,7 @@ def parse_account_file(upload):
                 sheet = workbook.worksheets[0]
                 if (sheet.max_row or 0) > 1000 or (sheet.max_column or 0) > 32:
                     raise ValueError("请移除 Excel 中多余的行或列后重试。")
-                return _import_rows(sheet.iter_rows(max_col=32, max_row=1000, values_only=True))
+                return _import_rows(sheet.iter_rows(max_col=32, max_row=1000, values_only=True),allow_incomplete)
             finally:
                 workbook.close()
     except (BadZipFile, InvalidFileException, ParseError, KeyError, IndexError, csv.Error, UnicodeError) as exc:

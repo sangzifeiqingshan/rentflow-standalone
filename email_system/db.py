@@ -214,6 +214,27 @@ CREATE TABLE IF NOT EXISTS mail_jobs (
 
 CREATE INDEX IF NOT EXISTS idx_jobs_due ON mail_jobs(status, scheduled_at);
 
+CREATE TABLE IF NOT EXISTS mail_account_drafts (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,email_address TEXT NOT NULL UNIQUE,
+ label TEXT NOT NULL,display_name TEXT NOT NULL DEFAULT '',encrypted_password TEXT NOT NULL,
+ config_json TEXT NOT NULL DEFAULT '{}',config_issue TEXT NOT NULL DEFAULT '',
+ source_name TEXT NOT NULL DEFAULT '',file_sha256 TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS local_simulation_runs (
+ id TEXT PRIMARY KEY,label TEXT NOT NULL,peer TEXT NOT NULL,account_id INTEGER NOT NULL,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS local_simulation_inputs (
+ message_id TEXT PRIMARY KEY,run_id TEXT NOT NULL,scenario TEXT NOT NULL,extraction_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS local_simulation_outbox (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,run_id TEXT NOT NULL,message_id TEXT NOT NULL UNIQUE,
+ parent_id TEXT NOT NULL,body TEXT NOT NULL,subject TEXT NOT NULL,recipient TEXT NOT NULL,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS mail_problem_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL CHECK(kind IN ('job','reply')),

@@ -47,11 +47,12 @@ def safe_extract(state,raw,sources,message_key,last_question=''):
     state=copy.deepcopy(state)
     raw=raw if isinstance(raw,dict) else {}
     intent=raw.get('intent','business')
-    if intent not in {'business','courtesy','wait','stop_contact','human'}:intent='business'
+    intent_issue=not isinstance(intent,str) or intent not in {'business','courtesy','wait','stop_contact','human'}
+    if intent_issue:intent='business'
     shell={'intent':intent,'updates':[],'questions':[]}
     shell['questions']=[q for q in raw.get('questions',[]) if isinstance(q,str) and q and q in sources.get('current','')][:12] if isinstance(raw.get('questions',[]),list) else []
     state=apply_extraction(state,shell,sources,message_key,last_question)
-    issues=[];ambiguities=[]
+    issues=[{'field':'','code':'invalid_intent'}] if intent_issue else [];ambiguities=[]
     updates=raw.get('updates',[])
     if not isinstance(updates,list):updates=[];issues.append({'field':'','code':'invalid_updates'})
     for update in updates[:len(LABELS)]:
@@ -114,7 +115,7 @@ def _meta(raw,sources):
     if isinstance(stop,dict):
         try:
             sid,_=_citation(stop,sources)
-            if sid=='current' and stop.get('scope') in {'contact','conversation','office'}:
+            if sid=='current' and isinstance(stop.get('scope'),str) and stop.get('scope') in {'contact','conversation','office'}:
                 metadata['stop_scope']=stop['scope']
         except RequirementsError:pass
     return metadata
@@ -182,11 +183,14 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
     state=_prepare(previous,property_id);contexts=state['office_contexts'];active=state.get('active_office','base')
     if active not in contexts:active=next(iter(contexts))
     raw=raw if isinstance(raw,dict) else {}
+    if re.fullmatch(r'\s*(?:yes|no|是|否|不是|不)[.!。！\s]*',sources.get('current',''),re.I) and raw.get('intent') in ('human','stop_contact'):
+        raw={k:v for k,v in raw.items() if k!='stop_scope'}
+        raw['intent']='business'
     metadata=_meta(raw,sources)
     if control:metadata['control_reason']=control_reason
     if control=='stop':metadata['stop_scope']='contact'
     detail=raw.get('conversation_intent','')
-    metadata['conversation_intent']=detail if detail in {'viewing','application_offer','no_options'} else ''
+    metadata['conversation_intent']=detail if isinstance(detail,str) and detail in {'viewing','application_offer','no_options'} else ''
     if detail=='no_options' and not re.search(r'no.{0,20}(?:available|vacan|office|options)|nothing available|暂无|没有.{0,8}(?:房|办公室)',sources.get('current',''),re.I):metadata['conversation_intent']=''
     current=sources.get('current','');groups=[];scope_problem=False
     office_items=raw.get('offices')

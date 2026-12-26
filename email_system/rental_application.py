@@ -84,7 +84,8 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
     office_stops={r['target'] for r in db.execute("SELECT target FROM rental_suppressions WHERE scope='office'") if r['target']==conversation_key or r['target'].startswith(conversation_key+'#office:')}
     from .mail_content import direct_control
     direct_action,_=direct_control(content)
-    if not app.config.get('LLM_API_KEY') and not direct_action:
+    from .local_simulation import active as simulation_active
+    if not app.config.get('LLM_API_KEY') and not direct_action and not simulation_active(app):
         db.commit()
         raise RuntimeError('请配置 LLM_API_KEY 后使用租赁条件识别；不会自动发信或付款')
     # Mail adapters supply only successfully submitted replies. A generated draft

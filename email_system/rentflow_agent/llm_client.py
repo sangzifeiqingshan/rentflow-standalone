@@ -32,6 +32,9 @@ class OpenAICompatibleClient:
         self.connect_retries = max(0, int(connect_retries))
 
     def complete(self, messages):
+        from ..local_simulation import model_result
+        local=model_result()
+        if local is not None:return local
         from ..operating_mode import require_remote
         require_remote('调用真实模型')
         if not self.base_url or not self.api_key:

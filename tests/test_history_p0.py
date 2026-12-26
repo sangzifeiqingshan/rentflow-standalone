@@ -47,7 +47,7 @@ def test_report_is_readonly_script_free_and_does_not_overwrite_business_review(t
     annotations=tmp_path/'annotations.json';annotations.write_text(json.dumps(cases),encoding='utf-8')
     before=digest(path);result=run(path,annotations)
     assert result['offline_pass'] and result['business_approval']=='pending'
-    assert result['model_evaluation']=='blocked_pending_configuration_per_user'
+    assert result['model_evaluation']=='not_run_in_offline_suite_see_separate_model_report'
     with readonly_archive(path) as source:
         with pytest.raises(sqlite3.OperationalError):source.execute('DELETE FROM landlord_archive_messages')
     write_review_pack(result,path,tmp_path)

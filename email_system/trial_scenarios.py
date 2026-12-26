@@ -7,6 +7,15 @@ def fields(values):
 
 
 def scenario(name):
+    if name=='no_options':
+        text='We do not have any offices available right now. Please check back later.'
+        return text,{'intent':'business','updates':[],'questions':[],'conversation_intent':'no_options'}
+    if name=='alternate_office':
+        text='Suite B is available. The monthly rent for Suite B is USD 4500 per month.'
+        return text,{'intent':'business','updates':[], 'questions':[],
+            'office_reference':{'reference':'Suite B','source_id':'current','evidence':text},
+            'offices':[{'reference':'Suite B','source_id':'current','evidence':text,'extraction':{'intent':'business','questions':[],
+                'updates':[{'field':'monthly_rent','value':{'amount':4500,'currency':'USD','period':'month'},'source_id':'current','evidence':text,'correction':False}]}}]}
     if name=='questions':
         body='Which city and what size are you looking for? Can you visit tomorrow?'
         return body,{'intent':'business','updates':[],'questions':[body]}
@@ -37,4 +46,4 @@ def scenario(name):
 SCENARIOS=[{'value':name,'label':label} for name,label in [
     ('questions','询问我方地区、面积、看房时间'),('qualification','补充商业、独立办公、水电与月租条件'),
     ('services','补充视频、收信与租赁形式'),('fees','提供视频及收信报价（未自动同意）'),
-    ('conditional','要求先申请才能提供账单'),('phone','请求电话转人工'),('stop','要求停止联系')]]
+    ('conditional','要求先申请才能提供账单'),('no_options','暂时无办公室，继续争取后续推荐'),('alternate_office','经纪人改推另一间办公室（不继承旧条件）'),('phone','请求电话转人工'),('stop','要求停止联系')]]

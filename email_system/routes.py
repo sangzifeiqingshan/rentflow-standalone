@@ -520,7 +520,8 @@ def inbox():
     if account:
         database.commit()
         try:
-            rows, detail, detail_error, current_validity, older = read_inbox(
+            reader=(current_runtime.config.get('DEMO_INBOX_READER') if current_runtime.config.get('DEMO_MODE') else None) or read_inbox
+            rows, detail, detail_error, current_validity, older = reader(
                 current_runtime, account, before=before, uid=uid, validity=validity,
             )
         except (imaplib.IMAP4.error, OSError, ValueError, RuntimeError) as exc:
@@ -716,7 +717,8 @@ def inbox_message_summary(account_id, uid):
             "Cache-Control": "no-store",
         }
     retry_failed = request.form.get('retry_failed') == '1'
-    result = summarize_message(current_runtime, account_id, validity, uid, detail, retry_failed=retry_failed)
+    summarizer=(current_runtime.config.get('DEMO_SUMMARIZER') if current_runtime.config.get('DEMO_MODE') else None) or summarize_message
+    result = summarizer(current_runtime, account_id, validity, uid, detail, retry_failed=retry_failed)
     if retry_failed and result.get('status') == 'ready':
         # Update the existing board summary only; no reply/send task is created.
         database.execute('UPDATE inbox_sync_messages SET result_json=? WHERE account_id=? AND uid_validity=? AND message_uid=?',
@@ -2057,6 +2059,7 @@ def accounts():
     audit_page = max(1, min(request.args.get('audit_page', 1, type=int), audit_pages))
     audit = database.execute("SELECT * FROM mail_account_audit ORDER BY id DESC LIMIT 50 OFFSET ?", ((audit_page-1)*50,)).fetchall()
     return render_template("accounts.html", accounts=rows, additions_locked=additions_locked(database), audit=audit,
+                           drafts=database.execute('SELECT id,email_address,label,config_issue FROM mail_account_drafts ORDER BY id DESC LIMIT 200').fetchall(),
                            total=total, page=page, pages=pages, audit_total=audit_total, audit_page=audit_page, audit_pages=audit_pages)
 
 
@@ -2070,17 +2073,27 @@ def account_import():
         return redirect(url_for("main.accounts"), code=303)
     results = []
     if request.method == "POST":
+        save_only=request.form.get('import_mode')=='save'
+        if request.form.get('import_mode')=='verify':
+            from .operating_mode import local_only
+            if local_only(current_runtime):
+                flash('本地模式请先保存账号；真实连接测试等待服务器恢复后进行。','error')
+                return render_template('account_import.html',results=[],max_accounts=MAX_IMPORT_ACCOUNTS),400
         try:
             upload = request.files.get("file")
             if not upload or not upload.filename:
                 raise ValueError("请选择邮箱配置文件。")
-            results = parse_account_file(upload)
+            results = parse_account_file(upload,allow_incomplete=save_only)
             upload.stream.seek(0)
             file_sha256 = hashlib.sha256(upload.stream.read(1024 * 1024 + 1)).hexdigest()
         except ValueError as exc:
             flash(str(exc), "error")
         else:
             database = get_db()
+            if save_only:
+                from .account_drafts import save_import
+                save_import(database,results,upload.filename,file_sha256)
+                return render_template('account_import.html',results=results,max_accounts=MAX_IMPORT_ACCOUNTS),200,{'Cache-Control':'no-store'}
             known = {row["email_address"].lower() for row in database.execute(
                 "SELECT email_address FROM mail_accounts"
             ).fetchall()}

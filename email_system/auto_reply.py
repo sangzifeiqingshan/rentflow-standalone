@@ -51,6 +51,8 @@ def resume_pending_replies(db, account_id, thread_key):
 
 def is_enabled(app):
     """读取前端开关；没有数据库覆盖值时使用环境变量默认值。"""
+    from .local_simulation import active
+    if active(app):return True
     with app.context():
         row = get_db().execute("SELECT value FROM settings WHERE key='auto_reply_enabled'").fetchone()
         if row is not None:
@@ -454,7 +456,8 @@ def _handle_message(app, account, raw, message_id):
                 return 1
             return 0
         enabled = db.execute("SELECT value FROM settings WHERE key='auto_reply_enabled'").fetchone()
-        auto_reply_enabled = enabled["value"] == "1" if enabled else app.config.get("AUTO_REPLY_ENABLED")
+        from .local_simulation import active as simulation_active
+        auto_reply_enabled = simulation_active(app) or (enabled["value"] == "1" if enabled else app.config.get("AUTO_REPLY_ENABLED"))
         if row and not auto_reply_enabled:
             return 0
         error = ""
@@ -567,7 +570,7 @@ def _handle_message(app, account, raw, message_id):
             (aid, key, message_id, parent, owner),
         ).fetchone()
         enabled = db.execute("SELECT value FROM settings WHERE key='auto_reply_enabled'").fetchone()
-        allowed = enabled["value"] == "1" if enabled else app.config.get("AUTO_REPLY_ENABLED")
+        allowed = simulation_active(app) or (enabled["value"] == "1" if enabled else app.config.get("AUTO_REPLY_ENABLED"))
         if active and application_enabled(app.config) and suppression(db,sender,root_key):
             no_reply,completed=True,False
             decision={**decision,'action':'none','reply':'','stop_contact':True,'reason':'该范围已停止联系'}

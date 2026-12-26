@@ -1,5 +1,6 @@
 """Authenticated rental operations pages, registered after the primary routes."""
 import json
+import secrets
 from io import BytesIO
 
 from .routes import router, http_endpoint, login_required, request, current_runtime
@@ -16,6 +17,91 @@ from .rental_workflow import workboard,update_case,export_cases,stamp
 def rental_ops_page():
     from .local_ops import diagnostics
     return render_page('rental_ops.html',**diagnostics(current_runtime,get_db()))
+
+
+@router.get('/rental-simulation')
+@http_endpoint
+@login_required
+def rental_simulation_page():
+    return _simulation_page(request.args.get('run_id',''))
+
+
+def _simulation_page(ident=''):
+    from .local_simulation import snapshot
+    from .trial_scenarios import SCENARIOS
+    import secrets
+    try:return render_page('rental_simulation.html',**snapshot(get_db(),current_runtime,ident),client_key=secrets.token_hex(8),scenarios=SCENARIOS)
+    except ValueError as error:return jsonify(error=str(error)),400
+
+
+@router.post('/rental-simulation/{action}')
+@http_endpoint
+@login_required
+def rental_simulation_action(action):
+    from . import local_simulation
+    db=get_db()
+    try:
+        local_simulation.require_demo(current_runtime)
+        if action=='new':ident=local_simulation.create(db,current_runtime,request.form.get('label',''))
+        elif action in {'receive','retry'}:
+            ident=request.form.get('run_id','')
+            local_simulation.deliver(db,current_runtime,ident,request.form.get('scenario',''),request.form.get('client_key',''),request.form.get('down')=='1',action=='retry')
+        elif action=='case':
+            ident=request.form.get('run_id','')
+            run=db.execute('SELECT * FROM local_simulation_runs WHERE id=?',(ident,)).fetchone()
+            case_id=request.form.get('case_id',type=int)
+            if not run or not db.execute('SELECT 1 FROM rental_application_cases WHERE id=? AND account_id=? AND recipient=?',(case_id,run['account_id'],run['peer'])).fetchone():raise ValueError('请选择本演练的申请')
+            operation=request.form.get('operation');owner=request.form.get('owner','').strip();note=request.form.get('note','').strip()
+            if not owner or not note:raise ValueError('请填写负责人和演练操作依据')
+            if operation=='claim':
+                from .rental_application import claim
+                claim(db,case_id,owner,'[本地演练] '+note)
+            elif operation in {'submitted','leased','lost'}:update_case(db,case_id,operation,owner,'[本地演练] '+note)
+            else:raise ValueError('未知演练结果')
+            db.commit()
+        else:raise ValueError('未知本地演练操作')
+        return _simulation_page(ident)
+    except ValueError as error:db.rollback();return jsonify(error=str(error)),400
+
+
+@router.api_route('/accounts/drafts/{ident:int}',methods=['GET','POST'])
+@http_endpoint
+@login_required
+def account_draft_page(ident):
+    from .account_drafts import edit
+    db=get_db()
+    try:
+        if request.method=='POST':edit(db,ident,request.form)
+        row=db.execute('SELECT id,email_address,label,config_json,config_issue FROM mail_account_drafts WHERE id=?',(ident,)).fetchone()
+        if not row:raise ValueError('待配置邮箱不存在或已启用')
+        return render_page('account_draft.html',draft={**dict(row),'values':json.loads(row['config_json'])},form_key=secrets.token_hex(12))
+    except ValueError as error:return jsonify(error=str(error)),400
+
+
+@router.post('/accounts/drafts/{ident:int}/activate')
+@http_endpoint
+@login_required
+def account_draft_activate(ident):
+    from .account_drafts import activation_candidate
+    from .routes import check_account,_insert_mail_account,additions_locked,LOCK_MESSAGE
+    from .operating_mode import local_only
+    db=get_db()
+    try:
+        if local_only(current_runtime):raise ValueError('本地模式不测试真实邮箱；账号已保存，可先使用本地收发演练')
+        if additions_locked(db):raise ValueError(LOCK_MESSAGE)
+        row=db.execute('SELECT * FROM mail_account_drafts WHERE id=?',(ident,)).fetchone()
+        if not row:raise ValueError('待配置邮箱不存在或已启用')
+        candidate=activation_candidate(row);db.commit()
+        status=check_account(current_runtime._get_current_object(),candidate)
+        if any(status.values()):raise ValueError('连接测试未通过，账号仍在待配置区：SMTP '+(status['smtp'] or '成功')+'；IMAP '+(status['imap'] or '成功'))
+        begin_write(db)
+        current=db.execute('SELECT * FROM mail_account_drafts WHERE id=?',(ident,)).fetchone()
+        if additions_locked(db) or not current or dict(current)!=dict(row):raise ValueError('账号信息或绑定限制已变化，请刷新重试')
+        if db.execute('SELECT 1 FROM mail_accounts WHERE LOWER(email_address)=?',(row['email_address'],)).fetchone():raise ValueError('该邮箱已绑定')
+        _insert_mail_account(db,candidate,row['source_name'],row['file_sha256'])
+        db.execute('DELETE FROM mail_account_drafts WHERE id=?',(ident,));db.commit()
+        return redirect('/accounts')
+    except ValueError as error:db.rollback();return jsonify(error=str(error)),400
 
 
 def _trial_page(ident=''):

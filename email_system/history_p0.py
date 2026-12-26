@@ -178,7 +178,7 @@ def run(archive,annotations):
         rows=[dict(r) for r in db.execute('SELECT * FROM landlord_archive_messages ORDER BY id')]
     cases=json.loads(annotations.read_text(encoding='utf-8'));by_id={r['id']:r for r in rows};data=audit(rows)
     errors=validate_annotations(cases,by_id,{r['archive_id'] for r in data['suspected_internal']})
-    report={'stage':'P0_OFFLINE','model_evaluation':'blocked_pending_configuration_per_user',
+    report={'stage':'P0_OFFLINE','model_evaluation':'not_run_in_offline_suite_see_separate_model_report',
         'source_sha256':source_hash,'annotations_sha256':annotation_hash,
         'report_key':hashlib.sha256((source_hash+annotation_hash+'p0-v1').encode()).hexdigest(),
         'created_at':datetime.now(timezone.utc).isoformat(),'audit':data,'annotation_errors':errors,

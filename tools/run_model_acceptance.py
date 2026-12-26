@@ -18,6 +18,8 @@ def main():
     parser.add_argument('--history',action='store_true')
     parser.add_argument('--history-limit',type=int,default=5)
     parser.add_argument('--resume',action='store_true')
+    parser.add_argument('--workers',type=int,default=2)
+    parser.add_argument('--multi-turn-only',action='store_true')
     args=parser.parse_args()
     config=dict(line.split('=',1) for line in args.config.read_text(encoding='utf-8').splitlines() if '=' in line and not line.startswith('#'))
     from urllib.parse import urlsplit
@@ -54,7 +56,7 @@ def main():
     directory=ROOT/'artifacts/model-testing';directory.mkdir(parents=True,exist_ok=True)
     report={'model':config['LLM_MODEL'],'mail_sent':False,'business_database_used':False,'results':[],
         'endpoint':config['LLM_BASE_URL'],'historical_expectations':'assistant draft, not business approved','multi_turn_accuracy_evaluated':False}
-    previous=directory/'acceptance-private.json'
+    previous=directory/('multi-turn-private.json' if args.multi_turn_only else 'acceptance-private.json')
     if args.resume and previous.exists():
         old=json.loads(previous.read_text(encoding='utf-8'))
         if old['model']!=report['model'] or old.get('endpoint',report['endpoint'])!=report['endpoint']:raise ValueError('Cannot resume a different provider/model')
@@ -63,7 +65,7 @@ def main():
     completed={r['id'] for r in report['results']}
     def save():
         report['cases']=len(report['results']);report['passed']=sum(r['pass'] for r in report['results']);report['failed']=report['cases']-report['passed']
-        (directory/'acceptance-private.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+        previous.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
     cases=[
         ('stop','Please stop contacting me and remove me from your mailing list.',{'stop_contact'}),
         ('price_question','The rent is USD 4200 per month. What company documents can you provide?',{'quote_provided','our_documents_requested'}),
@@ -72,7 +74,7 @@ def main():
         ('human','Please have a real person call me to discuss the lease.',{'human_preference'}),
     ]
     with runtime.context():
-        for name,body,expected in cases:
+        for name,body,expected in ([] if args.multi_turn_only else cases):
             if 'intent-'+name in completed:continue
             started=time.monotonic();item={'id':'intent-'+name,'type':'intent','failures':[]}
             try:
@@ -95,34 +97,72 @@ def main():
             with sqlite3.connect(archive.resolve().as_uri()+'?mode=ro',uri=True) as source:
                 eligible=[c for c in annotations if not c.get('previous') and not c.get('last_question')]
                 report['eligible_history_cases']=len(eligible)
-                for case in eligible[:max(0,args.history_limit)]:
-                    # Do not pass annotated extraction or synthetic previous facts to the model.
-                    if case.get('previous') or case.get('last_question'):continue
-                    if case['id'] in completed:continue
-                    body=source.execute('SELECT body FROM landlord_archive_messages WHERE id=?',(case['archive_id'],)).fetchone()[0]
-                    body=current_business_text(body[:50000]);started=time.monotonic()
-                    item={'id':case['id'],'type':'historical_single_incoming','archive_id':case['archive_id'],'failures':[]}
-                    try:
-                        messages=extraction_messages({}, {'current':body});messages[0]['content']+=DIALOGUE_EXTENSION
-                        item['prompt_sha256']=hashlib.sha256(messages[0]['content'].encode()).hexdigest()
-                        raw=client.complete(messages)
-                        state,_,output=process_turn({},raw,{'current':body},'model-'+case['id'],case.get('property_id','TEST-OFFICE'),actual_question_confirmed=False)
-                        item.update(extraction=raw,output=output)
-                        expected=case['expect'];reply=output['reply'];decision=output['active_plan']
-                        if expected.get('status') and decision['status']!=expected['status']:item['failures'].append('status')
-                        for pattern in expected.get('reply_patterns',[]):
-                            if not re.search(pattern,reply,re.I):item['failures'].append('reply:'+pattern)
-                        for pattern in expected.get('forbidden_reply',[]):
-                            if re.search(pattern,reply,re.I):item['failures'].append('forbidden:'+pattern)
-                        for field in expected.get('must_remain_unknown',[]):
-                            if field in state.get('facts',{}):item['failures'].append('invented_fact:'+field)
-                        if expected.get('scope_clarification') is False and output.get('scope_ambiguous'):item['failures'].append('office_scope')
-                        if expected.get('stop_contact') is not None and bool(output['stop_contact'])!=expected['stop_contact']:item['failures'].append('stop_contact')
-                    except Exception as error:
-                        item['failures'].append(type(error).__name__)
-                        item['error_message']=str(error).replace(config['LLM_API_KEY'],'[redacted]')[:300]
-                    item['pass']=not item['failures'];item['seconds']=round(time.monotonic()-started,2)
-                    report['results'].append(item);save();print(json.dumps({k:item[k] for k in ('id','pass','failures','seconds')}),flush=True)
+                from concurrent.futures import ThreadPoolExecutor,as_completed
+                work=[(case,source.execute('SELECT body FROM landlord_archive_messages WHERE id=?',(case['archive_id'],)).fetchone()[0])
+                      for case in eligible[:max(0,args.history_limit)] if case['id'] not in completed]
+                def evaluate(pair):
+                    case,body=pair
+                    with runtime.context():
+                        body=current_business_text(body[:50000]);started=time.monotonic()
+                        item={'id':case['id'],'type':'historical_single_incoming','archive_id':case['archive_id'],'failures':[]}
+                        try:
+                            messages=extraction_messages({}, {'current':body});messages[0]['content']+=DIALOGUE_EXTENSION
+                            item['prompt_sha256']=hashlib.sha256(messages[0]['content'].encode()).hexdigest()
+                            raw=client.complete(messages)
+                            item['extraction']=raw
+                            state,_,output=process_turn({},raw,{'current':body},'model-'+case['id'],case.get('property_id','TEST-OFFICE'),actual_question_confirmed=False)
+                            item.update(extraction=raw,output=output)
+                            expected=case['expect'];reply=output['reply'];decision=output['active_plan']
+                            if expected.get('status') and decision['status']!=expected['status']:item['failures'].append('status')
+                            for pattern in expected.get('reply_patterns',[]):
+                                if not re.search(pattern,reply,re.I):item['failures'].append('reply:'+pattern)
+                            for pattern in expected.get('forbidden_reply',[]):
+                                if re.search(pattern,reply,re.I):item['failures'].append('forbidden:'+pattern)
+                            for field in expected.get('must_remain_unknown',[]):
+                                if field in state.get('facts',{}):item['failures'].append('invented_fact:'+field)
+                            if expected.get('scope_clarification') is False and output.get('scope_ambiguous'):item['failures'].append('office_scope')
+                            if expected.get('stop_contact') is not None and bool(output['stop_contact'])!=expected['stop_contact']:item['failures'].append('stop_contact')
+                        except Exception as error:
+                            item['failures'].append(type(error).__name__)
+                            item['error_message']=str(error).replace(config['LLM_API_KEY'],'[redacted]')[:300]
+                        item['pass']=not item['failures'];item['seconds']=round(time.monotonic()-started,2)
+                        return item
+                with ThreadPoolExecutor(max_workers=max(1,min(2,args.workers))) as executor:
+                    for future in as_completed([executor.submit(evaluate,pair) for pair in work]):
+                        item=future.result()
+                        report['results'].append(item);save();print(json.dumps({k:item[k] for k in ('id','pass','failures','seconds')}),flush=True)
+            report['history_unchanged']=hashlib.sha256(archive.read_bytes()).hexdigest()==fingerprint
+            assert report['history_unchanged']
+        if args.multi_turn_only:
+            from collections import defaultdict
+            from concurrent.futures import ThreadPoolExecutor,as_completed
+            from email_system.model_replay import replay_group
+            from email_system.history_p0 import stamp
+            from datetime import datetime,timezone
+            archive=ROOT/'instance/preview-test-knowledge/landlord-replies.sqlite3'
+            fingerprint=hashlib.sha256(archive.read_bytes()).hexdigest()
+            annotations=json.loads((archive.parent/'acceptance/annotations.json').read_text(encoding='utf-8'))
+            groups=defaultdict(list)
+            with sqlite3.connect(archive.resolve().as_uri()+'?mode=ro',uri=True) as source:
+                source.row_factory=sqlite3.Row
+                for case in annotations:
+                    row=source.execute('SELECT * FROM landlord_archive_messages WHERE id=?',(case['archive_id'],)).fetchone()
+                    groups[(row['mailbox'],row['thread_key'])].append((case,dict(row)))
+            work=[]
+            for identity,items in groups.items():
+                if len(items)<2:continue
+                items.sort(key=lambda pair:(stamp(pair[1]['received_at'],pair[1]['source_kind']) or datetime.min.replace(tzinfo=timezone.utc),pair[0]['archive_id']))
+                ident=hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:12]
+                work.append((ident,[(c,r['body']) for c,r in items]))
+            def replay(pair):
+                ident,sequence=pair
+                with runtime.context():result=replay_group(sequence,client)
+                return {'id':'multi-'+ident,'type':'historical_multi_turn',**result}
+            with ThreadPoolExecutor(max_workers=max(1,min(2,args.workers))) as executor:
+                for future in as_completed([executor.submit(replay,pair) for pair in work if 'multi-'+pair[0] not in completed]):
+                    item=future.result();report['results'].append(item);save()
+                    print(json.dumps({'id':item['id'],'pass':item['pass'],'turns':len(item['turns'])}),flush=True)
+            report['multi_turn_accuracy_evaluated']=True;report['annotated_subset_only']=True
             report['history_unchanged']=hashlib.sha256(archive.read_bytes()).hexdigest()==fingerprint
             assert report['history_unchanged']
         assert get_db().execute('SELECT COUNT(*) n FROM mail_jobs').fetchone()['n']==0
