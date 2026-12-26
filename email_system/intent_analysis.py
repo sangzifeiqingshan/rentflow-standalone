@@ -4,7 +4,7 @@ import json
 import re
 
 SCHEMA_VERSION = "mail-intent.v1"
-RULES_VERSION = "bill-intent-2"
+RULES_VERSION = "bill-intent-3"
 BILL_KINDS = ("water", "electricity", "internet", "waste")
 FIELDS = {"provider", "service_address", "billing_period", "account_holder",
           "invoice_number", "amount", "currency"}
@@ -44,6 +44,10 @@ Recognize multiple simultaneous intents, even without stage/case/history. Stage 
 never a restriction on classification. Only Yes without its question is ambiguous, not agreement to everything.
 Distinguish what the correspondent requests FROM US from documents they supply TO US.
 Promises/refusals/conditional compensation and actual submitted readable documents are different.
+When the sender offers filming, signage or mail-handling services for a fee, include
+compensation_requested even if you also include quote_provided or a conditional promise.
+An offer such as "I can film the inside and outside for a one-time fee of USD 150"
+is a request for compensation, not evidence of a submitted video or an accepted charge.
 Old quoted mail is not a new commitment. Unknowns stay unknown; never invent fields or evidence.
 Use exact continuous quotations from supplied source text. Do not use filenames to infer bill contents.
 Classify water, electricity, internet, waste separately; combined bills need evidence for each kind.
