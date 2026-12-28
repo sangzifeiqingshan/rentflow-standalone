@@ -35,10 +35,14 @@ def restrict_network(base):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--config',type=Path,default=ROOT/'artifacts/model-testing/provider.env');p.add_argument('--workers',type=int,default=2);p.add_argument('--only',default='')
+    p=argparse.ArgumentParser();p.add_argument('--config',type=Path,default=ROOT/'artifacts/model-testing/provider.env');p.add_argument('--workers',type=int,default=2);p.add_argument('--only',default='');p.add_argument('--connect-retries',type=int,default=0)
     args=p.parse_args()
     values=dict(line.split('=',1) for line in args.config.read_text(encoding='utf-8').splitlines() if '=' in line and not line.startswith('#'))
     config={k:values[k] for k in ('LLM_BASE_URL','LLM_API_KEY','LLM_MODEL')}
+    config['LLM_TRUST_ENV']=values.get('LLM_TRUST_ENV','true').lower() in ('1','true','yes','on')
+    config['LLM_CONNECT_TIMEOUT']=float(values.get('LLM_CONNECT_TIMEOUT','15'))
+    config['LLM_REASONING_EFFORT']=values.get('LLM_REASONING_EFFORT','')
+    config['LLM_FALLBACK_SYSTEM_PROXY']=values.get('LLM_FALLBACK_SYSTEM_PROXY','false').lower() in ('1','true','yes','on')
     restrict_network(config['LLM_BASE_URL'])
     from email_system import create_app
     from email_system.db import get_db
@@ -48,7 +52,7 @@ def main():
     from email_system.rental_materials import EXTRACTION_EXTENSION
     runtime=create_app({'TESTING':True,'START_WORKER':False,'DATABASE_URL':'','QUEUE_BACKEND':'thread','AUTO_REPLY_ENABLED':False,
         'RENTAL_OPERATING_MODE':'live','RENTAL_WORKFLOW':'application','RENTAL_AUTONOMOUS_ENABLED':True,**config})
-    client=OpenAICompatibleClient(**{'base_url':config['LLM_BASE_URL'],'api_key':config['LLM_API_KEY'],'model':config['LLM_MODEL']},timeout=90,connect_retries=0)
+    client=OpenAICompatibleClient(**{'base_url':config['LLM_BASE_URL'],'api_key':config['LLM_API_KEY'],'model':config['LLM_MODEL']},timeout=90,connect_retries=max(0,min(3,args.connect_retries)),trust_env=config['LLM_TRUST_ENV'],connect_timeout=config['LLM_CONNECT_TIMEOUT'],reasoning_effort=config['LLM_REASONING_EFFORT'],fallback_system_proxy=config['LLM_FALLBACK_SYSTEM_PROXY'])
     cases=[
         ('service_quote','I can record all the requested indoor and outdoor videos, including the outdoor company-name sign, for USD 150 one time.',{'phase':'negotiating','not_accepted':'video_fee'}),
         ('uncertain_utilities','The utilities are included in the rent. Can you tell me your budget?',{'unknown':['independent_water_bill','independent_electricity_bill'],'reply':'5,000'}),
@@ -64,7 +68,7 @@ def main():
         stamp=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid4().hex[:8]
         shutil.copy2(output,output.with_name(output.stem+'-'+stamp+output.suffix))
     history=ROOT/'instance/preview-test-knowledge/landlord-replies.sqlite3';before=hashlib.sha256(history.read_bytes()).hexdigest() if history.exists() else None
-    report={'model':config['LLM_MODEL'],'endpoint':config['LLM_BASE_URL'],'suite':'autonomous-v1','synthetic_inputs':True,'real_mail_sent':0,'production_database_used':False,'results':[]}
+    report={'model':config['LLM_MODEL'],'endpoint':config['LLM_BASE_URL'],'suite':'autonomous-v1','synthetic_inputs':True,'real_mail_sent':0,'production_database_used':False,'connection_policy':{'trust_env':client.trust_env,'fallback_system_proxy':client.fallback_system_proxy,'connect_timeout':client.connect_timeout,'connect_retries':client.connect_retries,'reasoning_effort':client.reasoning_effort or 'provider_default'},'results':[]}
     selected=set(args.only.split(',')) if args.only else set()
     def save():
         report.update(cases=len(report['results']),passed=sum(r['pass'] for r in report['results']))
@@ -88,7 +92,7 @@ def main():
             if expected.get('not_accepted') in auto.get('accepted_service_quotes',{}):item['failures'].append('fee_authorization')
             if result.get('human_control') or result.get('handoff_after_send'):item['failures'].append('manual_gate')
         except Exception as exc:item['failures'].append(type(exc).__name__);item['error']=str(exc).replace(config['LLM_API_KEY'],'[redacted]')[:250]
-        item.update(seconds=round(time.monotonic()-started,2),pass_=not item['failures']);item['pass']=item.pop('pass_');return item
+        item.update(connection=client.request_stats,seconds=round(time.monotonic()-started,2),pass_=not item['failures']);item['pass']=item.pop('pass_');return item
     with ThreadPoolExecutor(max_workers=max(1,min(2,args.workers))) as pool:
         for future in as_completed([pool.submit(evaluate,c) for c in cases if not selected or c[0] in selected]):
             item=future.result();report['results'].append(item);save();print(json.dumps({k:item[k] for k in ('id','pass','failures','seconds')}),flush=True)
@@ -103,10 +107,10 @@ def main():
         for index,body in enumerate(sequence):
             try:
                 with runtime.context():state,result,raw=turn(state,body,'multi-'+str(index),last)
-                item['turns'].append({'index':index,'extraction':raw,'output':result});last=result['reply']
+                item['turns'].append({'index':index,'extraction':raw,'output':result,'connection':client.request_stats});last=result['reply']
                 if result.get('human_control') or result.get('handoff_after_send'):item['failures'].append('manual_gate')
             except Exception as exc:
-                item['failures'].append(type(exc).__name__);item['error']=str(exc).replace(config['LLM_API_KEY'],'[redacted]')[:250];item['blocked_remaining_turns']=len(sequence)-index-1;break
+                item['failures'].append(type(exc).__name__);item['error']=str(exc).replace(config['LLM_API_KEY'],'[redacted]')[:250];item['failed_connection']=client.request_stats;item['blocked_remaining_turns']=len(sequence)-index-1;break
         if len(item['turns'])==len(sequence):
             auto=state.get('automation',{});quotes=auto.get('accepted_service_quotes',{})
             if auto.get('phase')!='awaiting_application_configuration':item['failures'].append('final_phase:'+str(auto.get('phase')))

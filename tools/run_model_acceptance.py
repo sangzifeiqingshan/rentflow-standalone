@@ -52,7 +52,7 @@ def main():
     from email_system.rentflow_agent.llm_client import OpenAICompatibleClient
     runtime=create_app({'TESTING':True,'START_WORKER':False,'DATABASE_URL':'','QUEUE_BACKEND':'thread',
         'RENTAL_OPERATING_MODE':'live','RENTAL_WORKFLOW':'application','AUTO_REPLY_ENABLED':False,'RENTAL_AUTONOMOUS_ENABLED':False,**config})
-    client=OpenAICompatibleClient(config['LLM_BASE_URL'],config['LLM_API_KEY'],config['LLM_MODEL'],timeout=75,connect_retries=0)
+    client=OpenAICompatibleClient(config['LLM_BASE_URL'],config['LLM_API_KEY'],config['LLM_MODEL'],timeout=75,connect_retries=0,trust_env=str(config.get('LLM_TRUST_ENV','true')).lower() in ('1','true','yes','on'),connect_timeout=float(config.get('LLM_CONNECT_TIMEOUT',15)),reasoning_effort=config.get('LLM_REASONING_EFFORT',''),fallback_system_proxy=str(config.get('LLM_FALLBACK_SYSTEM_PROXY','false')).lower() in ('1','true','yes','on'))
     directory=ROOT/'artifacts/model-testing';directory.mkdir(parents=True,exist_ok=True)
     report={'model':config['LLM_MODEL'],'mail_sent':False,'business_database_used':False,'results':[],
         'endpoint':config['LLM_BASE_URL'],'historical_expectations':'assistant draft, not business approved','multi_turn_accuracy_evaluated':False}
