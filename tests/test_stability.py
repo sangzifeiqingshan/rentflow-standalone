@@ -19,7 +19,7 @@ from email_system.db import get_db, _PostgresConnection, _postgres_schema
 from email_system.knowledge import backup_knowledge
 from email_system import knowledge
 from email_system.mailer import DeliveryUncertain, PermanentDeliveryError, build_message
-from email_system.rentflow_agent.llm_client import OpenAICompatibleClient
+from email_system.rentflow_agent.llm_client import OpenAICompatibleClient,LLMTemporaryError
 
 
 _complete_model = OpenAICompatibleClient.complete
@@ -30,8 +30,9 @@ def test_model_connection_retries_five_times_after_initial_request(monkeypatch):
     sleep = Mock()
     monkeypatch.setattr("email_system.rentflow_agent.llm_client.time.sleep", sleep)
     client = OpenAICompatibleClient("https://model.example.test/v1", "offline", transport=httpx.MockTransport(transport))
-    with pytest.raises(httpx.ConnectError, match="offline model"):
+    with pytest.raises(LLMTemporaryError, match="ConnectError") as error:
         client.complete([{"role": "user", "content": "offline test"}])
+    assert isinstance(error.value.__cause__,httpx.ConnectError)
     assert transport.call_count == 6
     assert [call.args[0] for call in sleep.call_args_list] == [1, 2, 3, 4, 5]
 

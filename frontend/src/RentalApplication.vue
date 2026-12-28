@@ -16,7 +16,7 @@ const problematic=(r:any)=>r.conflict||(r.confirmed&&(r.field==='shared_office'?
 </script>
 <template>
  <section class="panel rental-application">
-  <div class="application-heading"><div><h2>自动租赁沟通与申请</h2><p>独立办公环境 · 月租预算 ≤ USD 5,000 · 租期不限 · 转租或 B 公司承租、A 公司担保</p></div><RouterLink to="/rental-applications">查看自动申请进度</RouterLink></div>
+  <div class="application-heading"><div><h2>自动租赁沟通与申请</h2><p>独立办公环境 · 月租预算 ≤ USD 5,000 · 租期不限 · 转租或 B 公司承租、A 公司担保</p></div><RouterLink to="/rental-work?view=applications">查看申请与办理</RouterLink></div>
   <el-alert title="以租到合适办公室为目标自动回复和协商。需要室内、室外实况；公司名只拍室外，可与室外实况合并。拍摄及代收信服务在预设50～100美元范围内自动协商；实际支付按已配置接口和回执处理。" type="info" :closable="false" show-icon/>
   <el-select v-if="cases.length>1" v-model="selected" @change="emit('select',cases.find(c=>c.id===selected)?.conversation_key||'')" placeholder="选择本联系人的租赁案件" aria-label="租赁条件案件"><el-option v-for="c in cases" :key="c.id" :value="c.id" :label="c.property_id+' · '+labels[c.status]"/></el-select>
   <template v-if="current">

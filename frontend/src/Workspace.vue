@@ -13,6 +13,7 @@ import RentalTrial from './RentalTrial.vue'
 import AccountDraft from './AccountDraft.vue'
 import LocalSimulation from './LocalSimulation.vue'
 import AutonomousOperations from './AutonomousOperations.vue'
+import WorkspaceTabs from './WorkspaceTabs.vue'
 import PagePager from './PagePager.vue'
 import {Refresh,Download,ArrowLeft,View,Search,ChatLineSquare,CircleCheck,Timer} from '@element-plus/icons-vue'
 const route=useRoute(),router=useRouter(),session=useSession()
@@ -57,7 +58,7 @@ const factDialog=ref(false),factCategory=ref<'questions'|'materials'|'informatio
 const factSections=[{key:'questions',label:'问题'},{key:'materials',label:'所需资料'},{key:'information',label:'可用信息'}] as const
 const factTitle=computed(()=>factSections.find(s=>s.key===factCategory.value)?.label||'')
 function openFacts(key:typeof factCategory.value){factCategory.value=key;factDialog.value=true}
-const title=computed(()=>({dashboard:'概览',login:'登录',setup:'初始化管理员',accounts:'发件邮箱',account_form:'邮箱配置',account_import:'批量导入邮箱',account_draft:'待配置邮箱',quick_send:'一键群发',jobs:'发送记录',auto_reply_logs:'自动回复记录',knowledge:'房源知识库',reply_knowledge:'内部知识库',backups:'数据备份',inbox:'邮件原文',follow_up:'收件箱',follow_up_detail:'回信详情看板',reply_history:'邮件往来详情',landlord_knowledge:'房东回复知识库',rental_contacts:'租赁联系人',rental_work:'租赁跟进工作台',rental_trial:'本地试运行',rental_ops:'运行与恢复',rental_simulation:'本地完整收发演练',rental_lab:'对话测试台',rental_applications:'自动申请进度'}[page.value]||'MailPilot'))
+const title=computed(()=>({dashboard:'概览',login:'登录',setup:'初始化管理员',accounts:'发件邮箱',account_form:'邮箱配置',account_import:'批量导入邮箱',account_draft:'待配置邮箱',quick_send:'批量联系',jobs:'投递记录',auto_reply_logs:'投递记录',knowledge:'房源资料',reply_knowledge:'内部参考',backups:'运行与备份',inbox:'邮件原文',follow_up:'收件箱',follow_up_detail:'联系人进度与往来',reply_history:'邮件往来详情',landlord_knowledge:d.value.is_test?'测试中心':'联系人与档案',rental_contacts:'联系人与档案',rental_work:'自动租赁工作台',rental_trial:'测试中心',rental_ops:'运行与备份',rental_simulation:'测试中心',rental_lab:'测试中心',rental_applications:'自动租赁工作台'}[page.value]||'MailPilot'))
 const informationLabel=(r:any)=>r.information_state==='yes'?'已获得':r.information_state==='unknown'?'待核对':'未获得'
 const replyPath=(r:any)=>`/inbox/follow-up/${r.account_id}/${encodeURIComponent(r.peer)}`
 const replyTable=computed(()=>(d.value.contacts||[]).map((r:any)=>({...r,_key:replyPath(r),questions_count:(r.questions||[]).length,materials_count:(r.materials||[]).length,information_label:informationLabel(r)})))
@@ -75,7 +76,7 @@ async function exportProgress(){if(!d.value.latest_export)return;try{exportState
 watch(()=>route.fullPath,()=>{factDialog.value=false;summary.value=null;exportState.value=null;load()},{immediate:true})
 const timer=window.setInterval(()=>{
  if(document.hidden||busy.value||loading.value||document.activeElement?.matches('input,textarea,select'))return
- if(['dashboard','jobs','auto_reply_logs','follow_up','follow_up_detail','rental_applications'].includes(page.value))load()
+ if(['dashboard','jobs','auto_reply_logs','follow_up','follow_up_detail','rental_applications',...(route.query.view==='settings'?[]:['rental_work'])].includes(page.value))load()
  if(exportState.value&&exportState.value.status!=='done')exportProgress()
 },5000)
 onBeforeUnmount(()=>{clearInterval(timer);controller?.abort()})
@@ -83,6 +84,7 @@ onBeforeUnmount(()=>{clearInterval(timer);controller?.abort()})
 <template><header class="page-heading"><div><div class="page-eyebrow">MAILPILOT WORKSPACE</div><h1>{{title}}</h1><p class="page-description">{{description}}</p></div><el-button :icon="Refresh" @click="load" :loading="loading" :disabled="busy">刷新</el-button><el-button text v-if="session.authenticated" @click="action('/logout')">退出</el-button></header>
 <el-alert v-if="error" :title="error" type="error" show-icon :closable="false"/><el-alert v-for="(m,i) in messages" :key="i" :title="m[1]" type="success" show-icon :closable="false"/><p v-if="busy" role="status">正在处理，请勿重复提交…</p>
 <section class="page-content" :class="['page-'+page,{pending:busy}]">
+<WorkspaceTabs/>
 <FormPanel v-if="page==='login'||page==='setup'" :key="page" :fields="page==='login'?[field('password','管理员密码','password','',true)]:[field('password','管理员密码（至少8位）','password','',true),field('confirm','确认密码','password','',true)]" :submit="page==='login'?'登录':'初始化'" @submit="submit(route.path,$event)"/>
 <template v-if="page==='dashboard'">
  <div class="stats"><article v-for="(v,k) in d.counts" :key="k"><strong>{{v}}</strong><span>{{metricLabels[String(k)]||k}}</span></article><article><strong>{{d.knowledge_count}}</strong><span>房源</span></article><article><strong>{{d.auto_reply_count}}</strong><span>回复成功</span></article></div>
@@ -151,5 +153,5 @@ onBeforeUnmount(()=>{clearInterval(timer);controller?.abort()})
  </el-dialog>
 </template>
 <PagePager v-if="paginatedPages.includes(page) && page!=='accounts'" :page="d.page||1" :total="pageTotal" @change="goPage"/>
-<div v-else-if="!paginatedPages.includes(page) && pages>1" class="pagination"><el-pagination background :current-page="d.page||1" :page-count="pages" layout="prev, pager, next" @current-change="goPage"/><span>共 {{pages}} 页</span></div>
+<div v-else-if="!paginatedPages.includes(page) && page!=='landlord_knowledge' && pages>1" class="pagination"><el-pagination background :current-page="d.page||1" :page-count="pages" layout="prev, pager, next" @current-change="goPage"/><span>共 {{pages}} 页</span></div>
 </section><footer>MailPilot 邮件管理平台<span>时间以 UTC 显示</span></footer></template>

@@ -98,6 +98,7 @@ def create_app(test_config=None):
         FEISHU_NOTIFY_TIMEOUT=float(os.getenv("FEISHU_NOTIFY_TIMEOUT", "10")),
         FEISHU_NOTIFY_RETRIES=int(os.getenv("FEISHU_NOTIFY_RETRIES", "3")),
         INTEGRATION_API_KEY=os.getenv("INTEGRATION_API_KEY", ""),
+        RENTAL_RECEIPT_PROVIDERS=os.getenv('RENTAL_RECEIPT_PROVIDERS','{}'),
         RENTFLOW_MANAGES_MAIL=True,
         RENTAL_WORKFLOW=os.getenv("RENTAL_WORKFLOW", "application"),
         RENTAL_OPERATING_MODE=os.getenv('RENTAL_OPERATING_MODE','live'),

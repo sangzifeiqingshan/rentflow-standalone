@@ -27,7 +27,7 @@ def _identity(db, conversation_key, message_key):
                              (int(account), message_key)).fetchone()
         if row:
             from .rental_contacts import canonical
-            return int(account), canonical(db,row['sender']), thread
+            return int(account), canonical(db,row['sender'],int(account),thread), thread
     elif conversation_key.startswith('case:'):
         row = db.execute('SELECT c.account_id,c.recipient,j.outbound_id FROM rentflow_cases c '
                          'LEFT JOIN mail_jobs j ON j.id=c.first_job_id WHERE c.id=?',
@@ -65,7 +65,14 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
         db.commit()
         if owned:return {'action':'handoff','reply':'','handoff':True,'completed':False,'reason':'该邮件的申请已由人工接手，旧草稿不再自动发送','workflow_version':VERSION}
         if superseded:return {'action':'none','reply':'','handoff':False,'completed':False,'reason':'人工已明确退回补问，旧草稿已被替代','workflow_version':VERSION}
-        return json.loads(row['result_json'])
+        from .rental_autonomy import enabled as autonomous
+        result=json.loads(row['result_json'])
+        if autonomous():
+            newer=db.execute('SELECT 1 FROM rentflow_turns WHERE conversation_key=? AND version>?',(conversation_key,row['version'])).fetchone()
+            if newer:return {**result,'action':'none','reply':'','application_documents':[],'reason':'已有新来信与处理结果，取消此邮件的旧拟回复'}
+            from .rental_fulfillment import refresh_cached_application
+            return refresh_cached_application(db,conversation_key,message_key,result,content,inbound_id)
+        return result
     from .rental_dialogue import process_turn, DIALOGUE_EXTENSION, SWITCH, REFERENCE, case_key
     controlled = db.execute("SELECT * FROM rental_application_cases WHERE (root_key=? OR conversation_key=?) AND (status='application_in_progress' OR outcome IN ('leased','lost'))",(conversation_key,conversation_key)).fetchall()
     # Continue receiving human-owned conversations, while explicitly new offices
@@ -119,16 +126,38 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
         app.config['LLM_MODEL'], timeout=app.config['LLM_TIMEOUT'], connect_retries=app.config['LLM_RETRIES'])
     messages=extraction_messages(state, sources, last_question)
     messages[0]['content'] += DIALOGUE_EXTENSION
+    from .rental_materials import EXTRACTION_EXTENSION
+    messages[0]['content'] += EXTRACTION_EXTENSION
     if state.get('office_contexts'):
         messages.append({'role':'system','content':'Existing office references: '+json.dumps(
             {k:v['reference'] for k,v in state['office_contexts'].items()},ensure_ascii=False)})
     raw = {'intent':'business','updates':[],'questions':[]} if direct_action else client.complete(messages)
     protected={r['conversation_key'].split('#office:',1)[1] if '#office:' in r['conversation_key'] else 'base' for r in controlled}
     protected|={k.split('#office:',1)[1] if '#office:' in k else 'base' for k in office_stops}
-    from .rental_preferences import load_preferences
+    from .rental_preferences import reply_preferences
     state, office_results, output = process_turn(state,raw,sources,str(message_key),property_id,last_question,
                                                 bool(last_question and last_question==saved_draft),protected,
-                                                preferences=load_preferences(db))
+                                                preferences=reply_preferences(db))
+    application_documents=[]
+    from .rental_autonomy import enabled as autonomous
+    if autonomous() and len(office_results)==1 and output['reply']:
+        from .rental_fulfillment import package,package_note,prepare_forms
+        _,office,child,office_plan=office_results[0]
+        existing=db.execute('SELECT * FROM rental_application_cases WHERE conversation_key=?',(case_key(conversation_key,office_results[0][0]),)).fetchone()
+        pack=package(db,child,content,existing)
+        if child.get('automation',{}).get('application_proposed') or child.get('automation',{}).get('phase')=='awaiting_contract':
+            forms=prepare_forms(db,inbound_id)
+            child['automation']['application_forms']=forms
+            pack['forms']=forms
+            for form in forms:
+                if form['document_id']:
+                    document=db.execute('SELECT id,sha256 FROM rental_company_documents WHERE id=?',(form['document_id'],)).fetchone()
+                    pack['references'].append(dict(document))
+        note=package_note(db,pack)
+        if note:output['reply']=output['reply'].replace('\n\nKind regards,','\n\n'+note+'\n\nKind regards,')
+        application_documents=pack['references']
+        office_plan['automation']=child.get('automation',{})
+        state['automation']=child.get('automation',{})
     decision=output['active_plan'];reply=output['reply']
     state['history'] = [*actual_history, {'speaker': 'customer', 'text': content},
                         *([{'speaker': 'assistant', 'text': reply}] if reply else [])][-48:]
@@ -140,8 +169,16 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
               'human_control': bool(output.get('human_control')),
               'application_status': decision['status'], 'reason': '；'.join(decision['review_reasons']),
               'requirements': decision, 'workflow_version': VERSION}
+    if application_documents:result['application_documents']=application_documents
+    if application_documents or result['requirements'].get('automation',{}).get('application_proposed'):
+        from .rental_fulfillment import configuration_hash
+        result['application_configuration_hash']=configuration_hash(db)
     if output.get('human_control'):
         result.update(action='handoff',handoff=True,reply='',handoff_after_send=False)
+    # Form/cache preparation may have written immutable document versions.
+    # Commit those before the optimistic turn transaction; progress still uses
+    # the version/source checks below and cannot become sent at this point.
+    db.commit()
     begin_write(db)
     try:
         cached = db.execute('SELECT result_json FROM rentflow_turns WHERE conversation_key=? AND message_key=?',
@@ -171,6 +208,18 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
             if output.get('human_control'):
                 db.execute("UPDATE rental_application_cases SET handoff_delivery='not_required' WHERE conversation_key=?",(key,))
         record_turn(app,db,conversation_key,str(message_key),state,output,inbound_id=inbound_id)
+        if autonomous() and inbound_id:
+            from .rental_materials import process as process_materials
+            cases=db.execute('SELECT * FROM rental_application_cases WHERE root_key=? OR conversation_key=?',(conversation_key,conversation_key)).fetchall()
+            material_reports=process_materials(db,inbound_id,cases,documents,raw)
+            questions=list(dict.fromkeys(r['question'] for r in material_reports if r.get('question')))
+            if questions and result['reply'] and not result.get('stop_contact'):
+                result['reply']=result['reply'].replace('\n\nKind regards,','\n\n'+questions[0]+'\n\nKind regards,')
+                state['history'][-1]['text']=result['reply']
+                state['last_question_targets']=[];state['last_asked_fields']=[];state['last_negotiation_fields']=[]
+                for office in state.get('office_contexts',{}).values():
+                    office['state']['last_asked_fields']=[];office['state']['last_negotiation_fields']=[]
+            result['material_reports']=material_reports
         db.execute('INSERT INTO rentflow_turns(conversation_key,message_key,version,state_json,result_json) VALUES(?,?,?,?,?)',
                    (conversation_key, str(message_key), version + 1, json.dumps(state, ensure_ascii=False),
                     json.dumps(result, ensure_ascii=False)))

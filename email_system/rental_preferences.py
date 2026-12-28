@@ -12,6 +12,15 @@ def load_preferences(db):
     return {key:data.get(key,'') for key in FIELDS if isinstance(data.get(key,''),str)} if isinstance(data,dict) else {}
 
 
+def reply_preferences(db):
+    from .rental_fulfillment import company_fields
+    values=load_preferences(db);fields=company_fields(db)
+    # Only approved conversational facts, not the full confidential application.
+    for key in ('tenant_legal_name','tenant_business_activity'):
+        if fields.get(key):values[key]=fields[key]
+    return values
+
+
 def save_preferences(db,values):
     clean={}
     for key in FIELDS:

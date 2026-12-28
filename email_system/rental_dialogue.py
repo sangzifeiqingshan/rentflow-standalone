@@ -262,6 +262,10 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
         extraction=copy.deepcopy(extraction)
         if isinstance(extraction.get('updates'),list):extraction['updates']=[u for u in extraction['updates'] if not (isinstance(u,dict) and u.get('field') in conditional)]
         child=safe_extract(child,extraction,scoped_sources,message_key,last_question)
+        from .rental_autonomy import enabled as autonomous
+        if autonomous():
+            from .rental_extra_fees import update as update_extra_fees
+            child['unapproved_charges']=update_extra_fees(child.get('unapproved_charges'),scoped_sources.get('current',''),message_key)
         for field,item in child.get('facts',{}).items():
             if item.get('message_key')==str(message_key) and field not in conditional:
                 child.get('conditions',{}).pop(field,None)

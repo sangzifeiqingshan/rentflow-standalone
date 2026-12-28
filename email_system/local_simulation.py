@@ -69,7 +69,7 @@ def capture(account,job):
     if any(not address.lower().endswith('@simulation.test') for address in targets):raise ValueError('本地演练不允许真实收件人')
     if current['down']:raise ConnectionError('本地合成故障：模拟SMTP服务暂时中断')
     current['outbox'].append({'message_id':str(message['Message-ID']),'parent_id':str(message.get('In-Reply-To','')),
-        'body':message.get_content(),'subject':str(message['Subject']),'recipient':','.join(targets)})
+        'body':(message.get_body(preferencelist=('plain',)).get_content() if message.is_multipart() else message.get_content()),'subject':str(message['Subject']),'recipient':','.join(targets)})
     return True
 
 

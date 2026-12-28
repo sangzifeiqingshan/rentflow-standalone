@@ -76,7 +76,13 @@ with TemporaryDirectory(prefix='rentflow-tests-') as temporary:
     code = pytest.main([*args, '-q', '--basetemp', temporary,
                         '--junitxml', str(OUTPUT / 'results.xml')], plugins=[Isolation()])
 
-unchanged = before == protected_fingerprints()
+after = protected_fingerprints()
+unchanged = before == after
+# Keep the protection strict, and make concurrent runtime changes diagnosable
+# without printing protected file contents or configuration values.
+changes = {'added':sorted(set(after)-set(before)), 'removed':sorted(set(before)-set(after)),
+           'changed':sorted(path for path in set(before)&set(after) if before[path]!=after[path])}
+(OUTPUT / 'isolation-changes.json').write_text(json.dumps(changes,indent=2),encoding='utf-8')
 summary = {
     'exit_code': int(code),
     'external_network_connections_allowed': 0,

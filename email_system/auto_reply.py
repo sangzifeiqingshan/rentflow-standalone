@@ -351,12 +351,17 @@ def _handle_message(app, account, raw, message_id):
                 return 0
         peer = sender
         from .rental_requirements import enabled as application_enabled
+        scoped_thread=''
+        def registered_sender():
+            return bool(scoped_thread) or has_registered_email(db,sender)
         if application_enabled(app.config):
-            from .rental_contacts import canonical, inspect_unknown, suppression
-            if not row and sender and not automatic and not _is_configured_account(db,sender) and not has_registered_email(db, sender):
+            from .rental_contacts import canonical, inspect_unknown, suppression,participant_thread
+            scoped_thread=participant_thread(db,aid,sender,None if row else msg,row['thread_key'] if row else '')
+            if not row and sender and not automatic and not _is_configured_account(db,sender) and not registered_sender():
                 inspect_unknown(db, aid, sender, msg, raw, message_id)
-            peer = canonical(db, sender)
-            if suppression(db, sender):
+                scoped_thread=participant_thread(db,aid,sender,msg)
+            peer = canonical(db, sender,aid,scoped_thread)
+            if suppression(db, peer):
                 db.execute('INSERT OR IGNORE INTO auto_reply_dedup(account_id,message_id) VALUES(?,?)', (aid, message_id))
                 return 1
         wire_parent = parent
@@ -395,8 +400,8 @@ def _handle_message(app, account, raw, message_id):
             if thread:
                 parent = thread["expected_id"]
         valid_sender = bool(sender and not automatic and not _is_configured_account(db, sender))
-        known_sender = bool(valid_sender and has_registered_email(db, sender))
-        if not row and sender and not automatic and not _is_configured_account(db,sender) and not has_registered_email(db, sender):
+        known_sender = bool(valid_sender and registered_sender())
+        if not row and sender and not automatic and not _is_configured_account(db,sender) and not registered_sender():
             # Unknown senders leave only an opaque dedup marker, not a reply-log entry.
             db.execute('INSERT OR IGNORE INTO auto_reply_dedup(account_id,message_id) VALUES(?,?)',
                        (aid, message_id))
@@ -436,10 +441,12 @@ def _handle_message(app, account, raw, message_id):
             if suppression(db, sender, root_key):
                 db.execute('INSERT OR IGNORE INTO auto_reply_dedup(account_id,message_id) VALUES(?,?)', (aid,message_id))
                 return 1
-            if not row and valid_sender and has_registered_email(db,sender):
+            if not row and valid_sender and registered_sender():
                 remember_cc(db,aid,thread,sender,msg)
+                from .rental_contacts import confirm_participant
+                confirm_participant(db,aid,key,sender,question)
         args = (aid, message_id)
-        registered = bool(thread and valid_sender and has_registered_email(db, sender))
+        registered = bool(thread and valid_sender and registered_sender())
         if not row and registered and wire_parent and parent != wire_parent:
             db.execute("INSERT OR IGNORE INTO mail_gateway_references(account_id,gateway_id,outbound_id) VALUES(?,?,?)",
                        (aid, wire_parent, parent))
@@ -576,7 +583,7 @@ def _handle_message(app, account, raw, message_id):
         if active and application_enabled(app.config) and suppression(db,sender,root_key):
             no_reply,completed=True,False
             decision={**decision,'action':'none','reply':'','stop_contact':True,'reason':'该范围已停止联系'}
-        if active and not has_registered_email(db, sender):
+        if active and not registered_sender():
             db.commit()
             no_reply, completed = True, False
             status, error = "ignored", UNREGISTERED_SENDER
@@ -602,6 +609,12 @@ def _handle_message(app, account, raw, message_id):
                 (body, outbound, json.dumps(decision, ensure_ascii=False), *args),
             )
             db.commit()
+            from .rental_fulfillment import authorized_attachments
+            if decision.get('application_configuration_hash'):
+                from .rental_fulfillment import configuration_hash
+                if decision['application_configuration_hash']!=configuration_hash(db):raise RuntimeError('申请资料配置已更新，系统将自动按新版本重新准备')
+            application_files=authorized_attachments(db,decision.get('application_documents',[]))
+            db.commit()
             mail_attempt=True
             send_job(
                 account,
@@ -611,6 +624,7 @@ def _handle_message(app, account, raw, message_id):
                     "bcc": "",
                     "subject": reply_subject if reply_subject.lower().startswith("re:") else "Re: " + reply_subject,
                     "body": body,
+                    "attachments": application_files,
                     "is_html": 0,
                     "outbound_id": outbound,
                     "auto_submitted": True,
@@ -719,6 +733,8 @@ def _handle_message(app, account, raw, message_id):
             from .rental_workflow import after_sent
             after_sent(app,db,aid,key,peer)
     if success:
+        from .rental_fulfillment import record_documents_delivered
+        record_documents_delivered(db,aid,key,message_id,decision.get('application_documents',[]))
         enqueue_event(db, "auto_reply.sent", {"account_id": aid, "thread_key": key,
                                                 "message_id": message_id, "recipient": sender})
     elif status in ("failed", "uncertain", "handoff"):

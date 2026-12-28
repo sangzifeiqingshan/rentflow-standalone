@@ -43,7 +43,7 @@ def application_board(db,case):
             status=('completed' if case.get('outcome') in {'submitted','leased'} else 'in_progress'
                     if case['status']=='application_in_progress' else 'handoff'
                     if case['status'] in {'ready_for_application','review_required'} else 'pending')
-            if auto.get('active'):status='in_progress' if auto.get('phase') in {'application_preparing','awaiting_application_configuration','application_sent','awaiting_contract'} else 'pending'
+            if auto.get('active'):status='completed' if case.get('outcome')=='leased' else 'in_progress' if auto.get('phase') in {'application_preparing','awaiting_application_configuration','application_sent','awaiting_contract','awaiting_handover'} else 'pending'
         else:status='completed' if case.get('outcome')=='leased' else 'failed' if case.get('outcome')=='lost' else 'pending'
         statuses[key]=status;stages.append({'stage':key,'label':label,'status':status})
     if case.get('outcome') in {'leased','lost'}:current='outcome'
@@ -54,7 +54,7 @@ def application_board(db,case):
     artifacts=[]
     for row in db.execute('SELECT * FROM rental_materials WHERE case_id=? ORDER BY id',(case['id'],)):
         artifacts.append({'id':row['id'],'artifact_type':row['material_type'],'stage':MATERIAL_STAGE.get(row['material_type'],'services'),
-            'status':{'promised':'promised','received_unverified':'received','verified':'completed','rejected':'blocked'}.get(row['status'],'pending'),
+            'status':{'promised':'promised','received_unverified':'received','content_matched':'received','needs_clarification':'blocked','verified':'completed','rejected':'blocked'}.get(row['status'],'pending'),
             'file_name':row['filename'],'evidence':row['evidence'],'verified':row['status']=='verified','verified_by':row['verified_by'],'notes':row['note']})
     events=[]
     for row in db.execute('SELECT * FROM rental_events WHERE case_id=? ORDER BY id DESC LIMIT 100',(case['id'],)):
@@ -75,6 +75,6 @@ def application_board(db,case):
     if case.get('automation',{}).get('active'):
         auto=case['automation'];result['stage_definitions']=[[key,'自动申请与签约' if key=='application' else label] for key,label,_ in STAGES]
         result['stage_summaries']['application']=[['执行方式','全自动，无人工审批或认领'],['当前步骤',auto['phase_label']],['下一步',auto['next_action']]]
-        result['stage_summaries']['outcome']=[['真实租赁结果','尚未收到完成租赁所需的可核验回执'],['说明','条件符合或申请信息已发出不代表签约、付款或交付完成']]
+        result['stage_summaries']['outcome']=[['真实租赁结果','已收到并核对签约、付款及交付回执' if case.get('outcome')=='leased' else '尚未收到完成租赁所需的可核验回执'],['说明',case.get('outcome_note') or '条件符合或申请信息已发出不代表签约、付款或交付完成']]
         result['description']='系统自动补问、议价、推进申请并记录材料及接口结果；没有逐单人工审核节点。'
     return result

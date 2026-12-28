@@ -54,9 +54,13 @@ class OpenAICompatibleClient:
                         },
                     )
                     break
-                except (httpx.ConnectTimeout, httpx.ConnectError):
-                    if attempt == self.connect_retries:
-                        raise
+                except httpx.TransportError as exc:
+                    # Protocol disconnects and read timeouts are temporary too.
+                    # Certificate/configuration failures must not loop forever.
+                    if 'CERTIFICATE_VERIFY_FAILED' in str(exc):
+                        raise LLMConfigurationError('模型TLS证书验证失败，请修正连接配置') from exc
+                    if not isinstance(exc,(httpx.ConnectTimeout,httpx.ConnectError)) or attempt == self.connect_retries:
+                        raise LLMTemporaryError('模型连接暂时失败：'+type(exc).__name__) from exc
                     time.sleep(attempt + 1)
         status = response.status_code
         if status in (408, 425, 429) or status >= 500:
@@ -76,6 +80,7 @@ class OpenAICompatibleClient:
             content = choice["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError):
             raise LLMTemporaryError("模型接口返回了无法读取的响应") from None
+        if not isinstance(choice,dict):raise LLMTemporaryError('模型返回了无效的候选结果')
         if choice.get("finish_reason") == "length":
             raise LLMTemporaryError("模型响应被截断")
         if isinstance(content, list):
@@ -83,6 +88,7 @@ class OpenAICompatibleClient:
                               and part.get("type") == "text" and isinstance(part.get("text"), str))
         if not isinstance(content, str) or not content.strip():
             raise LLMTemporaryError("模型返回了空正文")
+        if len(content)>512000:raise LLMTemporaryError('模型返回正文超过处理上限')
         content = content.strip()
         fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content, re.I | re.S)
         try:

@@ -622,6 +622,8 @@ def inbox_follow_up():
 @http_endpoint
 @login_required
 def rental_applications():
+    from .rental_autonomy import enabled
+    if enabled():return redirect('/rental-work?view=applications')
     from .rental_application import application_queue
     return render_template('rental_applications.html', applications=application_queue(get_db())), 200
 

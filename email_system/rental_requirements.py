@@ -425,6 +425,9 @@ def _policy_answers(state):
     """Answer known rental preferences without inventing company background."""
     answers = []
     preferences=state.get('reply_preferences',{})
+    from .rental_autonomy import enabled as autonomous
+    automatic=autonomous()
+    activity=('Our authorized tenant company business activity is: '+preferences['tenant_business_activity']+'.' if preferences.get('tenant_business_activity') else 'The exact tenant business activity has not been supplied yet. Please share permitted office uses while we confirm the application details.')
     size=('Our confirmed office size preference is: '+preferences['office_size']+'. '
           if preferences.get('office_size') else 'We have not confirmed a precise size or square-footage requirement. ')
     location=('Our confirmed search area is: '+preferences['search_area']+'. '
@@ -435,7 +438,7 @@ def _policy_answers(state):
         matched = False
         for pattern, answer in (
             (r'is this (?:an? )?AI|are you (?:an? )?(?:AI|bot)|你是.{0,5}(?:AI|机器人)',
-             'Yes, these emails are handled by an automated assistant. If you prefer a person, our team can take over; we will not pretend to be a human.'),
+             'Yes, these emails are handled by an automated assistant. Please send the rental terms and any questions here so we can continue in writing.' if automatic else 'Yes, these emails are handled by an automated assistant. If you prefer a person, our team can take over; we will not pretend to be a human.'),
             (r'what (?:are you looking for|kind of (?:space|office))',
              'We are looking for a separate, independent commercial office with full independent water and electricity bills. Our total monthly rent budget is up to USD 5,000.'),
             (r'what size|square footage|how many.{0,12}(?:sq|square)|how (?:much|large).{0,15}(?:space|area)|floor.area|面积|多大',
@@ -443,11 +446,11 @@ def _policy_answers(state):
             (r'(?:what|which|preferred|target).{0,30}(?:city|cities|location|neighbou?rhood|region|market)|(?:what|which) area|where.{0,25}(?:looking|search|office|locat)|地区|区域|城市|哪个区',
              location+'Please share the locations of suitable independent commercial offices you represent; we will confirm whether they fit.'),
             (r'proposed use|what.{0,30}(?:use|business)|description of (?:the|your) use|用途|经营',
-             'We are looking for independent office use. The application team will confirm the tenant company and its exact business activity; we will not invent those details.'),
+             'We are looking for independent office use. '+activity if automatic else 'We are looking for independent office use. The application team will confirm the tenant company and its exact business activity; we will not invent those details.'),
             (r'which suite|哪个.{0,5}(?:房|办公室)',
              'Please identify the specific available suite and its address so we can keep each office and its conditions separate.'),
             (r'like to tour|viewing|can you (?:tour|visit)|when.{0,25}(?:tour|visit)|(?:available|free).{0,35}(?:tour|visit)|参观|看房',
-             viewing+'Please share proposed dates, times and the time zone. Our team needs to confirm availability before any visit is booked; no appointment has been confirmed.'),
+             'We can continue by email and review videos remotely. Could you send indoor and outdoor videos of the actual office, or offer a remote viewing option? No in-person visit has been booked.' if automatic else viewing+'Please share proposed dates, times and the time zone. Our team needs to confirm availability before any visit is booked; no appointment has been confirmed.'),
             (r'budget|maximum.{0,15}rent|how much.{0,20}(?:rent|pay)|预算|最高.{0,5}租金',
              'Our budget for the total monthly rent is up to USD 5,000.'),
             (r'lease.{0,10}(?:term|length|duration)|how long|租期|租多久',

@@ -7,7 +7,7 @@ from .runtime import current_runtime,has_context
 DEFAULT={'monthly_rent_limit':5000,'service_offer':50,'video_total_limit':100,'mail_monthly_limit':100,
          'deposit_months':1,'prepaid_months':1,'negotiation_round_limit':4,'company_profile':''}
 PHASES={'qualifying':'自动确认条件','negotiating':'自动协商条件与费用','application_preparing':'自动准备申请',
-        'application_sent':'申请资料已发送','awaiting_application_configuration':'等待申请资料配置',
+        'application_sent':'申请资料已发送','awaiting_application_configuration':'等待申请资料配置','awaiting_handover':'自动核对付款与交付','leased':'已完成租赁交付',
         'awaiting_contract':'等待租赁合同','waiting_options':'自动寻找替代办公室',
         'waiting_email':'等待对方通过邮件继续','waiting_update':'按对方要求等待后自动跟进','stopped':'已停止联系','not_suitable':'当前办公室不合适'}
 
@@ -66,7 +66,7 @@ def decide(state,decision,metadata,message_key):
     cfg=policy();auto=copy.deepcopy(state.get('automation',{}));old_key=auto.get('last_message_key')
     auto.pop('application_proposed',None)
     auto.update(active=True,last_message_key=str(message_key),policy={k:v for k,v in cfg.items() if k!='company_profile'})
-    decision=copy.deepcopy(decision);reasons=[];questions=[];phase='qualifying'
+    decision=copy.deepcopy(decision);reasons=[];questions=[];topics=[];phase='qualifying'
     if decision['status'] in {'withdrawn','not_suitable','waiting_options'}:
         phase={'withdrawn':'stopped','not_suitable':'not_suitable','waiting_options':'waiting_options'}[decision['status']]
     else:
@@ -83,10 +83,12 @@ def decide(state,decision,metadata,message_key):
             questions.append('We handle rental enquiries through this automated email assistant. Please send the terms, questions or application instructions here so we can continue in writing.')
         rent=value(state,'monthly_rent')
         if rent and rent['currency']=='USD' and rent['period']=='month' and rent['amount']>cfg['monthly_rent_limit']:
+            topics.append('monthly_rent')
             phase='negotiating';reasons.append('自动协商把整套月租降至5000美元以内')
             questions.append('Could you reduce the total monthly rent, including mandatory property charges, to no more than USD 5,000? If not, please recommend another suitable independent office within this budget.')
         for field in ('garbage_bill','internet_bill'):
             if value(state,field) is False:
+                topics.append(field)
                 phase='negotiating';reasons.append(LABELS[field]+'需协商可行方案')
                 questions.append('Can you arrange a legitimate '+('waste collection bill' if field=='garbage_bill' else 'internet service bill')+' for this specific premises, or recommend another office meeting this requirement?')
         for field in ('walkthrough_video','exterior_video','door_sign_video','mail_receiving','mail_photo'):
@@ -94,12 +96,14 @@ def decide(state,decision,metadata,message_key):
                 phase='waiting_options';reasons.append(LABELS[field]+'明确拒绝有偿配合，自动询问替代办公室')
                 questions.append('Could you recommend another suitable independent office whose provider can supply all required videos and letter-handling services?')
         if value(state,'deposit_one_pay_one') is False:
+            topics.append('deposit_one_pay_one')
             phase='negotiating';reasons.append('自动争取押一付一')
             questions.append('Could you accept a one-month deposit and rent paid monthly, instead of the proposed advance payment terms?')
         for field,cap in (('video_fee',cfg['video_total_limit']),('mail_fee',cfg['mail_monthly_limit'])):
             if value(state,field) is not None:
                 total,issue=_fee(state,field,cap)
                 if total is None or issue:
+                    topics.append(field)
                     phase='negotiating';reasons.append(issue)
                     questions.append(('Could we agree on USD '+f"{min(cfg['service_offer'],cap):g}"+' total for all indoor, outdoor and outdoor company-name sign filming, charged once?' if field=='video_fee' else
                         'Could we agree on USD '+f"{min(cfg['service_offer'],cap):g}"+' per month covering receiving company letters and photographing/sending them, with no additional per-letter charges?'))
@@ -111,10 +115,29 @@ def decide(state,decision,metadata,message_key):
         if state.get('conditions') and decision['status']=='review_required':
             phase='negotiating';questions.append('What application information is required before you can confirm these conditions? Please send the form and document checklist; the independent office and separate bills remain required.')
             reasons.append('自动询问前置申请条件，未把有条件承诺记为已满足')
-        if questions and phase not in {'waiting_email','waiting_options'}:
-            auto['negotiation_rounds']=int(auto.get('negotiation_rounds',0))+(old_key!=str(message_key))
-            if auto['negotiation_rounds']>cfg['negotiation_round_limit']:
+        if topics and phase not in {'waiting_email','waiting_options'}:
+            # Count actual new quotes/refusals per topic. Questions, courtesy,
+            # unrelated fact updates and a replay of the same mail consume no round.
+            counts=auto.setdefault('negotiation_topics',{})
+            for field in topics:
+                entry=counts.setdefault(field,{'rounds':0,'last_message_key':''})
+                fact=state.get('facts',{}).get(field,{})
+                if fact.get('message_key')==str(message_key) and entry['last_message_key']!=str(message_key):
+                    entry.update(rounds=entry['rounds']+1,last_message_key=str(message_key))
+            auto['negotiation_rounds']=max((v['rounds'] for v in counts.values()),default=0)
+            if any(counts[f]['rounds']>cfg['negotiation_round_limit'] for f in topics):
                 phase='waiting_options';questions=['These terms do not yet meet our requirements. Do you have another independent commercial office with separate water and electricity bills within our budget?']
+            else:
+                # Ask at most two related questions. Existing answers are supplied
+                # separately by preface_answers; never send the whole checklist.
+                questions=questions[:2]
+                decision['next_fields']=topics[:2]
+                from .rental_requirements import NEGOTIABLE
+                decision['negotiation_fields']=[f for f in topics[:2] if f in NEGOTIABLE]
+        if state.get('unapproved_charges'):
+            phase='negotiating';reasons.append('申请费、中介费等额外费用尚未授权，自动协商减免或替代方案')
+            questions.insert(0,'Could you waive the additional application, broker or administrative charges mentioned, or offer an alternative without these charges? Our filming and letter-handling budgets do not authorize other fees. Please itemize any remaining mandatory charges.')
+            questions=questions[:2]
         if not decision['missing'] and not questions:
             phase='application_preparing'
             questions=['The stated office conditions fit our requirements. Please send the lease application form, submission instructions and the list of required company documents. Please also send the draft lease and any applicable service agreement.']
@@ -126,6 +149,10 @@ def decide(state,decision,metadata,message_key):
                 if auto.get('application_delivered'):
                     phase='awaiting_contract';questions=['Please confirm receipt of our application information and provide the draft lease and next processing steps.']
                     auto['configuration_missing']=['后续签约、付款及交付核验接口尚未接入']
+                    if any(r.get('kind')=='contract_signed' for r in auto.get('execution_receipts',[])):
+                        phase='awaiting_handover';questions=['We have recorded the signing service confirmation for this office. Please confirm the remaining payment and handover steps and provide any outstanding office documents or videos.']
+                        from .rental_execution import configuration
+                        auto['configuration_missing']=[r['name']+'服务尚未接入' for r in configuration(current_runtime) if r['kind'] in {'payment_settled','handover_verified'} and not r['configured']]
                 else:
                     auto['application_payload']=cfg['company_profile']
                     questions=['Please process our rental application using the following authorized company information:\n'+cfg['company_profile']+'\nPlease confirm receipt and advise of any required attachments or next steps.']
@@ -137,6 +164,8 @@ def decide(state,decision,metadata,message_key):
                 if 'mail_fee' in accepted:charges.append('USD '+f"{accepted['mail_fee']['total_usd']:g}"+' per month in total for receiving company letters and photographing/sending them')
                 if charges:questions.insert(0,'We can proceed on the quoted service charges: '+'; '.join(charges)+'. This is not confirmation of a signed lease or a completed payment.')
         decision.update(status='collecting' if phase not in {'waiting_options'} else 'waiting_options',review_reasons=reasons)
+    if phase in {'waiting_options','waiting_email','application_preparing','awaiting_application_configuration','awaiting_contract','awaiting_handover'}:
+        decision['next_fields']=[];decision['negotiation_fields']=[]
     auto['phase']=phase;auto['phase_label']=PHASES[phase];auto['next_action']='；'.join(reasons) or PHASES[phase]
     auto['questions']=questions;auto['requires_human']=False
     state['automation']=auto;decision['automation']=copy.deepcopy(auto)
@@ -170,6 +199,8 @@ def delivered(db,case,message_key=None):
 
 def migrate_system_handoffs(app,db):
     if not enabled() or app.config.get('RENTAL_OPERATING_MODE')=='recovery':return 0
+    from .rental_contacts import migrate_participant_links
+    migrate_participant_links(db)
     from .rental_requirements import plan
     from .rental_contacts import suppression,event
     count=0
@@ -199,14 +230,25 @@ def application_payload(db,case):
     if state.get('automation',{}).get('application_delivered') or case['outcome'] in {'leased','lost'}:return None
     decision,_=decide(state,plan(state),{},case['last_message_key'])
     if not state['automation'].get('application_proposed'):return None
+    from .rental_fulfillment import package,package_note,company_fields
+    source=db.execute('SELECT body FROM external_inbound WHERE account_id=? AND message_id=?',(case['account_id'],case['last_message_key'])).fetchone()
+    pack=package(db,state,source['body'] if source else '',case)
+    reply=outgoing_text(state,decision,'');note=package_note(db,pack)
+    if note:reply=reply.replace('\n\nKind regards,','\n\n'+note+'\n\nKind regards,')
     import hashlib
-    return {'reply':outgoing_text(state,decision,''),'profile_hash':hashlib.sha256(policy(db)['company_profile'].encode()).hexdigest(),
+    digest=json.dumps({'profile':policy(db)['company_profile'],'fields':company_fields(db),'documents':pack},sort_keys=True,ensure_ascii=False)
+    return {'reply':reply,'application_documents':pack['references'],'profile_hash':hashlib.sha256(digest.encode()).hexdigest(),
         'source_message_key':case['last_message_key'],'state':state,'decision':decision}
 
 
 def schedule_applications(app,db):
     if not enabled() or not policy(db)['company_profile']:return
     from .rental_workflow import task
+    from .rental_fulfillment import document_payload
+    for case in db.execute("SELECT * FROM rental_application_cases WHERE status='collecting' AND outcome NOT IN ('leased','lost')").fetchall():
+        payload=document_payload(db,case)
+        if payload:
+            task(db,'auto_documents:'+str(case['id'])+':'+payload['profile_hash']+':'+str(case['version']),'auto_documents',root=case['root_key'],case=case['id'],account=case['account_id'],recipient=case['recipient'],thread=case['thread_key'],payload={k:v for k,v in payload.items() if k not in {'state','decision','reply'}},note='已补齐授权文件，自动补交申请材料',max_attempts=1)
     for case in db.execute("SELECT * FROM rental_application_cases WHERE status='collecting' AND outcome NOT IN ('leased','lost')").fetchall():
         auto=json.loads(case['state_json']).get('automation',{})
         if auto.get('phase') not in {'awaiting_application_configuration','application_preparing'}:continue

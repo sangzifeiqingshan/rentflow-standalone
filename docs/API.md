@@ -20,6 +20,7 @@
 | `POST /api/v1/integrations/rentflow/progress/artifacts` | 更新局部材料 |
 | `GET /api/v1/integrations/rentflow/progress/events` | 查询变更事件 |
 | `POST /api/v1/integrations/conversations/control` | 暂停、恢复及人工接管 |
+| `POST /api/v1/rental-execution/receipts` | 已配置办理服务核对后的申请、签约、付款及交付回执；默认未启用来源 |
 
 主要处理链路：
 
@@ -31,4 +32,6 @@ IMAP 来信 → auto_reply → RentFlow → rentflow_turns
 IMAP 同步 → 中文摘要 → 联系人收件箱 / 导出
 ```
 
-独立识别尚未统一接入每轮自动回复；局部材料合并不会自动推进全部阶段。后续开发要明确唯一事实来源与事件消费顺序。
+独立意图接口继续单独保存结果，不擅自改变全部阶段。默认租赁自动回复在同轮提取中支持有实际附件及逐字引用的材料分类，逐项核对来源、字段和办公室地址；内容匹配不等于真实性核验。
+
+自动模式的浏览器入口统一为`/rental-work?view=applications|tasks|materials|settings`及`/rental-contacts?tab=archive`。公司资料配置、授权文件上传和停用使用登录Cookie与CSRF；机器回执接口使用X-API-Key及逐项配置的来源名称。详细边界与回执要求见[页面合并说明](WORKSPACE_CONSOLIDATION.md)。

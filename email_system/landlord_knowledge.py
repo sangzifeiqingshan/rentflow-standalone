@@ -143,7 +143,7 @@ def archive_inbound(db,inbound_id):
     if not row:return None
     from .rental_contacts import canonical
     attachments=[dict(a) for a in db.execute('SELECT id,filename,content_type,size_bytes FROM external_attachments WHERE inbound_id=? ORDER BY id',(inbound_id,))]
-    return save_message(db,{'mailbox':row['email_address'],'sender':row['sender'],'landlord_email':canonical(db,row['sender']),
+    return save_message(db,{'mailbox':row['email_address'],'sender':row['sender'],'landlord_email':canonical(db,row['sender'],row['account_id'],row['thread_key']),
         'body':row['body'] or '[此邮件没有正文，见邮件附件记录]','subject':row['subject'],'message_id':row['message_id'],'thread_key':row['thread_key'],
         'metadata':{'attachments':attachments},
         'received_at':row['created_at']},source_kind='received_mail',source_record='external:'+str(inbound_id))
@@ -197,8 +197,9 @@ def backfill_live(db):
         AND NOT EXISTS (SELECT 1 FROM landlord_archive_sources k WHERE k.source_record='auto:' || CAST(m.id AS TEXT))
         ORDER BY m.id LIMIT 2000''').fetchall()
     for row in rows:
-        if not registered(db,row['sender']):continue
-        _,created=save_message(db,{'mailbox':row['email_address'],'landlord_email':canonical(db,row['sender']),
+        landlord=canonical(db,row['sender'],row['account_id'],row['thread_key'])
+        if not registered(db,landlord):continue
+        _,created=save_message(db,{'mailbox':row['email_address'],'landlord_email':landlord,
             'sender':row['sender'],'subject':row['subject'],'body':row['question'],'message_id':row['message_id'],
             'thread_key':row['thread_key'],'received_at':row['received_at'] or ''},source_kind='saved_reply',source_record='auto:'+str(row['id']))
         inserted+=created;processed+=1

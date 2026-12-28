@@ -319,6 +319,10 @@ def process_one(app):
                        JOIN external_attachments a ON a.id=j.attachment_id WHERE j.job_id=? ORDER BY a.id""",
                     (job["id"],),
                 ).fetchall()
+                application=database.execute("SELECT payload_json FROM rental_tasks WHERE job_id=? AND kind IN ('auto_application','auto_documents')",(job['id'],)).fetchone()
+                if application:
+                    from .rental_fulfillment import authorized_attachments
+                    job['attachments']=[*job['attachments'],*authorized_attachments(database,json.loads(application['payload_json']).get('application_documents',[]))]
             # 在 SMTP 提交前先持久化 Message-ID；若进程在提交后崩溃，
             # 运维可据此核对投递结果，且超时任务不会被误判为可安全重发。
             claim = database.execute(

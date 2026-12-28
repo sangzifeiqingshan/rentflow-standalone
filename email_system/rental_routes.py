@@ -183,6 +183,7 @@ def mutate(callback,destination='/rental-work'):
 @http_endpoint
 @login_required
 def rental_contacts_page():
+    if request.args.get('tab')=='archive':return _landlord_page('live')
     db=get_db()
     return render_page('rental_contacts.html',contacts=list_contacts(db),
         candidates=db.execute("SELECT id,account_id,message_id,sender,canonical,thread_key,subject,preview,status,note,created_at FROM rental_contact_candidates ORDER BY id DESC LIMIT 100").fetchall(),
@@ -233,6 +234,9 @@ def rental_work_page():
     data['preferences']=load_preferences(db)
     setting=db.execute("SELECT value FROM settings WHERE key='rental_followup_enabled'").fetchone()
     data['followup_enabled']=setting['value']=='1' if setting else bool(current_runtime.config.get('RENTAL_FOLLOWUP_ENABLED'))
+    from .rental_fulfillment import documents,company_fields
+    from .rental_execution import configuration
+    data.update(company_documents=documents(db),company_fields=company_fields(db),execution_services=configuration(current_runtime))
     return render_page('rental_work.html',**data)
 
 
@@ -241,7 +245,61 @@ def rental_work_page():
 @login_required
 def rental_autonomy_policy_save():
     from .rental_autonomy import save_policy
-    return mutate(lambda db:save_policy(db,request.form))
+    return mutate(lambda db:save_policy(db,request.form),'/rental-work?view=settings')
+
+
+@router.post('/rental-work/company-fields')
+@http_endpoint
+@login_required
+def rental_company_fields_save():
+    from .rental_fulfillment import save_fields,FIELDS
+    return mutate(lambda db:save_fields(db,{key:request.form.get(key,'') for key in FIELDS if key in request.form}),'/rental-work?view=settings')
+
+
+@router.post('/rental-work/company-documents')
+@http_endpoint
+@login_required
+def rental_company_document_save():
+    def change(db):
+        from .rental_fulfillment import save_document
+        upload=request.files.get('file')
+        if not upload or request.form.get('authorized')!='1':raise ValueError('请选择文件并确认允许系统按申请需求自动发送')
+        save_document(db,request.form.get('role'),request.form.get('category'),upload.filename,upload.read(8*1024**2+1),upload.content_type)
+    return mutate(change,'/rental-work?view=materials')
+
+
+@router.post('/rental-work/company-documents/{ident:int}/disable')
+@http_endpoint
+@login_required
+def rental_company_document_disable(ident):
+    return mutate(lambda db:db.execute('UPDATE rental_company_documents SET enabled=0 WHERE id=?',(ident,)),'/rental-work?view=materials')
+
+
+@router.get('/rental-work/company-documents/{ident:int}/download')
+@http_endpoint
+@login_required
+def rental_company_document_download(ident):
+    row=get_db().execute('SELECT filename,data FROM rental_company_documents WHERE id=?',(ident,)).fetchone()
+    if not row:return jsonify(error='文件不存在'),404
+    return send_file(BytesIO(bytes(row['data'])),as_attachment=True,download_name=row['filename'],mimetype='application/octet-stream')
+
+
+@router.post('/api/v1/rental-execution/receipts')
+@http_endpoint
+def rental_execution_receipt():
+    from .routes import integration_required
+    @integration_required
+    def accept():
+        from .rental_execution import receive
+        from .operating_mode import local_only
+        if local_only(current_runtime):return jsonify(error='本地演练不接受外部正式办理回执'),400
+        db=get_db();begin_write(db)
+        try:
+            result=receive(current_runtime,db,request.get_json());db.commit()
+            return jsonify(result),200
+        except (ValueError,TypeError,KeyError):
+            db.rollback();return jsonify(error='回执未通过来源、关联、条件或费用核对，请检查连接服务记录'),400
+    return accept()
 
 
 @router.post('/rental-work/preferences')
@@ -310,6 +368,8 @@ def rental_task_action(task_id):
 @http_endpoint
 @login_required
 def rental_material_action():
+    from .rental_autonomy import enabled
+    if enabled():return jsonify(error='全自动模式由材料解析及已配置服务记录核对结果，不要求人工核验'),400
     def change(db):
         material_id=request.form.get('id',type=int);owner=request.form.get('owner','').strip();note=request.form.get('note','').strip()
         status=request.form.get('status');kind=request.form.get('material_type','unclassified')
@@ -379,7 +439,13 @@ def rental_lab_turn():
 @http_endpoint
 @login_required
 def landlord_knowledge_page():
-    return _landlord_page(request.args.get('environment','live'))
+    from .rental_autonomy import enabled
+    if not enabled():return _landlord_page(request.args.get('environment','live'))
+    # Preserve old bookmarks and the explicit isolated test environment.
+    if request.args.get('environment')=='test':return _landlord_page('test')
+    from urllib.parse import urlencode
+    params={k:request.args.get(k,'') for k in ('mailbox','landlord','q','page') if request.args.get(k)}
+    return redirect('/rental-contacts?'+urlencode({'tab':'archive',**params}))
 
 
 @router.get('/landlord-test-knowledge')
@@ -407,7 +473,7 @@ def _landlord_page(environment):
 def landlord_knowledge_sync():
     from .landlord_knowledge import backfill_live
     if request.form.get('environment','live')!='live':return jsonify(error='测试库不能同步正式邮箱记录'),400
-    return mutate(lambda db:backfill_live(db),'/landlord-knowledge?environment=live')
+    return mutate(lambda db:backfill_live(db),'/rental-contacts?tab=archive')
 
 
 @router.post('/landlord-knowledge/import-test')

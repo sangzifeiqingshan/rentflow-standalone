@@ -728,6 +728,50 @@ CREATE TABLE IF NOT EXISTS rental_contact_candidates (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(account_id,message_id)
 );
+CREATE TABLE IF NOT EXISTS rental_participant_links (
+    account_id INTEGER NOT NULL REFERENCES mail_accounts(id),
+    thread_key TEXT NOT NULL,
+    alias TEXT NOT NULL,
+    canonical TEXT NOT NULL,
+    source TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(account_id,thread_key,alias)
+);
+CREATE TABLE IF NOT EXISTS rental_contact_challenges (
+    candidate_id INTEGER PRIMARY KEY REFERENCES rental_contact_candidates(id),
+    token TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS rental_company_documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    role TEXT NOT NULL,
+    category TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    data BLOB NOT NULL,
+    sha256 TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(role,category,sha256)
+);
+CREATE TABLE IF NOT EXISTS rental_document_deliveries (
+    case_id INTEGER NOT NULL REFERENCES rental_application_cases(id),
+    document_id INTEGER NOT NULL REFERENCES rental_company_documents(id),
+    message_key TEXT NOT NULL,
+    delivered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(case_id,document_id)
+);
+CREATE TABLE IF NOT EXISTS rental_execution_receipts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id INTEGER NOT NULL REFERENCES rental_application_cases(id),
+    provider TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(provider,external_id)
+);
 CREATE TABLE IF NOT EXISTS rental_suppressions (
     scope TEXT NOT NULL,
     target TEXT NOT NULL,

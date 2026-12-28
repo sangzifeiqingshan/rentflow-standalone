@@ -13,7 +13,7 @@ const stageLabel=(stage:{key:string,status:string})=>props.data?.stage_definitio
 const items:Record<string,string>={quote:'报价',rental:'出租确认',guarantee:'担保方案',bills:'账单',video:'房屋视频',door_sign_video:'门口视频',tip_bills:'账单补偿',tip_video:'视频补偿',payment:'付款',payment_receipt:'付款回执'}
 const artifactNames:Record<string,string>={interior_video:'室内实况视频',exterior_video:'室外实况视频',company_sign_outdoor:'室外公司名视频',water_bill:'水账单',electricity_bill:'电账单',utility_bill:'水电账单',internet_bill:'网费账单',garbage_bill:'垃圾账单',video:'房屋视频',door_sign_video:'门口视频',payment_receipt:'付款回执'}
 const branches:Record<string,string>={direct:'直接提供',tip_required:'需补偿',tip_negotiating:'补偿协商中',tip_agreed:'补偿已谈妥',refused_even_with_tip:'仍拒绝提供',county_backup:'其他渠道补充',manual:'人工补录'}
-const actors:Record<string,string>={ai:'AI',manual:'人工',finance:'财务',system:'系统'}
+const actors:Record<string,string>={ai:'AI',manual:'人工',finance:'财务',system:'系统',connector:'办理服务'}
 const eventNames:Record<string,string>={'turn.recorded':'租赁条件更新','application.claimed':'人工接手申请','application.return_questions':'人工退回补问','application.submitted':'人工记录已提交申请','application.leased':'人工记录已租到','application.lost':'人工记录未成交','material.received':'收到材料','material.verified':'材料核验通过','material.rejected':'材料核验未通过',status_changed:'状态变更',update_recorded:'信息更新',branch_changed:'获取方式变更',manual_update:'补录资料'}
 const connected=computed(()=>!!props.data?.progress?.conversation_key)
 const progress=computed(()=>props.data?.progress)

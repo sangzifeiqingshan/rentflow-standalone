@@ -13,16 +13,31 @@ def normalize(email):
     return email
 
 
-def canonical(db, email):
+def canonical(db, email, account_id=None, thread_key=''):
     email = str(email or '').strip().lower()
     seen = set()
     while email and email not in seen:
         seen.add(email)
-        row = db.execute('SELECT canonical FROM rental_contact_links WHERE alias=?', (email,)).fetchone()
+        if account_id and thread_key:
+            scoped=db.execute('SELECT canonical FROM rental_participant_links WHERE account_id=? AND thread_key=? AND alias=?',(account_id,thread_key,email)).fetchone()
+            if scoped:
+                email=scoped['canonical'];continue
+        row = db.execute('SELECT canonical,account_id,thread_key,source FROM rental_contact_links WHERE alias=?', (email,)).fetchone()
         if not row:
             break
+        from .rental_autonomy import enabled
+        if enabled() and row['source']!='operator' and row['account_id'] and row['thread_key'] and (row['account_id']!=account_id or row['thread_key']!=thread_key):break
         email = row['canonical']
     return email
+
+
+def migrate_participant_links(db):
+    """Constrain legacy automatic links without expanding any participant access."""
+    for row in db.execute("SELECT * FROM rental_contact_links WHERE account_id IS NOT NULL AND thread_key<>'' AND source IN ('known_correspondent_cc','explicit_outbound_recipient','operator_approved')").fetchall():
+        existing=db.execute('SELECT canonical FROM rental_participant_links WHERE account_id=? AND thread_key=? AND alias=?',(row['account_id'],row['thread_key'],row['alias'])).fetchone()
+        if existing and existing['canonical']!=row['canonical']:continue
+        db.execute('INSERT INTO rental_participant_links(account_id,thread_key,alias,canonical,source) VALUES(?,?,?,?,?) ON CONFLICT(account_id,thread_key,alias) DO NOTHING',(row['account_id'],row['thread_key'],row['alias'],row['canonical'],row['source']))
+        db.execute('DELETE FROM rental_contact_links WHERE alias=?',(row['alias'],))
 
 
 def registered(db, email):
@@ -85,7 +100,14 @@ def owner_for(db, email, account_ids):
 
 
 def suppression(db, email, root_key='', office_key=''):
-    targets = [('contact', canonical(db, email)), ('conversation', root_key), ('office', office_key)]
+    account_id=None;thread_key=''
+    if root_key.startswith('mail:'):
+        _,account,thread_key=root_key.split(':',2)
+        account_id=int(account) if account.isdigit() else None
+    elif root_key:
+        row=db.execute('SELECT account_id,thread_key FROM rental_application_cases WHERE root_key=? OR conversation_key=? LIMIT 1',(root_key,root_key)).fetchone()
+        if row:account_id,thread_key=row['account_id'],row['thread_key']
+    targets = [('contact', canonical(db, email,account_id,thread_key)), ('conversation', root_key), ('office', office_key)]
     for scope, target in targets:
         if target:
             row = db.execute('SELECT reason FROM rental_suppressions WHERE scope=? AND target=?', (scope, target)).fetchone()
@@ -115,8 +137,16 @@ def suppress(db, scope, target, reason):
 
 
 def link_actor(db, alias, parent, account_id=None, thread_key='', source='operator'):
+    from .rental_autonomy import enabled
     alias, parent = normalize(alias), canonical(db, normalize(parent))
     if alias == parent:
+        return
+    if enabled() and account_id and thread_key and source!='operator':
+        existing=db.execute('SELECT canonical FROM rental_participant_links WHERE account_id=? AND thread_key=? AND alias=?',(account_id,thread_key,alias)).fetchone()
+        if existing and existing['canonical']!=parent:raise ValueError('此会话中的参与人已关联另一联系人')
+        if registered(db,alias) and canonical(db,alias)!=parent:raise ValueError('不能合并两个独立登记的联系人')
+        db.execute('INSERT INTO rental_participant_links(account_id,thread_key,alias,canonical,source) VALUES(?,?,?,?,?) ON CONFLICT(account_id,thread_key,alias) DO NOTHING',(account_id,thread_key,alias,parent,source))
+        event(db,'contact.linked',{'alias':alias,'canonical':parent,'source':source,'account_id':account_id,'thread_key':thread_key})
         return
     existing = db.execute('SELECT canonical FROM rental_contact_links WHERE alias=?', (alias,)).fetchone()
     if existing and existing['canonical'] != parent:
@@ -129,7 +159,7 @@ def link_actor(db, alias, parent, account_id=None, thread_key='', source='operat
 
 
 def remember_cc(db, account_id, thread, sender, message):
-    if not thread or canonical(db, sender) != canonical(db, thread['peer']):
+    if not thread or canonical(db, sender,account_id,thread['thread_key']) != canonical(db, thread['peer']):
         return
     bound = {r['email_address'].lower() for r in db.execute('SELECT email_address FROM mail_accounts')}
     for _, email in getaddresses(message.get_all('Cc', [])):
@@ -143,7 +173,7 @@ def remember_cc(db, account_id, thread, sender, message):
 
 
 def inspect_unknown(db, account_id, sender, message, raw, message_id):
-    """A thread reference alone creates a review candidate, never blanket permission."""
+    """References alone grant no access. Ask the known correspondent to confirm."""
     refs = re.findall(r'<[^<>\s]+>', str(message.get('In-Reply-To', '')) + ' ' + str(message.get('References', '')))[-20:]
     if not refs:
         return None
@@ -153,8 +183,11 @@ def inspect_unknown(db, account_id, sender, message, raw, message_id):
           AND t.thread_key=COALESCE(NULLIF(j.external_thread_key,''),j.outbound_id)
         WHERE j.account_id=? AND j.status='sent' AND j.outbound_id IN ({placeholders})''',
         (account_id, *refs)).fetchall()
+    rows=[*rows,*db.execute(f'''SELECT t.thread_key,t.peer,m.sender AS recipients,'' AS cc,'' AS bcc
+        FROM auto_reply_messages m JOIN auto_reply_threads t ON t.account_id=m.account_id AND t.thread_key=m.thread_key
+        WHERE m.account_id=? AND m.status='replied' AND m.outbound_id IN ({placeholders})''',(account_id,*refs)).fetchall()]
     parents = {canonical(db, row['peer']) for row in rows}
-    if len(parents) != 1:
+    if len(parents) != 1 or len({r['thread_key'] for r in rows})!=1:
         return None
     row = rows[0]; parent = canonical(db, row['peer'])
     recipients = {email.lower() for item in rows for _, email in getaddresses([item['recipients'],item['cc'],item['bcc']])}
@@ -169,7 +202,53 @@ def inspect_unknown(db, account_id, sender, message, raw, message_id):
         (account_id,message_id,sender.lower(),parent,row['thread_key'],str(message.get('Subject',''))[:500],
          _message_body(message, limit=12000),payload,
          '' if payload else '邮件超过保留上限，需从原邮箱重新读取，不会假装已保存附件'))
+    from .rental_autonomy import enabled
+    if enabled():schedule_identity_confirmation(db,account_id,message_id)
     return None
+
+
+def participant_thread(db,account_id,email,message=None,thread_key=''):
+    """A scoped assistant is known only in the thread actually referenced."""
+    if thread_key:
+        row=db.execute('SELECT thread_key,canonical FROM rental_participant_links WHERE account_id=? AND thread_key=? AND alias=?',(account_id,thread_key,email)).fetchone()
+        return row['thread_key'] if row and registered(db,row['canonical']) else ''
+    if message is None:return ''
+    refs=re.findall(r'<[^<>\s]+>',str(message.get('In-Reply-To',''))+' '+str(message.get('References','')))[-20:]
+    matches=set()
+    for row in db.execute('SELECT thread_key,canonical FROM rental_participant_links WHERE account_id=? AND alias=?',(account_id,email)):
+        if not registered(db,row['canonical']):continue
+        key=row['thread_key']
+        for ref in refs:
+            if ref==key or db.execute('SELECT 1 FROM auto_reply_threads WHERE account_id=? AND thread_key=? AND expected_id=?',(account_id,key,ref)).fetchone() or db.execute("SELECT 1 FROM mail_jobs WHERE account_id=? AND external_thread_key=? AND outbound_id=? AND status='sent'",(account_id,key,ref)).fetchone() or db.execute("SELECT 1 FROM auto_reply_messages WHERE account_id=? AND thread_key=? AND outbound_id=? AND status='replied'",(account_id,key,ref)).fetchone():
+                matches.add(key)
+    return next(iter(matches)) if len(matches)==1 else ''
+
+
+def schedule_identity_confirmation(db,account_id,message_id):
+    from .rental_workflow import task
+    import secrets
+    row=db.execute('SELECT * FROM rental_contact_candidates WHERE account_id=? AND message_id=?',(account_id,message_id)).fetchone()
+    if not row or row['status'] not in {'pending','awaiting_confirmation'}:return
+    if suppression(db,row['canonical']):return
+    shared=db.execute("SELECT c.id FROM rental_contact_candidates c JOIN rental_contact_challenges v ON v.candidate_id=c.id WHERE c.account_id=? AND c.thread_key=? AND c.sender=? AND c.canonical=? AND c.status='awaiting_confirmation' ORDER BY c.id LIMIT 1",(account_id,row['thread_key'],row['sender'],row['canonical'])).fetchone()
+    if shared and shared['id']!=row['id']:
+        db.execute("UPDATE rental_contact_candidates SET status='awaiting_confirmation',note='复用此会话已经发起的身份确认，保留原信等待自动接续' WHERE id=?",(row['id'],));return
+    db.execute('INSERT INTO rental_contact_challenges(candidate_id,token) VALUES(?,?) ON CONFLICT(candidate_id) DO NOTHING',(row['id'],secrets.token_hex(4).upper()))
+    task(db,'participant:'+str(row['id']),'participant_confirmation',root=f"mail:{account_id}:{row['thread_key']}",account=account_id,recipient=row['canonical'],thread=row['thread_key'],payload={'candidate_id':row['id']},max_attempts=1,note='系统向原联系人确认新参与人身份；确认前不共享资料')
+    db.execute("UPDATE rental_contact_candidates SET status='awaiting_confirmation',note='已安排向原联系人自动确认，等待邮件回复' WHERE id=?",(row['id'],))
+
+
+def confirm_participant(db,account_id,thread_key,sender,content):
+    """Accept only an explicit token returned by the original known peer."""
+    from .mail_content import current_business_text
+    text=current_business_text(content)
+    for row in db.execute("SELECT c.*,v.token FROM rental_contact_candidates c JOIN rental_contact_challenges v ON v.candidate_id=c.id WHERE c.account_id=? AND c.thread_key=? AND c.canonical=? AND c.status='awaiting_confirmation'",(account_id,thread_key,sender.lower())).fetchall():
+        pattern=r'(?im)^\s*AUTHORIZE\s+'+re.escape(row['sender'])+r'\s+'+re.escape(row['token'])+r'\s*[.!]?\s*$'
+        sent=db.execute("SELECT 1 FROM rental_tasks t JOIN mail_jobs j ON j.id=t.job_id WHERE t.task_key=? AND j.status='sent'",('participant:'+str(row['id']),)).fetchone()
+        if sent and re.search(pattern,text,re.I):
+            link_actor(db,row['sender'],row['canonical'],account_id,thread_key,'peer_confirmed')
+            db.execute("UPDATE rental_contact_candidates SET status='approved',note='原联系人已通过确认邮件授权，等待自动处理原信' WHERE account_id=? AND thread_key=? AND sender=? AND canonical=? AND status='awaiting_confirmation'",(account_id,thread_key,row['sender'],row['canonical']))
+            event(db,'contact.automatically_confirmed',{'candidate_id':row['id'],'account_id':account_id,'thread_key':thread_key})
 
 
 def approve_candidate(db, candidate_id):
@@ -191,5 +270,6 @@ def list_contacts(db):
         item = dict(row) if row else {'email':email,'label':'','timezone':'','owner_account_id':None,'active':1,'source':'knowledge'}
         item['suppressed'] = suppression(db,email)
         item['aliases'] = [r['alias'] for r in db.execute('SELECT alias FROM rental_contact_links WHERE canonical=?',(email,))]
+        item['aliases']=sorted(set(item['aliases'])|{r['alias'] for r in db.execute('SELECT alias FROM rental_participant_links WHERE canonical=?',(email,))})
         result.append(item)
     return result
