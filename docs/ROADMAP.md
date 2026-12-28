@@ -42,3 +42,5 @@
 当前验证记录见[验证记录](VALIDATION.md)与[本轮合并和自动化说明](WORKSPACE_CONSOLIDATION.md)。
 
 本轮可靠性加固的逐项状态、外部阻塞和恢复后顺序，统一见[16项执行与上线清单](AUTONOMY_RELEASE_CHECKLIST.md)。语气与风格由其他Agent单独负责，不在可靠性加固中改动。
+
+2026-12-28后续：Docker已恢复，隔离完整应用镜像、Linux双进程Worker及11项容器恢复检查通过；新增带明确字段标记的Word申请表填写。范围、验证结果及尚不支持的格式见[Linux容器与申请格式扩展](CONTAINER_VALIDATION.md)。目标生产服务器、真实邮箱及实际办理服务仍分别验收。

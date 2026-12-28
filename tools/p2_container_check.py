@@ -39,7 +39,11 @@ def main():
             from email_system.security import hash_password
             db.execute("INSERT INTO settings(key,value) VALUES('admin_password',?) ON CONFLICT(key) DO NOTHING",(hash_password('p2-local-password'),));db.commit()
             if db.execute("SELECT value FROM settings WHERE key='p2_environment'").fetchone():
-                save('seed.json',{'seeded':True,'reused_local_fixture':True});return
+                assert db.execute('SELECT COUNT(*) n FROM rental_application_cases').fetchone()['n']==1
+                assert db.execute('SELECT COUNT(*) n FROM external_attachments').fetchone()['n']==1
+                assert db.execute("SELECT COUNT(*) n FROM mail_accounts WHERE label='P2 synthetic'").fetchone()['n']==1
+                with redis.from_url(redis_url) as client:client.set('p2:restore-marker','synthetic-persistent-value')
+                save('seed.json',{'seeded':True,'reused_local_fixture':True,'actual_leased':0,'synthetic_only':True});return
             if db.execute('SELECT COUNT(*) n FROM mail_accounts').fetchone()['n']:
                 raise RuntimeError('Refuse to seed over existing mailbox accounts')
             db.execute("INSERT INTO settings VALUES('p2_environment','synthetic-local-only')")
@@ -63,18 +67,12 @@ def main():
             from email_system.landlord_knowledge import store,save_message
             with store(runtime,'test') as archive:
                 save_message(archive,{'mailbox':'tenant@example.test','landlord_email':'history@example.test','body':'Synthetic test archive only'},source_kind='p2_synthetic')
-            from email_system import rental_trial
-            ident=rental_trial.new_run(runtime,'P2 synthetic reviewed journey')
-            for name in ('qualification','services','fees'):
-                turn=rental_trial.draft(runtime,ident,name,*scenario(name));rental_trial.review(runtime,ident,turn,'approved','P2 tester','Synthetic source matches')
-            rental_trial.outcome(runtime,ident,'simulated_application','P2 tester','Simulated only')
-            rental_trial.outcome(runtime,ident,'simulated_leased','P2 tester','Simulated only')
             assert not db.execute("SELECT 1 FROM rental_application_cases WHERE outcome='leased'").fetchone()
             assert db.execute("SELECT to_regclass('public.trial_runs') table_name").fetchone()['table_name'] is None
             from email_system.worker import process_one
             assert not process_one(runtime)
             with redis.from_url(redis_url) as client:client.set('p2:restore-marker','synthetic-persistent-value')
-            save('seed.json',{'seeded':True,'database':'postgresql','source_offices':1,'simulated_leased':1,'actual_leased':0,'pending_mail_not_claimed':True,'test_archive_separate':True})
+            save('seed.json',{'seeded':True,'database':'postgresql','source_offices':1,'simulated_leased':0,'actual_leased':0,'pending_mail_not_claimed':True,'test_archive_separate':True})
         elif args.phase in {'probe','await-probe'}:
             if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',args.marker):raise ValueError('Valid marker required')
             from email_system.celery_app import local_probe,celery

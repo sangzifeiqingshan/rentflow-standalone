@@ -183,15 +183,19 @@ def prepare_forms(db,inbound_id):
     """Bound parsing in a child process; cached result contains no original bytes."""
     fields=company_fields(db)
     if not fields or not inbound_id:return []
-    cache_key='prepared_application_forms:'+str(inbound_id)+':'+hashlib.sha256(json.dumps(fields,sort_keys=True).encode()).hexdigest()
+    cache_key='prepared_application_forms:v2:'+str(inbound_id)+':'+hashlib.sha256(json.dumps(fields,sort_keys=True).encode()).hexdigest()
     cached=db.execute('SELECT value FROM settings WHERE key=?',(cache_key,)).fetchone()
     if cached:return json.loads(cached['value'])
     results=[]
     import base64
-    for row in db.execute("SELECT id,filename,data FROM external_attachments WHERE inbound_id=? AND direction='received' AND content_type='application/pdf' AND data IS NOT NULL ORDER BY id LIMIT 3",(inbound_id,)).fetchall():
+    for row in db.execute("SELECT id,filename,content_type,data FROM external_attachments WHERE inbound_id=? AND direction='received' AND data IS NOT NULL ORDER BY id LIMIT 10",(inbound_id,)).fetchall():
         if len(row['data'])>8*1024**2:continue
+        if not row['filename'].lower().endswith(('.pdf','.docx')) and row['content_type'] not in {'application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document'}:continue
         try:
-            output=subprocess.run([sys.executable,'-m','email_system.rental_fulfillment'],input=json.dumps({'data':base64.b64encode(bytes(row['data'])).decode(),'fields':fields}).encode(),capture_output=True,timeout=20,check=True)
+            from .attachment_detection import detect_type
+            kind,_=detect_type(bytes(row['data']),row['filename'],row['content_type'])
+            if kind not in {'pdf','docx'}:continue
+            output=subprocess.run([sys.executable,'-m','email_system.rental_fulfillment'],input=json.dumps({'data':base64.b64encode(bytes(row['data'])).decode(),'fields':fields,'format':kind}).encode(),capture_output=True,timeout=20,check=True)
             parsed=json.loads(output.stdout);report=parsed['report']
             if report.get('not_application'):continue
             if not report['filled'] and not report['missing_required']:
@@ -199,7 +203,7 @@ def prepare_forms(db,inbound_id):
             # Unsigned is explicit. A required unknown field blocks submission.
             document=None
             if not report['missing_required']:
-                document=save_document(db,'tenant','application_form','application-'+str(row['id'])+'-unsigned.pdf',base64.b64decode(parsed['data']),'application/pdf',generated=True)
+                document=save_document(db,'tenant','application_form','application-'+str(row['id'])+'-unsigned.'+kind,base64.b64decode(parsed['data']),generated=True)
             results.append({'attachment_id':row['id'],'document_id':document,**report})
         except (ValueError,KeyError,subprocess.SubprocessError):
             results.append({'attachment_id':row['id'],'document_id':None,'missing_required':['申请表无法完整读取'],'filled':[],'signature_fields':[],'signed':False})
@@ -242,5 +246,8 @@ def refresh_cached_application(db,root,message_key,result,content,inbound_id):
 
 if __name__=='__main__':
     import base64
-    payload=json.loads(sys.stdin.buffer.read(12*1024**2));data,report=fill_pdf(base64.b64decode(payload['data']),payload['fields'])
+    payload=json.loads(sys.stdin.buffer.read(12*1024**2))
+    from .application_docx import fill_docx
+    fill=fill_docx if payload.get('format')=='docx' else fill_pdf
+    data,report=fill(base64.b64decode(payload['data']),payload['fields'])
     sys.stdout.write(json.dumps({'data':base64.b64encode(data).decode(),'report':report},ensure_ascii=False))
