@@ -7,9 +7,10 @@ from .rental_evidence import conditional_bills, rent_total_uncertain
 
 from .rental_requirements import (
     VERSION, LABELS, QUESTIONS, RequirementsError, apply_extraction, plan, reply_for, upgrade_state, preface_answers,
-    state_style,
+    state_style, styled_question, _formality_variant, _styled_answer,
 )
-from .rentflow_agent.styles import get_style, reply_greeting
+from .rentflow_agent.scenario_library import scenario_sentence
+from .rentflow_agent.styles import DEFAULT_STYLE, canonical_style_id, get_style, reply_greeting
 
 BASE_KEYS={'intent','updates','questions','ambiguities','compensation_refusals'}
 SWITCH=re.compile(r'\b(?:another|other|different|alternative|second)\s+(?:office|suite|unit|property|space)\b|另一(?:间|套|处)|另外.{0,3}(?:房|办公室)',re.I)
@@ -164,27 +165,122 @@ def _adapt_plan(child,metadata):
     return decision
 
 
-def _closing(state):
-    return 'Kind regards,'
+_WAITING_OPTIONS_VARIANTS = {
+    'formal': (
+        'Thank you for letting us know. We will keep your office in mind if a suitable independent commercial space becomes available, and we will respect your preferred timing for any follow-up.',
+        'Thank you for the update. If a suitable independent commercial office becomes available later, please let us know. We will respect your preferred timing for any follow-up.',
+    ),
+    'neutral': (
+        'Thanks for letting us know. Please keep us in mind if a suitable independent commercial office becomes available. We will respect your preferred timing for any further contact.',
+        'Thanks for the update. If a suitable independent office becomes available later, please keep us in mind. We will respect your timing on any follow-up.',
+    ),
+    'casual': (
+        'Thanks for the update. If a suitable independent office comes up later, please keep us in mind. We will respect your timing on any follow-up.',
+        'Thanks for letting us know. If a suitable independent office opens up later, please get in touch. We will respect your timing on any follow-up.',
+    ),
+}
+
+_VIEWING_VARIANTS = {
+    'formal': (
+        'Thank you for offering a viewing. We have noted the proposed arrangements; our team will confirm attendance rather than assume a booking.',
+        'Thank you for the viewing offer. We have noted the proposed arrangements and will confirm attendance separately; no visit is booked yet.',
+    ),
+    'neutral': (
+        'Thanks for offering a viewing. We have noted the proposed arrangements; our team will confirm attendance rather than assume a booking.',
+        'Thanks for the viewing offer. We have noted the proposed arrangements and will confirm separately; no visit is booked yet.',
+    ),
+    'casual': (
+        'Thanks for the viewing offer. We have noted the proposed timing and will confirm separately; no visit is booked yet.',
+        'Thanks for offering a viewing. We have noted the proposed arrangements and will confirm separately; nothing is booked yet.',
+    ),
+}
+
+_SCOPE_VARIANTS = {
+    'formal': (
+        'Thank you for the options. Which specific office, address or suite does each quoted rent and condition refer to? Please separate the details for each office so we can evaluate them accurately.',
+        'Thank you for the options. Could you confirm which specific office, address or suite each quoted rent and condition belongs to? Please list the details separately for each office so we can assess them accurately.',
+    ),
+    'neutral': (
+        'Thanks for the options. Which specific office, address or suite does each quoted rent and condition refer to? Please separate the details for each office so we can evaluate them accurately.',
+        "Thanks for the options. Which specific office, address or suite does each quoted rent and condition belong to? Please list each office's details separately so we can assess them properly.",
+    ),
+    'casual': (
+        "Thanks for the options. Which specific office, address or suite does each rent and condition belong to? Could you list each office's details separately so we can compare them?",
+        'Thanks for the options. Which specific office, address or suite do these rents and conditions belong to? Please list each office separately so we can assess them accurately.',
+    ),
+}
+
+_CLARIFY_GENERIC_VARIANTS = {
+    'formal': (
+        'Could you clarify the point in your message so we can record it accurately?',
+        'Could you clarify which detail in your message needs attention before we record it?',
+    ),
+    'neutral': (
+        'Could you clarify which point in your message you mean so we can record it accurately?',
+        'Could you clarify the detail in your message so we can record it accurately?',
+    ),
+    'casual': (
+        'Could you clarify what you meant so we can record it accurately?',
+        'Could you clarify which part of your message you mean so we can record it accurately?',
+    ),
+}
+
+
+def _scope_question(style_id):
+    canonical=canonical_style_id(style_id or DEFAULT_STYLE)
+    if canonical==DEFAULT_STYLE:
+        return ('Thank you for the options. Which specific office, address or suite does each quoted rent '
+                'and condition refer to? Please separate the details for each office so we can evaluate them accurately.')
+    return _formality_variant(canonical,'scope_ambiguous',_SCOPE_VARIANTS)
 
 
 def _render(child,decision):
-    style_id=state_style(child);greeting=reply_greeting(style_id);closing=_closing(child)
+    style_id=state_style(child);greeting=reply_greeting(style_id)
     if decision['status']=='waiting_options':
-        return f'{greeting}\n\nThanks for letting us know. Please keep us in mind if a suitable independent commercial office becomes available. We will respect your preferred timing for any further contact.\n\n{closing}'
+        if style_id==DEFAULT_STYLE:
+            text=('Thanks for letting us know. Please keep us in mind if a suitable independent commercial office '
+                  'becomes available. We will respect your preferred timing for any further contact.')
+        else:
+            text=_formality_variant(style_id,'waiting_options',_WAITING_OPTIONS_VARIANTS)
+        return f'{greeting}\n\n{text}'
     if decision.get('continue_contact'):
-        return (f'{greeting}\n\nThank you for clarifying. This particular office does not meet our requirements. '
-                'Do you have or know of another available independent commercial office, not shared/coworking, '
-                'with full separate water and electricity bills and a monthly rent of no more than USD 5,000? '
-                f'We are flexible on lease length.\n\n{closing}')
+        if style_id==DEFAULT_STYLE:
+            return (f'{greeting}\n\nThank you for clarifying. This particular office does not meet our requirements. '
+                    'Do you have or know of another available independent commercial office, not shared/coworking, '
+                    'with full separate water and electricity bills and a monthly rent of no more than USD 5,000? '
+                    'We are flexible on lease length.')
+        active=('not_explicit_stop_request','signing_not_confirmed','payment_not_confirmed','identity_not_asked')
+        refusal=_styled_answer(child,'hold_refuse_stop','refuse','hold_refuse_stop',
+                               active=(*active,'no_alternative_request'),salt='not_suitable')
+        alternative=scenario_sentence(style_id,'broker_referral',intent='ask_referral',stage='broker_referral',
+                                      active=active,values={'address':'the office','budget':'US$5,000'},
+                                      salt='continue_contact',
+                                      exclude=('broker','not available','no longer available','keep your other listings',
+                                               'refer us to a colleague'))
+        text=' '.join(part for part in (refusal,alternative) if part).strip()
+        if not text:
+            text=('This particular office does not meet our requirements. Do you have or know of another available '
+                  'independent commercial office within our budget?')
+        return f'{greeting}\n\n{text}'
     body=reply_for(child,decision)
     if decision.get('clarification'):
-        question=' '.join(QUESTIONS[f] for f in decision['next_fields']) or 'Could you clarify the rental detail or question in your message?'
-        body=f'{greeting}\n\nThanks for the information. We need to clarify one point before recording it as confirmed. {question}\n\n{closing}'
+        fields=[f for f in decision.get('next_fields',[]) if f in QUESTIONS]
+        if fields:
+            question=styled_question(child,fields[0],salt=f'clarify_{fields[0]}') or QUESTIONS[fields[0]]
+        elif style_id==DEFAULT_STYLE:
+            question='Could you clarify the rental detail or question in your message?'
+        else:
+            question=_formality_variant(style_id,'clarify_generic',_CLARIFY_GENERIC_VARIANTS)
+        body=f'{greeting}\n\n{question}'
     if metadata_opportunities:=child.get('opportunities'):
         if any(i.get('kind')=='viewing' for i in metadata_opportunities):
             prefix=greeting+'\n\n'
-            body=body.replace(prefix,prefix+'Thank you for offering a viewing. We have noted the proposed arrangements; our team will confirm attendance rather than assume a booking.\n\n',1)
+            if style_id==DEFAULT_STYLE:
+                viewing=('Thank you for offering a viewing. We have noted the proposed arrangements; '
+                         'our team will confirm attendance rather than assume a booking.')
+            else:
+                viewing=_formality_variant(style_id,'viewing_opportunity',_VIEWING_VARIANTS)
+            body=body.replace(prefix,prefix+viewing+'\n\n',1)
     return body
 
 
@@ -240,10 +336,11 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
         decision={'status':'collecting','missing':plan(child)['missing'],'next_fields':[],
                   'review_reasons':['请先明确本轮条件属于哪一间办公室，未沿用其他办公室的条件'],'clarification':True}
         office['state']=child
-        reply=f"{reply_greeting(state_style(state))}\n\nThank you for the options. Which specific office, address or suite does each quoted rent and condition refer to? Please separate the details for each office so we can evaluate them accurately.\n\n{_closing(state)}"
+        reply=f"{reply_greeting(state_style(state))}\n\n{_scope_question(state_style(state))}"
         questions=raw.get('questions',[])
         if not isinstance(questions,list):questions=[]
         reply=preface_answers({'reply_preferences':dict(preferences or {}),'intent':'business',
+            'style_id':state.get('style_id'),
             'questions':[q for q in questions if isinstance(q,str) and q and q in current]},reply)
         return state,[(active,office,child,decision)],{'reply':reply,'active_plan':decision,
             'handoff_after_send':False,'stop_contact':False,'metadata':metadata,'clarification':True,'scope_ambiguous':True}
@@ -275,6 +372,7 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
             if field in child.get('facts',{}):child.setdefault('conditional_previous',{})[field]=child['facts'].pop(field)
         extraction=copy.deepcopy(extraction)
         if isinstance(extraction.get('updates'),list):extraction['updates']=[u for u in extraction['updates'] if not (isinstance(u,dict) and u.get('field') in conditional)]
+        child.pop('recent_changes',None)
         child=safe_extract(child,extraction,scoped_sources,message_key,last_question)
         from .rental_autonomy import enabled as autonomous
         if autonomous():
@@ -308,9 +406,9 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
         if scope!='office':bodies=[]
     if len(bodies)==1:reply=bodies[0][1]
     else:
-        greeting=reply_greeting(state_style(state));closing=_closing(state)
-        parts=[f"Regarding {ref or 'this office'}:\n"+body.removeprefix(greeting+'\n\n').removesuffix('\n\n'+closing) for ref,body in bodies]
-        reply=greeting+'\n\n'+'\n\n'.join(parts)+'\n\n'+closing if parts else ''
+        greeting=reply_greeting(state_style(state))
+        parts=[f"Regarding {ref or 'this office'}:\n"+body.removeprefix(greeting+'\n\n') for ref,body in bodies]
+        reply=greeting+'\n\n'+'\n\n'.join(parts) if parts else ''
     other_collecting=any(office_id not in (controlled_offices or set()) and (office.get('reference') or office['state'].get('facts'))
         and office.get('decision',plan(office['state']))['status'] in {'collecting','waiting_options'} for office_id,office in contexts.items())
     terminal=all(i[3]['status'] in {'ready_for_application','review_required'} for i in results) and not other_collecting

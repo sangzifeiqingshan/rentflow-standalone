@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from .db import begin_write
 from .rental_requirements import (VERSION, LABELS, QUESTIONS, BUDGET_USD,
     RequirementsError, apply_extraction, extraction_messages, plan, reply_for,
-    upgrade_state, compensation_question)
+    upgrade_state, compensation_question, append_note)
 from .rentflow_agent.llm_client import OpenAICompatibleClient
 
 HANDOFF_STATUSES = {'ready_for_application', 'review_required', 'not_suitable', 'withdrawn'}
@@ -160,7 +160,7 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
                     document=db.execute('SELECT id,sha256 FROM rental_company_documents WHERE id=?',(form['document_id'],)).fetchone()
                     pack['references'].append(dict(document))
         note=package_note(db,pack)
-        if note:output['reply']=output['reply'].replace('\n\nKind regards,','\n\n'+note+'\n\nKind regards,')
+        if note:output['reply']=append_note(output['reply'],note)
         application_documents=pack['references']
         office_plan['automation']=child.get('automation',{})
         state['automation']=child.get('automation',{})
@@ -220,7 +220,7 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
             material_reports=process_materials(db,inbound_id,cases,documents,raw)
             questions=list(dict.fromkeys(r['question'] for r in material_reports if r.get('question')))
             if questions and result['reply'] and not result.get('stop_contact'):
-                result['reply']=result['reply'].replace('\n\nKind regards,','\n\n'+questions[0]+'\n\nKind regards,')
+                result['reply']=append_note(result['reply'],questions[0])
                 state['history'][-1]['text']=result['reply']
                 state['last_question_targets']=[];state['last_asked_fields']=[];state['last_negotiation_fields']=[]
                 for office in state.get('office_contexts',{}).values():

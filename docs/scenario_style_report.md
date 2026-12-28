@@ -1,6 +1,7 @@
 # 场景表达与风格合并报告
 
 本报告由 `tools/scenario_preview.py` 生成，全程离线，不发真实邮件。
+“修改后”样例直接调用生产措辞函数和默认取值，不使用报告专用的占位符数据。
 
 ## 1. 规模与结构
 
@@ -69,6 +70,56 @@
 ```
 
 ## 3. 修改前后样例
+
+### 首次询盘开场（标准风格）
+
+修改前：
+
+```text
+Hello,
+
+We are enquiring about renting 100 Test Street for our tenant company. We need a separate, independent commercial office environment ... Kind regards,
+```
+
+修改后：
+
+```text
+Hello Alex,
+
+We are enquiring about renting 100 Test Street for our tenant company.
+
+We need a separate, independent commercial office environment, not a shared/coworking office. Can full, separate water and electricity bills be provided specifically for the premises?
+
+What is the total monthly rent in USD, and would a one-month deposit with monthly rent payments be acceptable? We are flexible on lease length.
+
+Thanks!
+```
+
+### 首次询盘开场（正式风格）
+
+修改前：
+
+```text
+Hello,
+
+We are enquiring about renting 100 Test Street for our tenant company. We need a separate, independent commercial office environment ... Kind regards,
+```
+
+修改后：
+
+```text
+Dear Alex,
+
+Could you share the monthly rent, billing period and included services for 100 Test Street?
+
+We are enquiring about renting 100 Test Street for our tenant company.
+
+We need a separate, independent commercial office environment, not a shared/coworking office. Can full, separate water and electricity bills be provided specifically for the premises?
+
+What is the total monthly rent in USD, and would a one-month deposit with monthly rent payments be acceptable? We are flexible on lease length.
+
+Thank you for your time.
+```
 
 ### 预算超限（标准风格）
 
@@ -142,6 +193,46 @@ Hello,
 Could you confirm the rent for the office in USD per month, rather than a per-area or annual figure? We can only consider rent below US$5,000 per month. Could you confirm whether that is workable?
 ```
 
+### 租赁流程超预算追问（正式风格）
+
+修改前：
+
+```text
+Hello,
+
+Thank you for the details. Could you reduce the total monthly rent, including mandatory property charges, to no more than USD 5,000? If not, please recommend another suitable independent office within this budget.
+
+Kind regards,
+```
+
+修改后：
+
+```text
+Dear Sir or Madam,
+
+Our budget stays below US$5,000 a month. Could you let us know if the owner can meet that?
+```
+
+### 租赁流程超预算追问（标准风格）
+
+修改前：
+
+```text
+Hello,
+
+Thank you for the details. Could you reduce the total monthly rent, including mandatory property charges, to no more than USD 5,000? If not, please recommend another suitable independent office within this budget.
+
+Kind regards,
+```
+
+修改后：
+
+```text
+Hello,
+
+Would you consider a total monthly rent of no more than USD 5,000 for the whole premises?
+```
+
 ### 澄清（正式风格）
 
 修改前：
@@ -159,7 +250,7 @@ Kind regards,
 ```text
 Dear Sir or Madam,
 
-Could you clarify whether your reply refers to the monthly rent or to the utility bills?
+Could you clarify the conflicting or incomplete details for this exact office before we move ahead with the application?
 ```
 
 ### 澄清（口语简短风格）
@@ -179,7 +270,7 @@ Kind regards,
 ```text
 Hi,
 
-Just so we follow you, do you mean the quoted rent or the service fee?
+Can you clear up the conflicting or missing details for this office before we proceed?
 ```
 
 ### 停止联系（正式风格）
@@ -197,7 +288,7 @@ Understood. We will not contact you further.
 ```text
 Dear Sir or Madam,
 
-Understood. We will not contact you again about 100 Test Street, and we will not send further emails.
+Understood. We will not contact you again about the office, and we will not send further emails.
 ```
 
 ### 停止联系（口语简短风格）
@@ -215,7 +306,7 @@ Understood. We will not contact you further.
 ```text
 Hi,
 
-Noted. We will not contact you again by email about 100 Test Street.
+Noted. We will not contact you again by email about the office.
 ```
 
 ### 账单询问（正式风格）
@@ -237,7 +328,7 @@ Kind regards,
 ```text
 Dear Sir or Madam,
 
-Could you confirm whether the bills for 100 Test Street cover the whole office and not just a share?
+We would prefer separate bills in our company's name for the office. Is that possible for water?
 ```
 
 ### 账单询问（口语简短风格）
@@ -259,7 +350,7 @@ Kind regards,
 ```text
 Hi,
 
-Is waste collection for 100 Test Street billed separately, and can you provide that bill?
+Can full, separate water and electricity bills be issued for the office?
 ```
 
 ### 门口公司名视频（正式风格）
@@ -281,10 +372,10 @@ Kind regards,
 ```text
 Dear Sir or Madam,
 
-Would you print our company name on a sign, place it outside at the entrance of 100 Test Street, and film it from outdoors?
+Could you show our company name on an exterior door sign for the office in a short outdoor video?
 ```
 
-### 视频询问（友好风格）
+### 室外视频（友好风格）
 
 修改前：
 
@@ -303,7 +394,7 @@ Kind regards,
 ```text
 Hi there,
 
-Can you also record a short outdoor video showing the entrance and surroundings of 100 Test Street?
+Could you film the exterior of the office, including the street entrance?
 ```
 
 ### 代收信（正式风格）
@@ -325,7 +416,7 @@ Kind regards,
 ```text
 Dear Sir or Madam,
 
-After a letter arrives at 100 Test Street, could you photograph it and email us the photos?
+Would you be able to accept mail for our tenant company at the office?
 ```
 
 ### 代收信费用（友好风格）
@@ -347,47 +438,7 @@ Kind regards,
 ```text
 Hi there,
 
-Is mail handling for 100 Test Street free, or is there a monthly fee?
-```
-
-### 还价（正式风格）
-
-修改前：
-
-```text
-Hello,
-
-Thank you for the details. Could you reduce the total monthly rent, including mandatory property charges, to no more than USD 5,000? If not, please recommend another suitable independent office within this budget.
-
-Kind regards,
-```
-
-修改后：
-
-```text
-Dear Sir or Madam,
-
-We cannot go above 4,900 USD per month for the whole office at 100 Test Street.
-```
-
-### 还价（标准风格）
-
-修改前：
-
-```text
-Hello,
-
-Thank you for the details. Could you reduce the total monthly rent, including mandatory property charges, to no more than USD 5,000? If not, please recommend another suitable independent office within this budget.
-
-Kind regards,
-```
-
-修改后：
-
-```text
-Hello,
-
-We can meet you at 4,800 USD per month, provided the whole office is included for 100 Test Street.
+Is mail handling for the office free, or is there a monthly fee?
 ```
 
 ### 等待（口语简短风格）
@@ -407,7 +458,7 @@ Kind regards,
 ```text
 Hi,
 
-No rush on 100 Test Street. Please get back to us when you have the details.
+Thanks for the update on the office. We will wait for your reply.
 ```
 
 ### 被问是否自动助手（正式风格）
@@ -423,13 +474,15 @@ No rush on 100 Test Street. Please get back to us when you have the details.
 ```text
 Dear Sir or Madam,
 
-Yes, this is an automated assistant handling our rental enquiries about 100 Test Street by email. We can continue discussing the rental terms here.
+Yes, this is an automated assistant handling our rental enquiries about the office by email. We can continue discussing the rental terms here.
+
+Could you break down the monthly cost for the office into base rent and any mandatory charges?
 ```
 
 ## 4. 仍存在的问题（如实说明）
 
 1. 这些样例证明的是规则、风格和情境措辞在离线模板与校验层生效，不能据此宣称真实模型输出已经“像真人”。
 2. 模型仍可能写出规则检查未覆盖的语义问题（如隐含承诺、答非所问）；当前护栏是保守的规则/正则检查，不是完整的语义证明。
-3. 固定模板的默认 `standard` 文案在部分流程中保留为规范写法，以兼容现有线程与业务断言；其他风格通过同一情境库变化。
-4. 情境表达仍是可选参考句，真实回复质量取决于模型是否按已知事实正确填充占位符；填不出的字段会被拒绝渲染。
+3. `standard` 保留规范写法作为基准风格；其余 21 个风格使用情境库或按正式程度准备的风格化措辞。没有专门场景表达的少数问项使用简短风格变体，而不是新增或突破 180 条场景库。
+4. 情境表达中的占位符只从已知事实取值；缺值时会跳过该表达并使用安全兜底，不会编造金额、日期或承诺。
 5. 生产环境没有真实流量可用于测量“真人感”命中率，本轮只提供离线对照与回归测试。

@@ -172,30 +172,286 @@ def decide(state,decision,metadata,message_key):
     return decision,questions
 
 
+_CONFLICT_VARIANTS = {
+    'formal': (
+        'Please clarify the conflicting or incomplete details for this exact office before we proceed with the application.',
+        'Could you clarify the conflicting or incomplete details for this exact office before we move ahead with the application?',
+    ),
+    'neutral': (
+        'Please clarify the conflicting or incomplete details for this office before we proceed with the application.',
+        'Could you clarify which details for this office are conflicting or incomplete before we proceed?',
+    ),
+    'casual': (
+        'Could you clarify the conflicting or missing details for this office before we move ahead with the application?',
+        'Can you clear up the conflicting or missing details for this office before we proceed?',
+    ),
+}
+
+_HUMAN_INTENT_VARIANTS = {
+    'formal': (
+        'We handle rental enquiries through this automated email assistant. Please send the terms, questions or application instructions here so we can continue in writing.',
+        'Our rental enquiries are handled by this automated email assistant. Please send the terms, questions or application instructions here so we can continue in writing.',
+    ),
+    'neutral': (
+        'We handle rental enquiries through this automated email assistant. Please send the terms, questions or application instructions here so we can continue in writing.',
+        'This automated email assistant handles our rental enquiries. Please send the terms, questions or application instructions here so we can continue in writing.',
+    ),
+    'casual': (
+        'We handle rental enquiries through this automated email assistant. Please send the terms, questions or application instructions here so we can continue in writing.',
+        'This is our automated email assistant handling rental enquiries. Send the terms, questions or application instructions here and we can keep going in writing.',
+    ),
+}
+
+_BILL_NEGOTIATION_VARIANTS = {
+    'formal': (
+        'Could you arrange a legitimate {bill} for this specific premises, or recommend another office that meets this requirement?',
+        'Could you provide a legitimate {bill} for this premises, or suggest another office that meets this requirement?',
+    ),
+    'neutral': (
+        'Can you arrange a legitimate {bill} for this specific premises, or recommend another office meeting this requirement?',
+        'Could you arrange a proper {bill} for this premises, or point us to another office that meets this requirement?',
+    ),
+    'casual': (
+        'Can you sort out a legitimate {bill} for this premises, or suggest another office that meets this requirement?',
+        'Is it possible to arrange a proper {bill} for this premises, or recommend another office that fits?',
+    ),
+}
+
+_RECOMMEND_SERVICE_VARIANTS = {
+    'formal': (
+        'Could you recommend another suitable independent office whose provider can supply all required videos and letter-handling services?',
+        'Could you suggest another independent office where the provider can supply the required videos and letter-handling services?',
+    ),
+    'neutral': (
+        'Could you recommend another suitable independent office whose provider can supply all required videos and letter-handling services?',
+        'Could you suggest another independent office that can provide the required videos and letter-handling services?',
+    ),
+    'casual': (
+        'Could you point us to another independent office whose provider can handle all the required videos and letter handling?',
+        'Do you know another independent office that can supply the required videos and letter-handling services?',
+    ),
+}
+
+_DEPOSIT_NEGOTIATION_VARIANTS = {
+    'formal': (
+        'Could you accept a one-month deposit and rent paid monthly, instead of the proposed advance payment terms?',
+        'Would you consider a one-month deposit with rent paid monthly rather than the proposed advance payment terms?',
+    ),
+    'neutral': (
+        'Could you accept a one-month deposit and rent paid monthly, instead of the proposed advance payment terms?',
+        'Would a one-month deposit with monthly rent work instead of the proposed advance payment terms?',
+    ),
+    'casual': (
+        'Could you do a one-month deposit with rent paid monthly instead of the proposed advance payment terms?',
+        "Would one month's deposit and monthly rent work instead of the advance payment terms you proposed?",
+    ),
+}
+
+_CONDITIONS_APPLICATION_VARIANTS = {
+    'formal': (
+        'What application information is required before you can confirm these conditions? Please send the form and document checklist; the independent office and separate bills remain required.',
+        'Could you confirm what application information is needed before these conditions can be confirmed? Please send the form and document checklist; the independent office and separate bills are still required.',
+    ),
+    'neutral': (
+        'What application information do you need before you can confirm these conditions? Please send the form and document checklist; the independent office and separate bills remain required.',
+        'Could you send the form and document checklist needed before these conditions can be confirmed? The independent office and separate bills remain required.',
+    ),
+    'casual': (
+        'What do you need from us before you can confirm these conditions? Please send the form and document checklist; the independent office and separate bills still apply.',
+        'Could you send the form and document checklist for confirming these conditions? The independent office and separate bills are still required.',
+    ),
+}
+
+_UNAPPROVED_CHARGES_VARIANTS = {
+    'formal': (
+        'Could you waive the additional application, broker or administrative charges mentioned, or offer an alternative without these charges? Our filming and letter-handling budgets do not authorize other fees. Please itemize any remaining mandatory charges.',
+        'Please consider waiving the additional application, broker or administrative charges mentioned, or offer an alternative without them. Our filming and letter-handling budgets do not authorize other fees; please itemize any remaining mandatory charges.',
+    ),
+    'neutral': (
+        'Could you waive the additional application, broker or administrative charges mentioned, or offer an alternative without these charges? Our filming and letter-handling budgets do not authorize other fees. Please itemize any remaining mandatory charges.',
+        'Can you waive the additional application, broker or administrative charges, or offer an alternative without them? Our filming and letter-handling budgets do not cover other fees. Please list any remaining mandatory charges.',
+    ),
+    'casual': (
+        'Could you drop the extra application, broker or admin charges mentioned, or offer an alternative without them? Our filming and letter-handling budgets do not authorize other fees. Please itemize any mandatory charges that remain.',
+        'Can you waive the extra application, broker or admin fees mentioned, or suggest an alternative without them? Other fees are not authorized by our filming and letter-handling budgets; please list any mandatory charges left.',
+    ),
+}
+
+_AWAITING_HANDOVER_VARIANTS = {
+    'formal': (
+        'We have recorded the signing service confirmation for this office. Please confirm the remaining payment and handover steps and provide any outstanding office documents or videos.',
+        'We have recorded the signing confirmation for this office. Could you confirm the remaining payment and handover steps, and send any outstanding office documents or videos?',
+    ),
+    'neutral': (
+        'We have recorded the signing service confirmation for this office. Please confirm the remaining payment and handover steps and provide any outstanding office documents or videos.',
+        'We have noted the signing confirmation for this office. Could you confirm the remaining payment and handover steps and send any outstanding office documents or videos?',
+    ),
+    'casual': (
+        'We have the signing service confirmation for this office. Please confirm the remaining payment and handover steps and send any outstanding office documents or videos.',
+        'We have noted the signing confirmation for this office. Can you confirm the remaining payment and handover steps and send any office documents or videos still outstanding?',
+    ),
+}
+
+_CHARGE_NOTE_VARIANTS = {
+    'formal': ('Please include any mandatory property charges in that total.',
+               'Please make sure any mandatory property charges are included in that figure.'),
+    'neutral': ('Please include any mandatory property charges in that total.',
+                'Please make sure that total includes any mandatory property charges.'),
+    'casual': ('Please include any mandatory property charges in that total.',
+               'Please make sure any mandatory property charges are included.'),
+}
+
+_APPLICATION_PROFILE_VARIANTS = {
+    'formal': (
+        'Please process our rental application for {address} using the authorized company information below. Could you confirm receipt and advise of any required attachments or next steps?\n\n{profile}',
+        'Please process our rental application for {address} with the authorized company information below. Please confirm receipt and let us know of any required attachments or next steps.\n\n{profile}',
+    ),
+    'neutral': (
+        'Please process our rental application for {address} with the company information below. Could you confirm receipt and let us know about any required attachments or next steps?\n\n{profile}',
+        'Could you process our rental application for {address} using the company details below? Please confirm receipt and advise on any required attachments or next steps.\n\n{profile}',
+    ),
+    'casual': (
+        'Could you process our rental application for {address} using the company details below? Please confirm receipt and tell us if you need any attachments or next steps.\n\n{profile}',
+        'Please process our rental application for {address} with the company details below. Can you confirm receipt and let us know about any attachments or next steps?\n\n{profile}',
+    ),
+}
+
+_SERVICE_CHARGES_VARIANTS = {
+    'formal': (
+        'We can proceed with the quoted service charges: {charges}. This is not confirmation of a signed lease or a completed payment.',
+        'We are able to proceed on the quoted service charges: {charges}. This is not confirmation of a signed lease or a completed payment.',
+    ),
+    'neutral': (
+        'We can proceed on the quoted service charges: {charges}. This is not confirmation of a signed lease or a completed payment.',
+        'We can go ahead with the quoted service charges: {charges}. This is not confirmation of a signed lease or a completed payment.',
+    ),
+    'casual': (
+        "We can go ahead with the quoted service charges: {charges}. This is not confirmation of a signed lease or a completed payment.",
+        "We're fine to proceed with the quoted service charges: {charges}. This is not confirmation of a signed lease or a completed payment.",
+    ),
+}
+
+_VIDEO_FEE_OFFER_VARIANTS = {
+    'formal': (
+        'Could we agree on USD {offer} total for all indoor, outdoor and outdoor company-name sign filming, charged once?',
+        'Would USD {offer} total for all indoor, outdoor and outdoor company-name sign filming, charged once, be acceptable?',
+    ),
+    'neutral': (
+        'Could we agree on USD {offer} total for all indoor, outdoor and outdoor company-name sign filming, charged once?',
+        'Would USD {offer} in total work for all indoor, outdoor and outdoor company-name sign filming, charged once?',
+    ),
+    'casual': (
+        'Could we agree on USD {offer} total for all indoor, outdoor and outdoor company-name sign filming, charged once?',
+        'Would USD {offer} total work for all indoor, outdoor and outdoor company-name sign filming, charged once?',
+    ),
+}
+
+
+def _styled_automation_question(state, style_id, question):
+    """Render one autonomous question in the contact's style without losing its business ask."""
+    from .rental_requirements import _field_values, _formality_variant, value, _format_amount
+    from .rentflow_agent.scenario_library import scenario_sentence
+    values = _field_values(state)
+    active = ('not_explicit_stop_request', 'signing_not_confirmed', 'payment_not_confirmed', 'identity_not_asked')
+    q = str(question or '').strip()
+    lower = q.lower()
+    if lower.startswith('thank you for the update. we will wait'):
+        return scenario_sentence(style_id, 'hold_refuse_stop', intent='wait', stage='hold_refuse_stop',
+                                 active=active, values=values, salt='wait_update') or q
+    if lower.startswith('please clarify the conflicting'):
+        return _formality_variant(style_id, 'autonomy_conflict', _CONFLICT_VARIANTS)
+    if lower.startswith('we handle rental enquiries through this automated email assistant'):
+        return _formality_variant(style_id, 'autonomy_human_intent', _HUMAN_INTENT_VARIANTS)
+    if lower.startswith('could you reduce the total monthly rent'):
+        budget = scenario_sentence(style_id, 'budget', intent='quote_negotiation', stage='counteroffer',
+                                   active=(*active, 'over_budget'), values=values, salt='autonomy_over_budget',
+                                   required=('5,000',), exclude=('accept',))
+        charge = _formality_variant(style_id, 'autonomy_charge', _CHARGE_NOTE_VARIANTS)
+        alt = scenario_sentence(style_id, 'broker_referral', intent='ask_referral', stage='broker_referral',
+                                active=active, values=values, salt='autonomy_budget_alt',
+                                exclude=('broker', 'not available', 'no longer available', 'keep your other listings',
+                                         'refer us to a colleague'))
+        parts = [part for part in (budget, charge, alt) if part]
+        return ' '.join(parts) if parts else q
+    if lower.startswith('can you arrange a legitimate'):
+        bill = 'waste collection bill' if 'waste collection' in lower else 'internet service bill'
+        template = _formality_variant(style_id, f'autonomy_bill:{bill}', _BILL_NEGOTIATION_VARIANTS)
+        return template.format(bill=bill)
+    if lower.startswith('could you recommend another suitable independent office whose provider'):
+        return _formality_variant(style_id, 'autonomy_service_referral', _RECOMMEND_SERVICE_VARIANTS)
+    if lower.startswith('could you accept a one-month deposit'):
+        return _formality_variant(style_id, 'autonomy_deposit', _DEPOSIT_NEGOTIATION_VARIANTS)
+    if lower.startswith('could we agree on usd'):
+        if 'receiving company letters' in lower:
+            match = re.match(r'Could we agree on (USD [0-9,.]+ per month)', q)
+            fee = match.group(1) if match else 'the proposed monthly fee'
+            return scenario_sentence(style_id, 'mail_service', intent='mail_fee_question', stage='counteroffer',
+                                     active=active, values={**values, 'fee': fee}, salt='autonomy_mail_offer',
+                                     required=('per month',)) or q
+        match = re.match(r'Could we agree on USD ([0-9,.]+) total', q)
+        amount = match.group(1) if match else ''
+        template = _formality_variant(style_id, 'autonomy_video_offer', _VIDEO_FEE_OFFER_VARIANTS)
+        return template.format(offer=amount) if amount else q
+    if lower.startswith('what application information is required'):
+        return _formality_variant(style_id, 'autonomy_conditions', _CONDITIONS_APPLICATION_VARIANTS)
+    if lower.startswith('these terms do not yet meet our requirements'):
+        refusal = scenario_sentence(style_id, 'hold_refuse_stop', intent='refuse', stage='hold_refuse_stop',
+                                    active=(*active, 'no_alternative_request'), values=values,
+                                    salt='autonomy_terms_refuse')
+        alt = scenario_sentence(style_id, 'broker_referral', intent='ask_referral', stage='broker_referral',
+                                active=active, values=values, salt='autonomy_terms_alt',
+                                exclude=('broker', 'not available', 'no longer available', 'keep your other listings',
+                                         'refer us to a colleague'))
+        text = ' '.join(part for part in (refusal, alt) if part)
+        return text or q
+    if lower.startswith('could you waive the additional'):
+        return _formality_variant(style_id, 'autonomy_unapproved', _UNAPPROVED_CHARGES_VARIANTS)
+    if lower.startswith('the stated office conditions fit'):
+        first = scenario_sentence(style_id, 'application', intent='application_request', stage='application',
+                                  active=active, values=values, salt='application_fit', required=('document',))
+        second = scenario_sentence(style_id, 'application', intent='application_request', stage='application',
+                                   active=active, values=values, salt='application_lease', required=('draft lease',))
+        parts = [part for part in (first, second) if part]
+        return ' '.join(parts) if parts else q
+    if lower.startswith('please confirm receipt of our application'):
+        receipt = scenario_sentence(style_id, 'application', intent='application_submit', stage='followup',
+                                    active=active, values=values, salt='application_receipt')
+        lease = scenario_sentence(style_id, 'application', intent='application_request', stage='application',
+                                  active=active, values=values, salt='application_receipt_lease', required=('draft lease',))
+        nxt = scenario_sentence(style_id, 'application', intent='application_request', stage='followup',
+                                active=active, values=values, salt='application_receipt_next', required=('next steps',))
+        parts = [part for part in (receipt, lease, nxt) if part]
+        return ' '.join(parts) if parts else q
+    if lower.startswith('we have recorded the signing service confirmation'):
+        return _formality_variant(style_id, 'autonomy_handover', _AWAITING_HANDOVER_VARIANTS)
+    if lower.startswith('please process our rental application'):
+        profile = (q.split('information:\n', 1)[1].rsplit('\nPlease confirm receipt', 1)[0]
+                   if 'information:\n' in q else '')
+        template = _formality_variant(style_id, 'autonomy_profile', _APPLICATION_PROFILE_VARIANTS)
+        return template.format(address='the office', profile=profile)
+    if lower.startswith('we can proceed on the quoted service charges'):
+        charges = q[len('We can proceed on the quoted service charges: '):]
+        charges = charges.split('. This is not confirmation')[0].strip()
+        template = _formality_variant(style_id, 'autonomy_charges', _SERVICE_CHARGES_VARIANTS)
+        return template.format(charges=charges)
+    return q
+
+
 def outgoing_text(state,decision,default):
     questions=decision.get('automation',{}).get('questions',[])
     if not questions:return default
-    from .rental_requirements import preface_answers,state_style,_style_values,_ACTIVE_NORMAL
-    from .rentflow_agent.styles import get_style,reply_greeting
-    from .rentflow_agent.scenario_library import scenario_sentence
+    from .rental_requirements import preface_answers,state_style
+    from .rentflow_agent.styles import reply_greeting
     style_id=state_style(state);greeting=reply_greeting(style_id)
-    closing='Kind regards,'
     if style_id!='standard':
-        styled=[]
+        rendered=[]
         for question in questions:
-            lower=question.lower();replacement=''
-            if lower.startswith('the stated office conditions fit'):
-                replacement=scenario_sentence(style_id,'application',intent='application_request',stage='application',
-                    active=_ACTIVE_NORMAL,values=_style_values(address='the office'),salt='application_fit')
-            elif lower.startswith('please confirm receipt of our application'):
-                replacement=scenario_sentence(style_id,'payment_followup',intent='follow_up',stage='followup',
-                    active=_ACTIVE_NORMAL,values=_style_values(address='the office'),salt='application_receipt')
-            elif lower.startswith('thank you for the update. we will wait'):
-                replacement=scenario_sentence(style_id,'hold_refuse_stop',intent='wait',stage='hold_refuse_stop',
-                    active=_ACTIVE_NORMAL,values=_style_values(address='the office'),salt='wait_update')
-            styled.append(replacement or question)
-        questions=styled
-    return preface_answers(state,greeting+'\n\n'+ '\n\n'.join(questions)+'\n\n'+closing)
+            text=_styled_automation_question(state,style_id,question)
+            if text and text not in rendered:
+                rendered.append(text)
+        questions=rendered or list(questions)
+    body=greeting+'\n\n'+'\n\n'.join(questions)
+    return preface_answers(state,body)
 
 
 def delivered(db,case,message_key=None):
@@ -245,10 +501,11 @@ def application_payload(db,case):
     decision,_=decide(state,plan(state),{},case['last_message_key'])
     if not state['automation'].get('application_proposed'):return None
     from .rental_fulfillment import package,package_note,company_fields
+    from .rental_requirements import append_note
     source=db.execute('SELECT body FROM external_inbound WHERE account_id=? AND message_id=?',(case['account_id'],case['last_message_key'])).fetchone()
     pack=package(db,state,source['body'] if source else '',case)
     reply=outgoing_text(state,decision,'');note=package_note(db,pack)
-    if note:reply=reply.replace('\n\nKind regards,','\n\n'+note+'\n\nKind regards,')
+    if note:reply=append_note(reply,note)
     import hashlib
     digest=json.dumps({'profile':policy(db)['company_profile'],'fields':company_fields(db),'documents':pack},sort_keys=True,ensure_ascii=False)
     return {'reply':reply,'application_documents':pack['references'],'profile_hash':hashlib.sha256(digest.encode()).hexdigest(),

@@ -3,11 +3,12 @@ import copy
 import json
 import math
 import re
+import zlib
 from decimal import Decimal
 
 from .rental_evidence import rent_total_uncertain
 from .rentflow_agent.styles import (
-    DEFAULT_STYLE, canonical_style_id, get_style, reply_greeting, style_formality,
+    DEFAULT_STYLE, canonical_style_id, get_style, reply_greeting, style_formality, style_variant,
 )
 from .rentflow_agent.scenario_library import scenario_sentence
 
@@ -122,74 +123,162 @@ def state_style(state, fallback=DEFAULT_STYLE):
     return canonical_style_id(fallback)
 
 
+def _format_amount(amount):
+    try:
+        number = float(amount)
+    except (TypeError, ValueError):
+        return str(amount)
+    if not math.isfinite(number):
+        return str(amount)
+    return f"{number:,.0f}" if number.is_integer() else f"{number:,.2f}".rstrip('0').rstrip('.')
+
+
 def _style_values(**extra):
-    values = {
-        'address': 'the office', 'office': 'the office', 'rent': 'the current rate',
-        'budget': 'USD 5,000', 'target': '4,800', 'offer': '4,800', 'currency': 'USD',
-        'period': 'month', 'amount': '4,800', 'scope': 'the requested scope',
-        'included': 'the agreed services', 'charges': 'utilities', 'area': 'the listed area',
-        'topic': 'the rent', 'other_topic': 'the bills', 'option_a': 'the rent',
-        'option_b': 'the bills', 'statement': 'that is possible',
-        'interpretation': 'the rent includes utilities', 'detail': 'this office',
-        'item': 'rent', 'status': 'confirmed', 'condition': 'this requirement',
-        'detail_a': 'the rent', 'detail_b': 'the bills', 'name': 'utilities',
-        'service': 'the service', 'tenant': 'Company B', 'guarantor': 'Company A',
-        'old_term': 'the previous terms', 'new_term': 'the updated terms',
-        'deposit': 'one month\'s rent', 'utility': 'water', 'fee': 'the quoted fee',
-        'limit': '4,900', 'service_a': 'the indoor video', 'service_b': 'the outdoor video',
-        'document': 'the document', 'document_received': 'the first document',
-        'document_missing': 'the remaining document', 'field': 'the missing field',
-        'wrong_address': 'another address', 'correct_address': 'this address',
-        'broker_name': 'our broker', 'date': 'the agreed date',
-    }
+    """Only real, non-fabricated values may enter a rendered customer sentence."""
+    values = {'address': 'the office', 'office': 'the office', 'budget': 'US$5,000'}
     values.update(extra)
+    return values
+
+
+def _field_values(state):
+    values = _style_values()
+    rent = value(state, 'monthly_rent')
+    if isinstance(rent, dict) and rent.get('currency') and rent.get('period'):
+        values['rent'] = f"{rent['currency']} {_format_amount(rent.get('amount'))} per {rent['period']}"
+    values['tenant'] = 'Company B'
+    values['guarantor'] = 'Company A'
     return values
 
 
 _ACTIVE_NORMAL = ('not_explicit_stop_request', 'signing_not_confirmed', 'payment_not_confirmed',
                   'identity_not_asked')
+# Each field maps to the exact catalog slice that answers that field.  Broad
+# pools (e.g. all rental_terms) caused off-topic or duplicated questions.
 _FIELD_SCENARIO = {
-    'rental_available': ('rental_terms', 'rental_question', 'rental_terms'),
-    'commercial_address': ('rental_terms', 'rental_question', 'rental_terms'),
-    'shared_office': ('rental_terms', 'rental_question', 'rental_terms'),
-    'independent_office': ('rental_terms', 'rental_question', 'rental_terms'),
-    'independent_water_bill': ('bills', 'bills_question', 'bills'),
-    'independent_electricity_bill': ('bills', 'bills_question', 'bills'),
-    'monthly_rent': ('budget', 'quote_question', 'quote'),
-    'deposit_one_pay_one': ('rental_terms', 'rental_question', 'rental_terms'),
-    'rent_payment_methods': ('payment_followup', 'payment_question', 'payment'),
-    'payment_terms_detail': ('payment_followup', 'payment_question', 'payment'),
-    'garbage_bill': ('bills', 'bills_question', 'bills'),
-    'internet_bill': ('bills', 'bills_question', 'bills'),
-    'walkthrough_video': ('video', 'video_question', 'video'),
-    'exterior_video': ('video', 'video_question', 'video'),
-    'door_sign_video': ('video', 'door_sign_question', 'video'),
-    'video_fee': ('video', 'video_fee_question', 'counteroffer'),
-    'mail_receiving': ('mail_service', 'mail_question', 'mail_service'),
-    'mail_photo': ('mail_service', 'mail_question', 'mail_service'),
-    'mail_fee': ('mail_service', 'mail_fee_question', 'mail_service'),
-    'sublease_allowed': ('rental_terms', 'rental_question', 'rental_terms'),
-    'b_tenant_a_guarantor': ('rental_terms', 'guarantee_question', 'rental_terms'),
-    'lease_term': ('rental_terms', 'rental_question', 'rental_terms'),
-    'rent_negotiable': ('budget', 'quote_negotiation', 'counteroffer'),
+    'rental_available': {'category': 'rental_terms', 'intent': 'availability', 'stage': 'rental_terms'},
+    'independent_water_bill': {'category': 'bills', 'intent': 'bills_question', 'stage': 'bills',
+                               'exclude': ('waste', 'internet', "landlord's name",
+                                           'issued in our company', 'we can arrange')},
+    'independent_electricity_bill': {'category': 'bills', 'intent': 'bills_question', 'stage': 'bills',
+                                     'exclude': ('waste', 'internet', "landlord's name",
+                                                 'issued in our company', 'we can arrange')},
+    'deposit_one_pay_one': {'category': 'rental_terms', 'intent': 'rental_question', 'stage': 'rental_terms',
+                            'required': ('deposit',)},
+    'payment_terms_detail': {'category': 'rental_terms', 'intent': 'rental_question', 'stage': 'rental_terms',
+                             'required': ('deposit',)},
+    'rent_payment_methods': {'category': 'payment_followup', 'intent': 'payment_question', 'stage': 'payment'},
+    'garbage_bill': {'category': 'bills', 'intent': 'bills_question', 'stage': 'bills',
+                     'required': ('waste',)},
+    'internet_bill': {'category': 'bills', 'intent': 'bills_request', 'stage': 'bills',
+                      'required': ('internet',)},
+    'walkthrough_video': {'category': 'video', 'intent': 'video_question', 'stage': 'video',
+                          'exclude': ('outdoor', 'exterior', 'company-name', 'company name',
+                                      'combined', 'scope')},
+    'exterior_video': {'category': 'video', 'intent': 'video_question', 'stage': 'video',
+                       'exclude': ('indoor', 'interior', 'walkthrough', 'combined',
+                                   'outdoor clip', 'company-name', 'received', 'sign')},
+    'door_sign_video': {'category': 'video', 'intent': 'door_sign_question', 'stage': 'video'},
+    'video_fee': {'category': 'video', 'intent': 'video_fee_question', 'stage': 'video'},
+    'mail_receiving': {'category': 'mail_service', 'intent': 'mail_question', 'stage': 'mail_service',
+                       'exclude': ('photograph', 'parcels')},
+    'mail_photo': {'category': 'mail_service', 'intent': 'mail_question', 'stage': 'mail_service',
+                   'required': ('photograph',)},
+    'mail_fee': {'category': 'mail_service', 'intent': 'mail_fee_question', 'stage': 'mail_service'},
+    'sublease_allowed': {'category': 'rental_terms', 'intent': 'sublease_question', 'stage': 'rental_terms'},
+    'b_tenant_a_guarantor': {'category': 'rental_terms', 'intent': 'guarantee_question', 'stage': 'rental_terms'},
+}
+
+# Fields with no dedicated catalog expression get short style-aware variants
+# instead of falling back to one fixed sentence for every style.
+_FIELD_FALLBACKS = {
+    'commercial_address': {
+        'formal': ('Could you confirm that this is a commercial premises address?',
+                   'Is the office located at a commercial premises address?'),
+        'neutral': ('Could you confirm this is a commercial address?',
+                    'Is the office at a commercial premises address?'),
+        'casual': ('Just to check, is this a commercial address?',
+                   'Is the space at a commercial premises address?'),
+    },
+    'shared_office': {
+        'formal': ('Could you confirm whether this is a dedicated office rather than a shared or coworking space?',
+                   'Is the office a dedicated space, not a shared or coworking office?'),
+        'neutral': ('Is this a dedicated office rather than a shared or coworking space?',
+                    'Could you confirm it is a dedicated office, not shared or coworking?'),
+        'casual': ('Just checking, is this a dedicated office rather than shared or coworking space?',
+                   'Is the office dedicated, or is it shared or coworking space?'),
+    },
+    'independent_office': {
+        'formal': ('Does the office provide a separate, independent space for our exclusive use?',
+                   'Could you confirm the office is a self-contained unit, not an open or shared workspace?'),
+        'neutral': ('Is the office a separate, independent space for our own use?',
+                    'Could you confirm the office is self-contained rather than open-plan shared space?'),
+        'casual': ('Is this a separate office for our own use, not an open shared workspace?',
+                   'Just to confirm, is the office self-contained and not shared with other tenants?'),
+    },
+    'lease_term': {
+        'formal': ('What lease term are you offering? We are flexible on the lease length.',
+                   'Could you confirm the lease term you propose? We are flexible on length.'),
+        'neutral': ('What lease term are you offering? We are flexible on lease length.',
+                    'How long is the lease term you propose? We are flexible on length.'),
+        'casual': ('What lease term do you have in mind? We are flexible on length.',
+                   "How long is the lease term? We're flexible on length."),
+    },
 }
 
 
-def styled_question(state, field, *, active=None, salt=''):
-    """Return a scenario-based wording for non-default styles, else canonical text."""
+def _fallback_question(style_id, field, avoid_texts=()):
+    groups = _FIELD_FALLBACKS.get(field)
+    if not groups:
+        return ''
+    options = groups.get(style_formality(style_id)) or groups['neutral']
+    start = zlib.crc32(f"{canonical_style_id(style_id)}|{field}".encode('utf-8')) % len(options)
+    avoid = set(avoid_texts or ())
+    for offset in range(len(options)):
+        text = options[(start + offset) % len(options)]
+        if text not in avoid:
+            return text
+    return ''
+
+
+def styled_question(state, field, *, active=None, salt='', avoid_texts=()):
+    """Return a field-accurate scenario wording for non-default styles."""
     style_id = state_style(state)
     if style_id == DEFAULT_STYLE:
         return ''
-    if field == 'monthly_rent':
-        category, intent, stage = 'budget', 'quote_negotiation', 'counteroffer'
-        active = (*_ACTIVE_NORMAL, 'over_budget', 'unverified_rent')
-        return scenario_sentence(style_id, category, intent=intent, stage=stage, active=active,
-                                 values=_style_values(), salt=salt or field,
-                                 required=('5,000',))
-    category, intent, stage = _FIELD_SCENARIO.get(field, ('clarification', 'clarify', 'clarification'))
+    values = _field_values(state)
+    avoid = tuple(avoid_texts or ())
     active = (*_ACTIVE_NORMAL, *(active or ()))
-    return scenario_sentence(style_id, category, intent=intent, stage=stage, active=active,
-                             values=_style_values(), salt=salt or field)
+    if field == 'monthly_rent':
+        rent = value(state, 'monthly_rent')
+        over = (isinstance(rent, dict) and rent.get('currency') == 'USD'
+                and rent.get('period') == 'month' and rent.get('amount', 0) > BUDGET_USD)
+        spec = ({'category': 'budget', 'intent': 'quote_negotiation', 'stage': 'counteroffer',
+                 'required': ('5,000',), 'exclude': ('accept',)} if over else
+                {'category': 'budget', 'intent': 'quote_question', 'stage': 'quote'})
+        if over:
+            active = (*active, 'over_budget')
+    elif field == 'rent_negotiable':
+        spec = {'category': 'budget', 'intent': 'quote_negotiation', 'stage': 'counteroffer',
+                'required': ('5,000',), 'exclude': ('accept',)}
+        rent = value(state, 'monthly_rent')
+        if isinstance(rent, dict) and rent.get('amount', 0) > BUDGET_USD:
+            active = (*active, 'over_budget')
+    else:
+        spec = _FIELD_SCENARIO.get(field)
+    if spec:
+        if field == 'independent_water_bill':
+            values['utility'] = 'water'
+        elif field == 'independent_electricity_bill':
+            values['utility'] = 'electricity'
+        text = scenario_sentence(
+            style_id, spec['category'], intent=spec['intent'], stage=spec['stage'],
+            active=active, values=values, salt=salt or field,
+            required=tuple(spec.get('required', ())), avoid_texts=avoid,
+            exclude=tuple(spec.get('exclude', ())),
+        )
+        if text:
+            return text
+    return _fallback_question(style_id, field, avoid)
 
 
 def opening(record=None, style_id=DEFAULT_STYLE):
@@ -197,6 +286,7 @@ def opening(record=None, style_id=DEFAULT_STYLE):
     address = ' '.join(str(record.get('address') or '').split())[:240]
     name = ' '.join(str(record.get('agent_name') or '').split())[:100]
     canonical = canonical_style_id(style_id or DEFAULT_STYLE)
+    style = get_style(canonical)
     if canonical == DEFAULT_STYLE:
         return '\n\n'.join([
             f'Hello {name},' if name else 'Hello,',
@@ -204,7 +294,7 @@ def opening(record=None, style_id=DEFAULT_STYLE):
             'We are looking for an independent commercial office. Do you have or represent any suitable spaces available to rent?',
             'We need a separate, independent commercial office environment, not a shared/coworking office. Can full, separate water and electricity bills be provided specifically for the premises?',
             'What is the total monthly rent in USD, and would a one-month deposit with monthly rent payments be acceptable? We are flexible on lease length.',
-            'Kind regards,',
+            style['closing'],
         ])
     style = get_style(canonical)
     greeting = style['greeting'].format(name=name) if name else style['greeting_plain']
@@ -406,6 +496,12 @@ def apply_extraction(state, raw, sources, message_key, last_question=''):
         if merged_sources:
             result['facts'][field].update(source_id='merged', source_parts=merged_sources,
                 evidence='\n'.join(part['evidence'] for part in merged_sources))
+        elif previous and previous['value'] != item:
+            result.setdefault('recent_changes', {})[field] = {
+                'previous': copy.deepcopy(previous['value']),
+                'new': copy.deepcopy(item),
+                'message_key': str(message_key),
+            }
         result['conflicts'].pop(field, None)
         if field in NEGOTIABLE and item is True:
             result['negotiation_refusals'].pop(field, None)
@@ -506,33 +602,145 @@ def compensation_question(field):
         'walkthrough_video': 'record an indoor video of the room',
         'exterior_video': 'record an outdoor video of the premises and surroundings',
         'door_sign_video': 'put the tenant company-name sign outside at the entrance and film it from outdoors',
+        'video_fee': 'record the requested indoor, outdoor and outdoor company-name sign videos',
         'mail_receiving': 'receive letters for our tenant company',
         'mail_photo': 'photograph received letters and send the photos to us',
+        'mail_fee': 'receive letters for our tenant company and photograph and send them to us',
     }[field]
     return (f'Would you be willing to {work} if we compensate you for your time? '
             'The fee is negotiable. What amount, currency and billing basis would you consider reasonable?')
 
 
-def _style_closing(state):
-    # Fixed business signoff is kept so reply-package note injection and existing
-    # thread templates stay stable; style variation lives in greeting and wording.
-    return 'Kind regards,'
+def _formality_variant(style_id, key, groups):
+    options = groups.get(style_formality(style_id)) or groups['neutral']
+    return style_variant(style_id, options, key)
+
+
+_READY_VARIANTS = {
+    'formal': (
+        'Thank you for confirming the rental conditions and service charges. We have recorded the details for our team to review and handle the rental application. This does not confirm a booking, acceptance of extra charges, a signed lease, or payment.',
+        'We have noted the confirmed rental conditions and service charges for review and application handling. This does not confirm a booking, acceptance of extra charges, a signed lease, or payment.',
+    ),
+    'neutral': (
+        'Thanks for confirming the rental conditions and service charges. We have recorded the details for our team to review and handle the application. This does not confirm a booking, acceptance of extra charges, a signed lease, or payment.',
+        'Thanks for confirming the rental conditions and service charges. We have noted them for review and application handling; this does not confirm a booking, acceptance of extra charges, a signed lease, or payment.',
+    ),
+    'casual': (
+        'Thanks for confirming the rental conditions and service charges. We have noted the details for our team to review and handle the application. This does not confirm a booking, acceptance of extra charges, a signed lease, or payment.',
+        'Great, thanks for confirming the rental conditions and service charges. We have passed them to our team for review and application handling. This does not confirm a booking, acceptance of extra charges, a signed lease, or payment.',
+    ),
+}
+
+_REVIEW_VARIANTS = {
+    'formal': (
+        "Thank you for the details. A few conditions require our team's review before we can proceed with an application; no booking or payment has been confirmed.",
+        "We have noted the details. Some conditions need our team's review before we can proceed with an application; no booking or payment has been confirmed.",
+    ),
+    'neutral': (
+        "We have the details. A few conditions need our team's review before we can move to an application; no booking or payment has been confirmed.",
+        "Thanks for sending the details. Some conditions need our team's review before we can move to an application; no booking or payment has been confirmed.",
+    ),
+    'casual': (
+        "Got the details, thanks. A few conditions need our team's review before we can move ahead with an application; no booking or payment has been confirmed.",
+        "Thanks for sending the details. Some conditions still need our team's review before an application can proceed; no booking or payment has been confirmed.",
+    ),
+}
+
+_ENGLISH_FIELD_LABELS = {
+    'rental_available': 'availability',
+    'commercial_address': 'commercial address',
+    'shared_office': 'shared-office condition',
+    'independent_office': 'independent office condition',
+    'independent_water_bill': 'water bill condition',
+    'independent_electricity_bill': 'electricity bill condition',
+    'monthly_rent': 'monthly rent',
+    'deposit_one_pay_one': 'deposit and payment arrangement',
+    'rent_payment_methods': 'rent payment method',
+    'payment_terms_detail': 'payment schedule',
+    'garbage_bill': 'waste collection bill',
+    'internet_bill': 'internet bill',
+    'walkthrough_video': 'indoor video',
+    'exterior_video': 'outdoor video',
+    'door_sign_video': 'outdoor company-name sign video',
+    'video_fee': 'filming fee',
+    'mail_receiving': 'mail receiving',
+    'mail_photo': 'mail photo service',
+    'mail_fee': 'mail handling fee',
+    'sublease_allowed': 'sublease option',
+    'b_tenant_a_guarantor': 'Company B tenant with Company A guarantee',
+    'lease_term': 'lease term',
+    'rent_negotiable': 'rent negotiation position',
+}
+
+_CHANGE_VARIANTS = {
+    'formal': ('Thank you for updating the {label} from {old} to {new}.',
+               'We have noted the change to the {label}: it is now {new}, previously {old}.'),
+    'neutral': ('Noted, the {label} has changed from {old} to {new}.',
+                'Thanks for the update. The {label} is now {new}, previously {old}.'),
+    'casual': ('Got it, the {label} is now {new} instead of {old}.',
+               'Thanks, so the {label} is now {new} rather than {old}.'),
+}
+
+
+def _format_change_value(field, value):
+    if field == 'monthly_rent' and isinstance(value, dict) and value.get('currency'):
+        return f"{value['currency']} {_format_amount(value.get('amount'))} per {value.get('period') or 'month'}"
+    if field in {'video_fee', 'mail_fee'} and isinstance(value, dict):
+        parts = []
+        for item in value.get('items', []):
+            scope = item.get('scope', '')
+            if item.get('amount') == 0 and not item.get('currency'):
+                parts.append(f"free ({scope})")
+            else:
+                unit = item.get('unit') or ''
+                parts.append(f"{item.get('currency', '')} {_format_amount(item.get('amount'))} {unit} ({scope})".strip())
+        return '; '.join(parts) or 'updated'
+    if isinstance(value, bool):
+        return 'yes' if value else 'no'
+    return str(value)
+
+
+def _change_notes(state):
+    """Explain accepted condition changes instead of pretending nothing changed (rule 7)."""
+    notes = []
+    style_id = state_style(state)
+    for field, change in (state.get('recent_changes') or {}).items():
+        if not isinstance(change, dict):
+            continue
+        old = _format_change_value(field, change.get('previous'))
+        new = _format_change_value(field, change.get('new'))
+        if old == new:
+            continue
+        label = _ENGLISH_FIELD_LABELS.get(field, field.replace('_', ' '))
+        template = _formality_variant(style_id, f'change:{field}', _CHANGE_VARIANTS)
+        notes.append(template.format(label=label, old=old, new=new))
+    return notes[:2]
+
+
+def append_note(reply, note):
+    """Insert a package note before a signoff when present, otherwise at the end."""
+    if not note:
+        return reply
+    if '\n\nKind regards,' in reply:
+        return reply.replace('\n\nKind regards,', '\n\n' + note + '\n\nKind regards,')
+    return (reply.rstrip() + '\n\n' + note).strip()
 
 
 def _styled_answer(state, category, intent, stage, *, active=None, values=None, salt=''):
     style_id = state_style(state)
     if style_id == DEFAULT_STYLE:
         return ''
+    vals = _field_values(state)
+    vals.update(values or {})
     return scenario_sentence(style_id, category, intent=intent, stage=stage,
                              active=(*(active or _ACTIVE_NORMAL),),
-                             values=_style_values(**(values or {})), salt=salt)
+                             values=vals, salt=salt)
 
 
 def _reply_body(state, decision):
     status = decision['status']
     style_id = state_style(state)
     greeting = reply_greeting(style_id)
-    closing = _style_closing(state)
     if status == 'withdrawn':
         return ''
     if status == 'not_suitable':
@@ -540,22 +748,22 @@ def _reply_body(state, decision):
                                  active=(*_ACTIVE_NORMAL, 'no_alternative_request'),
                                  salt='not_suitable')
         if refusal:
-            return f'{greeting}\n\n{refusal}\n\n{closing}'
-        return f'{greeting}\n\nThank you for clarifying the conditions. The premises do not meet our current requirements, so we will not proceed with this enquiry.\n\n{closing}'
+            return f'{greeting}\n\n{refusal}'
+        return f'{greeting}\n\nThank you for clarifying the conditions. The premises do not meet our current requirements, so we will not proceed with this enquiry.'
     if status == 'ready_for_application':
-        return f'{greeting}\n\nThank you for confirming the rental conditions and service charges. We have recorded the details for our team to review and handle the rental application. This does not confirm a booking, acceptance of extra charges, a signed lease, or payment.\n\n{closing}'
+        return f"{greeting}\n\n{_formality_variant(style_id, 'ready', _READY_VARIANTS)}"
     if status == 'review_required':
-        return f'{greeting}\n\nThank you for the details. Some conditions need our team\'s review before we can proceed with an application. Our team will handle the next step; no booking or payment has been confirmed.\n\n{closing}'
+        return f"{greeting}\n\n{_formality_variant(style_id, 'review', _REVIEW_VARIANTS)}"
     if state.get('intent') == 'wait':
         waiting = _styled_answer(state, 'hold_refuse_stop', 'wait', 'hold_refuse_stop', salt='wait')
         if waiting:
-            return f'{greeting}\n\n{waiting}\n\n{closing}'
-        return f'{greeting}\n\nThanks for letting us know. We will wait for your update.\n\n{closing}'
+            return f'{greeting}\n\n{waiting}'
+        return f'{greeting}\n\nThanks for letting us know. We will wait for your update.'
     if state.get('intent') == 'courtesy':
         courtesy = _styled_answer(state, 'hold_refuse_stop', 'courtesy', 'closing', salt='courtesy')
         if courtesy:
-            return f'{greeting}\n\n{courtesy}\n\n{closing}'
-        return f'{greeting}\n\nThank you for your message.\n\n{closing}'
+            return f'{greeting}\n\n{courtesy}'
+        return f'{greeting}\n\nThank you for your message.'
     questions = []
     for field in decision['next_fields']:
         styled = ''
@@ -566,17 +774,23 @@ def _reply_body(state, decision):
             else:
                 styled = _styled_answer(state, 'video', 'video_refused', 'counteroffer',
                                         salt=f'comp_{field}')
-            questions.append(styled or compensation_question(field))
+            text = styled or compensation_question(field)
         elif decision.get('conflict'):
-            styled = styled_question(state, field, salt=f'conflict_{field}')
-            questions.append(styled or ('Could you confirm the current position on this point? ' + QUESTIONS[field]))
+            styled = styled_question(state, field, salt=f'conflict_{field}',
+                                     avoid_texts=tuple(questions))
+            text = styled or ('Could you confirm the current position on this point? ' + QUESTIONS[field])
         elif field == 'monthly_rent' and (rent := value(state, field)) and rent['currency'] == 'USD' and rent['period'] == 'month' and rent['amount'] > BUDGET_USD:
-            styled = styled_question(state, field, active=('over_budget',), salt='over_budget_rent')
-            questions.append(styled or 'Would you consider a total monthly rent of no more than USD 5,000 for the whole premises?')
+            styled = styled_question(state, field, active=('over_budget',), salt='over_budget_rent',
+                                     avoid_texts=tuple(questions))
+            text = styled or 'Would you consider a total monthly rent of no more than USD 5,000 for the whole premises?'
         else:
-            styled = styled_question(state, field)
-            questions.append(styled or QUESTIONS[field])
-    return f'{greeting}\n\nThanks for the details.\n\n' + '\n\n'.join(questions) + f'\n\n{closing}'
+            styled = styled_question(state, field, avoid_texts=tuple(questions))
+            text = styled or QUESTIONS[field]
+        if text and text not in questions:
+            questions.append(text)
+    if not questions:
+        return f'{greeting}\n\nCould you confirm the details for the office?'
+    return f'{greeting}\n\n' + '\n\n'.join(questions)
 
 
 def _policy_answers(state):
@@ -651,17 +865,19 @@ def reply_for(state, decision):
 
 
 def preface_answers(state,body):
-    """Answer cited questions even when an office-specific detail needs clarification."""
+    """Answer cited questions and explain changed conditions before advancing."""
     if not body:
         return body
     answers = _policy_answers(state)
-    if answers:
+    notes = _change_notes(state)
+    extra = [*answers, *notes]
+    if extra:
         greeting = reply_greeting(state_style(state))
         prefix = greeting + '\n\n'
         if body.startswith(prefix):
-            body = body.replace(prefix, prefix + '\n\n'.join(answers) + '\n\n', 1)
+            body = body.replace(prefix, prefix + '\n\n'.join(extra) + '\n\n', 1)
         else:
-            body = prefix + '\n\n'.join(answers) + '\n\n' + body
+            body = prefix + '\n\n'.join(extra) + '\n\n' + body
     return body
 
 

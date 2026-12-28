@@ -135,12 +135,13 @@ def document_payload(db,case):
     state=json.loads(case['state_json'])
     if not state.get('automation',{}).get('application_delivered') or case['outcome'] in {'leased','lost'}:return None
     from .rental_autonomy import decide
-    from .rental_requirements import plan
+    from .rental_requirements import plan, state_style, append_note
+    from .rentflow_agent.styles import reply_greeting
     decision,_=decide(state,plan(state),{},case['last_message_key'])
     if state['automation'].get('phase') not in {'awaiting_contract','awaiting_handover'}:return None
     pack=package(db,state,'',case)
     if not pack['references']:return None
-    reply='Hello,\n\nFor our existing rental application, '+package_note(db,pack)+'\n\nKind regards,'
+    reply=reply_greeting(state_style(state))+'\n\nFor our existing rental application, '+package_note(db,pack)
     return {'reply':reply,'application_documents':pack['references'],'profile_hash':hashlib.sha256(json.dumps(pack,sort_keys=True).encode()).hexdigest(),
         'source_message_key':case['last_message_key'],'state':state,'decision':decision}
 
@@ -221,7 +222,7 @@ def refresh_cached_application(db,root,message_key,result,content,inbound_id):
     if len(rows)!=1:return {**result,'action':'none','reply':'','reason':'多办公室申请改由当前资料版本逐个自动排队','application_documents':[]}
     case=rows[0];state=json.loads(case['state_json'])
     from .rental_autonomy import decide,outgoing_text
-    from .rental_requirements import plan
+    from .rental_requirements import plan, append_note
     decision,_=decide(state,plan(state),{},message_key)
     pack=package(db,state,content,case)
     if state.get('automation',{}).get('application_proposed') or state.get('automation',{}).get('phase')=='awaiting_contract':
@@ -231,7 +232,7 @@ def refresh_cached_application(db,root,message_key,result,content,inbound_id):
                 row=db.execute('SELECT id,sha256 FROM rental_company_documents WHERE id=? AND enabled=1',(form['document_id'],)).fetchone()
                 if row:pack['references'].append(dict(row))
     reply=outgoing_text(state,decision,'');note=package_note(db,pack)
-    if note:reply=reply.replace('\n\nKind regards,','\n\n'+note+'\n\nKind regards,')
+    if note:reply=append_note(reply,note)
     decision['automation']=state['automation']
     result={**result,'action':'send_email' if reply else 'none','reply':reply,'requirements':decision,'application_documents':pack['references'],'application_configuration_hash':configuration_hash(db)}
     db.execute('UPDATE rental_application_cases SET state_json=?,plan_json=? WHERE id=?',(json.dumps(state,ensure_ascii=False),json.dumps(decision,ensure_ascii=False),case['id']))

@@ -25,7 +25,7 @@ from test_rental_deal_flow import login,ready_case,ROOT
 def test_direct_unknowns_are_answered_before_qualification(question,expected):
     _,_,result=process_turn({}, {'intent':'business','updates':[],'questions':[question]},{'current':question},'m1','P')
     assert expected in result['reply']
-    assert result['reply'].index(expected)<result['reply'].index('Thanks for the details.')
+    assert result['reply'].index(expected)<result['reply'].index('?')
     assert 'appointment has been confirmed' in result['reply'] if 'visit' in question else True
     assert 'International Trade LLC' not in result['reply']
 
