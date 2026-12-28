@@ -1120,7 +1120,7 @@ def test_web_send_entries_use_rentflow_without_a_message_template(app, monkeypat
         assert first != second
         assert all(value in first for value in ("Example Agent 2", "200 Sample Road", "931", "$175"))
         assert all(value in second for value in ("Example Agent 1", "100 Example Avenue", "1475 sq ft", "$32/sq ft"))
-        assert "advertised monthly rate of $175" in first and any(q in first for q in ("What unit is that measured in?", "What unit is that?", "Which unit is that in?"))
+        assert any(phrase in first for phrase in ("advertised monthly rate of $175", "$175 a month")) and any(q in first for q in ("What unit is that measured in?", "What unit is that?", "Which unit is that in?"))
         assert "total monthly rent" in second and "space on offer" in second
         assert "total monthly rent" not in first and "What unit" not in second
         assert "100 Example Avenue" not in first and "200 Sample Road" not in second

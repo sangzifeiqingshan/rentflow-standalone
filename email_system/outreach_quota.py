@@ -3,8 +3,8 @@
 import re
 from email.utils import getaddresses
 
-LIMIT = 20
-CAP_MESSAGE = "该收件人已达到首封群发累计20封上限（含在途预留），自动回复不计入"
+LIMIT = 2
+CAP_MESSAGE = "该收件人已达到首封群发累计2封上限（含在途预留），自动回复不计入"
 
 
 def is_outreach(job):

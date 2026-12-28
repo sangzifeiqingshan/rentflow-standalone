@@ -153,7 +153,10 @@ _MAX_EXCLAMATIONS = 1
 # Real business asks such as the door-sign question run to about 32 words, so the
 # limit sits well above them and only catches runaway sentences.
 _LONG_SENTENCE_WORDS = 40
-_LONG_SENTENCE_BY_STYLE = {"detailed": 48, "formal": 44, "context_first": 46}
+_LONG_SENTENCE_BY_STYLE = {
+    "detailed": 48, "formal": 44, "context_first": 46, "diplomatic": 44,
+    "steady_professional": 44, "thoughtful": 44, "narrative": 46, "old_school": 46,
+}
 
 # These three only read like AI boilerplate when they open a sentence; the same
 # words in the middle of a sentence are ordinary English. They stay in
@@ -488,6 +491,8 @@ _REWRITE_SYSTEM = (
     "same meaning, action and audience, and add no new facts, numbers or promises. Keep the "
     "email to 2 to 4 short sentences, at most two questions, no bullet lists, no em dash and at "
     "most one '!'. Answer in English and keep the greeting line the draft already has. "
+    "Sound like a real operations person typing a quick reply: contractions are fine, vary "
+    "sentence length, and allow at most one casual opener from the style. "
     "Remove these boilerplate patterns: "
 )
 

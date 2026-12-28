@@ -40,6 +40,9 @@ CLARIFICATION_ACKS = (
     "Thank you for your reply.",
     "Thanks for getting back to us.",
     "Thanks for the note.",
+    "Got it, thanks for the reply.",
+    "Noted, thanks for getting back to us.",
+    "Appreciate the quick reply.",
 )
 DOOR_SIGN_QUESTION = (
     "Would you be willing to print our company name, put it on the storefront door, "
@@ -58,11 +61,16 @@ COURTESY_ACKS = (
     "Thank you for your kind message.",
     "Thanks for the kind note.",
     "Thank you for the note.",
+    "That's kind of you, thanks.",
+    "Much appreciated, thanks for the note.",
+    "No worries, thanks for the note.",
 )
 HANDOFF_ACKS = (
     "Thank you for your message. We’d like to review the details before proceeding.",
     "Thanks for your message. We’d like to look over the details before we go ahead.",
     "Thank you for the message. We’d like to check the details before moving on.",
+    "Got it, thanks for your message. We’d like to review the details first.",
+    "Understood, thanks for the message. We’d like to check a few details before we proceed.",
 )
 GUARANTEE_FALLBACK = (
     "Thank you for considering a corporate guarantee. "

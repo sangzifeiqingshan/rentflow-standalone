@@ -603,7 +603,7 @@ def test_empty_body_and_full_campaign_quota_do_not_suppress_reply(system):
     app, account, sent, _ = system
     with app.context():
         db = get_db()
-        for index in range(20):
+        for index in range(2):
             db.execute("INSERT INTO outreach_deliveries VALUES(?,'agent@example.com','sent')", (-index - 1,))
         db.commit()
     receive(app, account, 50, body="")

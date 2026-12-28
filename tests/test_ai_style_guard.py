@@ -180,6 +180,8 @@ def test_writing_rules_keep_old_assertions_and_add_persona_and_blacklist():
     assert "i look forward to hearing from you" in rules
     assert "行政/运营负责人" in CUSTOMER_WRITING_RULES
     assert "Would a short walkthrough video work too?" in CUSTOMER_WRITING_RULES
+    assert "更像真人" in CUSTOMER_WRITING_RULES
+    assert "语气词" in CUSTOMER_WRITING_RULES
 
 
 def test_key_phrases_shared_between_prompt_and_guard():
@@ -210,6 +212,8 @@ def test_style_library_leads_and_closings_are_cliche_free():
         assert find_ai_phrases(style["closing"]) == [], style["id"]
         # A style rule that suggests a blacklisted phrase would coach the model into it.
         assert find_ai_phrases(style["reply"]) == [], style["id"]
+        for item in style["interjections"]:
+            assert find_ai_phrases(item) == [], (style["id"], item)
 
 
 def test_near_variant_phrases_are_flagged_and_mirrored_in_the_rules():
@@ -432,3 +436,4 @@ def test_guard_rewrite_keeps_the_style_greeting():
     assert report["greeting"] == "Hello,"
     assert reply.startswith("Hello,")
     assert "about the space" in reply
+

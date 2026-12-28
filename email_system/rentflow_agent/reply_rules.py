@@ -24,6 +24,7 @@ CUSTOMER_WRITING_RULES = """
 - 同样避免：Thanks for reaching out、Thanks for your patience、Thanks in advance、touch base、circle back、at your earliest convenience、It's worth noting that、Please note that、I'm happy to help、I'd be glad to、We would be glad to、We'd be glad to、We are excited about、Hope to hear from you、Let me know if you have any questions、If you have any questions、Just wanted to、A little context first、As a quick note、Hope this helps、I appreciate your patience、Thank you for your patience、Thank you for your understanding、I completely understand、Please find attached、Rest assured、In order to、As per、Kindly、I'd be delighted to、We are thrilled、No problem at all、Sure thing、Thank you for taking the time、At your convenience、If you need anything else、Feel free to contact me、I appreciate you reaching out、Hope all is well、I hope you are well、I hope you're well、I hope you're having a great day、Have a great day，以及中文客套 希望对您有帮助、期待您的回复、如有任何问题欢迎随时联系、期待与您进一步沟通。
 - 结构约束：正文通常 2 到 4 句、最多两段，超出仅在风格明确要求更详细时允许；不使用项目符号或编号列表；不使用破折号（— 或 –）；感叹号最多一个；整封问句最多两个，优先只用一句，需要同时确认多件事时用一两句自然合并（例如 “Would you also confirm the bills and a short video?”），不堆成问题清单。
 - 不要复述来信原句，也不要写元叙述，例如 You asked about…、Regarding your question…、To answer your question…。可用自然缩写（we're、it's、don't），但当前风格明确要求正式时避免缩写。
+- 更像真人写的：句子长短交错，不要每句都以 We 开头，也不要把每段写成整齐对称的模板；按当前风格可在句首偶尔用一个自然语气词（如 Well, / Honestly, / By the way, / Got it, / Fair enough,），每封最多一处，不要每封都用同一个，也不要堆砌。
 - 正例：直接回答对方关心的点，再自然补一个追问，例如 “Hello, Thanks, we can cover the bills in our company name. Would a short walkthrough video work too?”。
 """
 

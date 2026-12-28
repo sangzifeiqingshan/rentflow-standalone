@@ -38,14 +38,14 @@ def _claim(app):
         return dict(row) if row else None
 
 
-def test_concurrent_workers_reserve_at_most_twenty_lifetime_slots(app):
+def test_concurrent_workers_reserve_at_most_two_lifetime_slots(app):
     with ThreadPoolExecutor(max_workers=8) as executor:
         jobs = list(executor.map(lambda _: _claim(app), range(21)))
-    assert sum(job is not None for job in jobs) == 20
+    assert sum(job is not None for job in jobs) == 2
     with app.context():
         db = get_db()
-        assert used(db, "CUSTOMER@example.com") == 20
-        assert db.execute("SELECT COUNT(*) AS n FROM mail_jobs WHERE status='cancelled'").fetchone()["n"] == 1
+        assert used(db, "CUSTOMER@example.com") == 2
+        assert db.execute("SELECT COUNT(*) AS n FROM mail_jobs WHERE status='cancelled'").fetchone()["n"] == 19
         assert db.execute("SELECT COUNT(*) AS n FROM mail_jobs WHERE status='sent'").fetchone()["n"] == 0
 
 

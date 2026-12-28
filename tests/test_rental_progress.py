@@ -118,11 +118,10 @@ def test_sequential_simulated_rental_turns_and_idempotence(tmp_path, monkeypatch
 
 def test_next_question_varies_by_style_and_keeps_canonical_default():
     from email_system.rentflow_agent.progress import NEXT_QUESTIONS
+    from email_system.rentflow_agent.styles import style_ids
     assert progress_context({}, {})['next_question'] == NEXT_QUESTIONS['quote'][0]
     assert progress_context({}, {}, None)['next_question'] == NEXT_QUESTIONS['quote'][0]
-    seen = {progress_context({}, {}, sample)['next_question'] for sample in (
-        'standard', 'formal', 'concise', 'detailed', 'friendly', 'enthusiastic',
-        'reserved', 'polite_request', 'direct_question', 'grateful', 'context_first', 'casual_short')}
+    seen = {progress_context({}, {}, sample)['next_question'] for sample in style_ids()}
     assert seen <= set(NEXT_QUESTIONS['quote'])
     assert len(seen) >= 2
 

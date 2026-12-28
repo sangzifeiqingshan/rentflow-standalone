@@ -36,12 +36,16 @@ def decision(reply="Hello,\n\nIs the office still available?\n"):
 
 def test_style_catalog_is_complete_and_unique():
     ids = style_ids()
-    assert len(ids) == len(STYLES) == 12
+    assert len(ids) == len(STYLES) == 30
     assert DEFAULT_STYLE in ids
     assert len(set(ids)) == len(ids)
     for style in STYLES:
         assert style["reply"].strip() and style["closing"].strip()
         assert "{name}" in style["greeting"] and style["greeting_plain"].strip()
+        interjections = style["interjections"]
+        assert isinstance(interjections, tuple) and len(interjections) >= 2
+        assert all(item.strip() for item in interjections)
+        assert len(set(interjections)) == len(interjections)
 
 
 def test_unknown_and_missing_style_falls_back_to_default():
@@ -195,16 +199,38 @@ def test_reply_greeting_is_style_specific():
     assert reply_greeting("concise") == "Hi,"
     assert reply_greeting("direct_question") == "Hi,"
     assert reply_greeting("formal") == "Dear Sir or Madam,"
+    assert reply_greeting("plain_spoken") == "Hey,"
+    assert reply_greeting("playful_light") == "Hey there,"
+    assert reply_greeting("team_voice") == "Hello there,"
+    assert reply_greeting("warm_personal") == "Hi there,"
     assert reply_greeting(None) == "Hello,"
     assert reply_greeting("no-such-style") == "Hello,"
     assert "问候语用 Hi," in style_rule("casual_short")
     greetings = {reply_greeting(style["id"]) for style in STYLES}
-    assert {"Hello,", "Hi,", "Hi there,"} <= greetings
-    assert len(greetings) >= 4
+    assert {"Hello,", "Hi,", "Hi there,", "Hey,", "Hey there,", "Hello there,"} <= greetings
+    assert len(greetings) >= 6
     for greeting in greetings:
         assert greeting.endswith(",") and find_ai_phrases(greeting) == []
     for style in STYLES:
         assert reply_greeting(style["id"]) in style_rule(style["id"])
+
+
+def test_every_style_has_its_own_human_interjections():
+    from email_system.rentflow_agent.prompt_guard import find_ai_phrases
+    from email_system.rentflow_agent.styles import style_interjections
+
+    all_items = []
+    for style in STYLES:
+        items = style_interjections(style["id"])
+        assert items == style["interjections"]
+        assert len(items) >= 2
+        for item in items:
+            assert find_ai_phrases(item) == [], (style["id"], item)
+            assert item in style_rule(style["id"])
+            assert "语气词" in style_rule(style["id"])
+        all_items.extend(items)
+    assert len(set(all_items)) >= 40
+    assert style_interjections("no-such-style") == get_style(DEFAULT_STYLE)["interjections"]
 
 
 def test_every_style_words_requirements_its_own_way():

@@ -123,7 +123,7 @@ def test_restart_and_legacy_ledger_keep_the_assigned_sender(app):
     assert _enqueue(app) == 0
 
 
-def test_full_matrix_completes_using_simulated_smtp_only(app, monkeypatch):
+def test_full_matrix_respects_two_email_cap_per_recipient(app, monkeypatch):
     from email_system import worker, limits
 
     assert _enqueue(app) == 12
@@ -143,10 +143,19 @@ def test_full_matrix_completes_using_simulated_smtp_only(app, monkeypatch):
         db = get_db()
         db.execute("UPDATE mail_jobs SET scheduled_at='2000-01-01 00:00:00'")
         db.commit()
+    processed = 0
     for _ in range(12):
-        assert worker.process_one(app)
+        if not worker.process_one(app):
+            break
+        processed += 1
         clock += timedelta(minutes=21)
-    assert len(sent) == len(set(sent)) == 12
+    assert processed == 8
+    assert len(sent) == len(set(sent)) == 8
     assert not worker.process_one(app)
     with app.context():
-        assert get_db().execute("SELECT COUNT(*) AS n FROM mail_jobs WHERE status='sent'").fetchone()["n"] == 12
+        db = get_db()
+        assert db.execute("SELECT COUNT(*) AS n FROM mail_jobs WHERE status='sent'").fetchone()["n"] == 8
+        assert db.execute("SELECT COUNT(*) AS n FROM mail_jobs WHERE status='cancelled'").fetchone()["n"] == 4
+        per_recipient = db.execute(
+            "SELECT recipients, COUNT(*) AS n FROM mail_jobs WHERE status='sent' GROUP BY recipients").fetchall()
+        assert {row["n"] for row in per_recipient} == {2}

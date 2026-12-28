@@ -24,7 +24,7 @@
   <div class="panel-head">
     <div>
       <h2>定时自动发送</h2>
-      <p class="muted">按房源地址识别时区，在收件方当地周一至周五 {{ '%02d'|format(work_hours_start) }}:00–{{ '%02d'|format(work_hours_end) }}:00 自动发送首封询价。同一收件人累计最多 20 封，所有发件账号合并计算，自动回复不计入。</p>
+      <p class="muted">按房源地址识别时区，在收件方当地周一至周五 {{ '%02d'|format(work_hours_start) }}:00–{{ '%02d'|format(work_hours_end) }}:00 自动发送首封询价。同一收件人累计最多 2 封，所有发件账号合并计算，自动回复不计入。</p>
     </div>
     {% if scheduled_enabled %}
     <form method="post" action="{{ url_for('main.scheduled_inquiries_toggle') }}">
@@ -66,3 +66,4 @@
   {% else %}<div class="empty"><div>✉</div><h3>还没有发送任务</h3><p>群发任务或接口任务创建后，记录会显示在这里。</p></div>{% endif %}
 </section>
 {% endblock %}
+

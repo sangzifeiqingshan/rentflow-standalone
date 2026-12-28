@@ -77,6 +77,110 @@ REQUIREMENT_PARAGRAPHS = {
         "company's official business address and we would be there occasionally. Budget is below "
         "$5,000 USD a month, and we need a desk and chair. Office use only, not for residential use."
     ),
+    "warm_personal": (
+        "We'd love an office we can call our own, not shared with other tenants. It would be our "
+        "company's official business address, and we'd be there occasionally. Our budget sits below "
+        "$5,000 USD a month, and we'd need a desk and chair. It's for office use only, not for "
+        "residential use."
+    ),
+    "brisk": (
+        "Own use only, not shared with other tenants. It would serve as our company's official "
+        "business address, and we'd be there occasionally. Budget is below $5,000 USD a month. We "
+        "need a desk and chair, and it's office use only, not for residential use."
+    ),
+    "diplomatic": (
+        "We are hoping to find an office for our own use, not shared with other tenants. It would "
+        "need to serve as our company's official business address, and we would be there "
+        "occasionally. Our budget is below $5,000 USD a month, and we would need a desk and chair. "
+        "The space is for office use only, not for residential use."
+    ),
+    "plain_spoken": (
+        "We need an office for ourselves, not shared with other tenants. It has to be our company's "
+        "official business address, and we'll be there occasionally. Our budget is below $5,000 USD "
+        "a month, and we need a desk and chair. Office use only, not for residential use."
+    ),
+    "upbeat": (
+        "We're looking for an office to use on our own, not shared with other tenants. It would be "
+        "our company's official business address, and we'd pop in occasionally. Our budget is below "
+        "$5,000 USD a month, and a desk and chair would be great. It's for office use only, not for "
+        "residential use."
+    ),
+    "steady_professional": (
+        "We are seeking an office for our exclusive use, not shared with other tenants. The space "
+        "would act as our company's official business address, and we would be on-site occasionally. "
+        "Our budget is below $5,000 USD a month, and we require a desk and chair. It is for office "
+        "use only, not for residential use."
+    ),
+    "neighborly": (
+        "Looking for an office for our own use, not shared with other tenants. It would be our "
+        "company's official business address, and we'd come by occasionally. Our budget is below "
+        "$5,000 USD a month, and we need a desk and chair. Office use only, not for residential use."
+    ),
+    "thoughtful": (
+        "We are looking for an office for our own use, not shared with other tenants, and we want to "
+        "be clear about what we need. It would be our company's official business address, and we "
+        "would be there occasionally. We need to keep the monthly cost below $5,000 USD, and we "
+        "would need a desk and chair. It is for office use only, not for residential use."
+    ),
+    "no_frills": (
+        "Own use only, not shared with other tenants. Our company's official business address. We'd "
+        "be there occasionally. Budget below $5,000 USD a month. Need a desk and chair. Office use "
+        "only, not for residential use."
+    ),
+    "narrative": (
+        "We are comparing a few offices for our company, and we need one for our own use, not shared "
+        "with other tenants. It would be our company's official business address, and we would be "
+        "on-site occasionally. Our budget is below $5,000 USD a month, and we would need a desk and "
+        "chair. The space is for office use only, not for residential use."
+    ),
+    "check_first": (
+        "Before we go further, we want to confirm the space is for our own use, not shared with "
+        "other tenants. It would be our company's official business address, and we would be there "
+        "occasionally. Our budget is below $5,000 USD a month, and we would need a desk and chair. "
+        "It is for office use only, not for residential use."
+    ),
+    "option_oriented": (
+        "We could use the office for our own team, not shared with other tenants, if the terms line "
+        "up. It would be our company's official business address, and we would be there "
+        "occasionally. Our budget is below $5,000 USD a month, and we would need a desk and chair. "
+        "It is for office use only, not for residential use."
+    ),
+    "punctual": (
+        "We are moving fast on our office search and need a space for our own use, not shared with "
+        "other tenants. It would be our company's official business address, and we would be there "
+        "occasionally. Our budget is below $5,000 USD a month, and we need a desk and chair. It is "
+        "for office use only, not for residential use."
+    ),
+    "calm_reassuring": (
+        "No rush on our side, but we are looking for an office for our own use, not shared with "
+        "other tenants. It would be our company's official business address, and we would be there "
+        "occasionally. Our budget is below $5,000 USD a month, and we would need a desk and chair. "
+        "It is for office use only, not for residential use."
+    ),
+    "playful_light": (
+        "We need an office for our own use, not shared with other tenants, and we promise we are "
+        "easy to work with. It would be our company's official business address, and we would drop "
+        "by occasionally. Our budget is below $5,000 USD a month, and we would need a desk and "
+        "chair. It is for office use only, not for residential use."
+    ),
+    "old_school": (
+        "We seek premises for our exclusive use, not shared with other tenants. The office would "
+        "serve as our company's official business address, and we would attend occasionally. Our "
+        "budget remains below $5,000 USD a month, and we would require a desk and chair. The "
+        "premises are for office use only, not for residential use."
+    ),
+    "team_voice": (
+        "A few of us are handling our office search, and we need a space for our own use, not shared "
+        "with other tenants. It would be our company's official business address, and we would be "
+        "there occasionally. Our budget is below $5,000 USD a month, and we would need a desk and "
+        "chair. It is for office use only, not for residential use."
+    ),
+    "decisive": (
+        "We need an office for our exclusive use, not shared with other tenants. It will be our "
+        "company's official business address, and we will be there occasionally. Our budget is "
+        "below $5,000 USD a month, and we need a desk and chair. Office use only, not for "
+        "residential use."
+    ),
 }
 
 

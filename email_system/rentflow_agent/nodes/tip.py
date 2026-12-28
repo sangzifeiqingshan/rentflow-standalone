@@ -1,9 +1,18 @@
 """Compensation limits and offer validation used by the current supervisor."""
 
-from ..styles import DEFAULT_STYLE, reply_greeting
+from ..styles import DEFAULT_STYLE, reply_greeting, style_variant
 
 
 TOTAL_TIP_LIMIT = 1000
+
+# Openers that keep the compensation offer from reading like the same template
+# for every customer; the core offer sentence stays identical.
+COMPENSATION_OPENERS = (
+    "Thank you for letting us know.",
+    "Got it, thanks for telling us.",
+    "Thanks for flagging that.",
+    "Understood, thanks for the heads-up.",
+)
 
 
 def ensure_compensation_offer(decision, state, statuses, remaining):
@@ -40,11 +49,12 @@ def ensure_compensation_offer(decision, state, statuses, remaining):
         return
     work = " and ".join(tasks[item][1] for item in offers)
     fee = "total fee for this work" if len(offers) > 1 else "fee"
+    opener = style_variant(state.get("style_id", DEFAULT_STYLE), COMPENSATION_OPENERS, "compensation")
     decision.update(
         action="ask", audience="customer",
         reply=(
             f"{reply_greeting(state.get('style_id', DEFAULT_STYLE))}\n\n"
-            f"Thank you for letting us know. We can compensate you for the time "
+            f"{opener} We can compensate you for the time "
             f"it takes to {work}.\n\nWould you be open to that arrangement? "
             f"If so, what {fee} would you consider reasonable?\n\nKind regards,"
         ),
