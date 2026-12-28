@@ -38,6 +38,11 @@ def diagnostics(app,db):
     for table,key in [('mail_jobs','mail_jobs'),('rental_application_cases','offices')]:
         counts[key]=db.execute(f'SELECT COUNT(*) n FROM {table}').fetchone()['n']
     from .mail_problems import pending
+    from .deployment_readiness import assess
+    readiness=assess(app.config)
+    missing=[c['name'] for c in readiness['checks'] if c['status']=='missing']
+    checks.append({'name':'上线配置预检','status':'warning' if missing else 'configured',
+                   'detail':('尚缺：'+'、'.join(missing) if missing else '配置项已填写')+'；仅静态检查，不代表生产验收'})
     overdue=db.execute("SELECT COUNT(*) n FROM rental_tasks WHERE status='open' AND due_at<?",(datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),)).fetchone()['n']
     uncertain=db.execute("SELECT COUNT(*) n FROM mail_jobs WHERE status='uncertain'").fetchone()['n']
     checks.append({'name':'到期自动任务','status':'warning' if overdue else 'ok','detail':str(overdue)+'项到期未处理；等待后台调度或故障恢复'})
@@ -48,5 +53,5 @@ def diagnostics(app,db):
             backup['age_days']=age_days
             checks.append({'name':'备份时效','status':'warning' if age_days>2 else 'ok','detail':'最近完整备份距今'+str(age_days)+'天'})
         except ValueError:pass
-    return {'mail_problems':pending(db),'mode':mode(app.config),'external_automation_enabled':mode(app.config)=='live','checks':checks,'backup':backup,
+    return {'mail_problems':pending(db),'mode':mode(app.config),'external_automation_enabled':mode(app.config)=='live','checks':checks,'backup':backup,'deployment_readiness':readiness,
             'counts':counts,'restoration_requires_new_directory':True,'trial_results_are_not_business_outcomes':True}

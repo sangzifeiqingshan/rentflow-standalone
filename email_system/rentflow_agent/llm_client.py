@@ -20,6 +20,24 @@ class LLMConfigurationError(RuntimeError):
 
 class LLMTemporaryError(RuntimeError):
     """The model request can be retried using the same inbound message."""
+    def __init__(self,message,*,retry_after=None):
+        super().__init__(message)
+        self.retry_after=retry_after
+
+
+def retry_after_seconds(value,now=None):
+    """Bound server backoff without sleeping in a request worker."""
+    from datetime import datetime,timezone
+    from email.utils import parsedate_to_datetime
+    try:
+        seconds=int(value)
+    except (TypeError,ValueError):
+        try:
+            due=parsedate_to_datetime(value)
+            if due.tzinfo is None:return None
+            seconds=int((due-(now or datetime.now(timezone.utc))).total_seconds())
+        except (TypeError,ValueError,OverflowError):return None
+    return min(86400,max(0,seconds))
 
 
 class OpenAICompatibleClient:
@@ -64,7 +82,7 @@ class OpenAICompatibleClient:
                     time.sleep(attempt + 1)
         status = response.status_code
         if status in (408, 425, 429) or status >= 500:
-            raise LLMTemporaryError(f"模型接口暂时不可用（HTTP {status}）")
+            raise LLMTemporaryError(f"模型接口暂时不可用（HTTP {status}）",retry_after=retry_after_seconds(response.headers.get('Retry-After')))
         if status in (401, 403):
             raise LLMConfigurationError(f"模型接口拒绝访问（HTTP {status}），请核对密钥和模型权限")
         if 300 <= status < 500:

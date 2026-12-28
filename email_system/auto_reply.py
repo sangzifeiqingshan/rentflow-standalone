@@ -658,6 +658,7 @@ def _handle_message(app, account, raw, message_id):
             retries += 1
             status = "retrying"
             delay = max(1, int(app.config.get("MAIL_RETRY_BACKOFF_SECONDS", 10))) * retries
+            delay=max(delay,getattr(exc,'retry_after',None) or 0)
             next_at = (datetime.now(timezone.utc) + timedelta(seconds=delay)).strftime(
                 "%Y-%m-%d %H:%M:%S"
             )
@@ -673,9 +674,11 @@ def _handle_message(app, account, raw, message_id):
     begin_write(db)
     if slow_model_error is not None:
         from random import SystemRandom
-        due=datetime.now(timezone.utc)+timedelta(seconds=SystemRandom().randint(1800,3600))
+        delay=max(SystemRandom().randint(1800,3600),getattr(slow_model_error,'retry_after',None) or 0)
+        due=datetime.now(timezone.utc)+timedelta(seconds=delay)
         status='retrying';retries+=1;next_at=due.strftime('%Y-%m-%d %H:%M:%S')
         error='模型或接口链路暂时故障，系统将在30～60分钟后自动继续；'+str(slow_model_error)[:250]
+        if delay>3600:error='模型或接口链路暂时故障，系统将按服务端等待时间自动继续；'+str(slow_model_error)[:250]
         from .rental_workflow import task
         task(db,f'model_retry:{aid}:{message_id}','model_retry',root=f'mail:{aid}:{key}',account=aid,recipient=peer,thread=key,due=due,note=error)
         db.execute("UPDATE rental_tasks SET status='open',due_at=?,note=?,attempts=attempts+1 WHERE task_key=?",(next_at,error,f'model_retry:{aid}:{message_id}'))

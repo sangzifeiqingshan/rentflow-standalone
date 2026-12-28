@@ -183,18 +183,18 @@ def prepare_forms(db,inbound_id):
     """Bound parsing in a child process; cached result contains no original bytes."""
     fields=company_fields(db)
     if not fields or not inbound_id:return []
-    cache_key='prepared_application_forms:v2:'+str(inbound_id)+':'+hashlib.sha256(json.dumps(fields,sort_keys=True).encode()).hexdigest()
+    cache_key='prepared_application_forms:v3:'+str(inbound_id)+':'+hashlib.sha256(json.dumps(fields,sort_keys=True).encode()).hexdigest()
     cached=db.execute('SELECT value FROM settings WHERE key=?',(cache_key,)).fetchone()
     if cached:return json.loads(cached['value'])
     results=[]
     import base64
     for row in db.execute("SELECT id,filename,content_type,data FROM external_attachments WHERE inbound_id=? AND direction='received' AND data IS NOT NULL ORDER BY id LIMIT 10",(inbound_id,)).fetchall():
         if len(row['data'])>8*1024**2:continue
-        if not row['filename'].lower().endswith(('.pdf','.docx')) and row['content_type'] not in {'application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document'}:continue
+        if not row['filename'].lower().endswith(('.pdf','.docx','.xlsx')) and row['content_type'] not in {'application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}:continue
         try:
             from .attachment_detection import detect_type
             kind,_=detect_type(bytes(row['data']),row['filename'],row['content_type'])
-            if kind not in {'pdf','docx'}:continue
+            if kind not in {'pdf','docx','xlsx'}:continue
             output=subprocess.run([sys.executable,'-m','email_system.rental_fulfillment'],input=json.dumps({'data':base64.b64encode(bytes(row['data'])).decode(),'fields':fields,'format':kind}).encode(),capture_output=True,timeout=20,check=True)
             parsed=json.loads(output.stdout);report=parsed['report']
             if report.get('not_application'):continue
@@ -248,6 +248,7 @@ if __name__=='__main__':
     import base64
     payload=json.loads(sys.stdin.buffer.read(12*1024**2))
     from .application_docx import fill_docx
-    fill=fill_docx if payload.get('format')=='docx' else fill_pdf
+    from .application_xlsx import fill_xlsx
+    fill={'docx':fill_docx,'xlsx':fill_xlsx}.get(payload.get('format'),fill_pdf)
     data,report=fill(base64.b64decode(payload['data']),payload['fields'])
     sys.stdout.write(json.dumps({'data':base64.b64encode(data).decode(),'report':report},ensure_ascii=False))

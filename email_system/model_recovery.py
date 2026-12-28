@@ -4,6 +4,7 @@ import json
 from .rentflow_agent.llm_client import configuration_fingerprint
 
 MODEL_FAILURE_MARKERS = ('模型接口', '模型连接异常', '模型响应', '模型返回', '模型正文',
+                         '模型连接暂时失败', '模型或接口链路',
                          '请配置 LLM_', '请设置 LLM_', 'RentFlow 客户回复生成暂时失败')
 
 
@@ -25,11 +26,16 @@ def recover_failed_replies(app, db, account_id, resume_reason, *, message_id=Non
         WHERE m.account_id=? AND m.status='failed' """ + config_filter + """
           AND m.outbound_id='' AND COALESCE(m.replied_at,'')=''
           AND t.state='waiting_customer' AND t.pending_id='' AND t.manual_handoff=0
-          AND EXISTS(SELECT 1 FROM knowledge_emails e WHERE LOWER(e.email)=LOWER(m.sender))
         AND (""" + failure_filter + ") ORDER BY m.id LIMIT 50",
         params).fetchall()
     recovered = 0
     for row in rows:
+        from .rental_contacts import canonical,registered,suppression
+        peer=canonical(db,row['sender'],account_id,row['thread_key'])
+        root=('case:'+row['external_case_id'][9:] if row['external_case_id'].startswith('rentflow:')
+              else f"mail:{account_id}:{row['thread_key']}")
+        if not registered(db,peer) or suppression(db,peer,root):
+            continue
         reason = row['error_message'] or ''
         if (not manual and not any(token in reason for token in MODEL_FAILURE_MARKERS)) or any(
                 token in reason for token in ('投递结果待确认', '部分提交')):
@@ -66,8 +72,8 @@ def recover_failed_replies(app, db, account_id, resume_reason, *, message_id=Non
             if failed:
                 db.execute('DELETE FROM rentflow_turns WHERE conversation_key=? AND message_key=? AND result_json=?',
                            (conversation, message, cached['result_json']))
-        db.execute("""UPDATE auto_reply_messages SET status=?,retry_count=0,next_retry_at=NULL,
+        changed=db.execute("""UPDATE auto_reply_messages SET status=?,retry_count=0,next_retry_at=NULL,
             error_message=?,model_config_hash=? WHERE id=? AND status='failed'""",
             (status, resume_reason, fingerprint, row['id']))
-        recovered += 1
+        recovered += bool(changed.rowcount)
     return recovered
