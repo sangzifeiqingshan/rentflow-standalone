@@ -185,14 +185,9 @@ def delivered(db,case,message_key=None):
     if message_key is not None and case['last_message_key']!=str(message_key):return
     auto.update(application_delivered=True,application_proposed=False,phase='application_sent',phase_label='申请信息已发送，等待对方确认',next_action='自动等待申请回执、补件要求或合同',configuration_missing=['后续签约、付款及交付核验接口尚未接入'])
     child['automation']=auto;decision=json.loads(case['plan_json']);decision['automation']=auto
-    db.execute('UPDATE rental_application_cases SET state_json=?,plan_json=? WHERE id=?',(json.dumps(child,ensure_ascii=False),json.dumps(decision,ensure_ascii=False),case['id']))
+    from .rental_state import save_case_state
+    save_case_state(db,case,child,decision)
     root=case['root_key'] or case['conversation_key']
-    latest=db.execute('SELECT version,state_json FROM rentflow_turns WHERE conversation_key=? ORDER BY version DESC LIMIT 1',(root,)).fetchone()
-    if latest:
-        state=json.loads(latest['state_json']);office_id=case['conversation_key'].split('#office:',1)[1] if '#office:' in case['conversation_key'] else 'base'
-        if office_id in state.get('office_contexts',{}):state['office_contexts'][office_id]['state']['automation']=auto
-        if state.get('active_office','base')==office_id:state['automation']=auto
-        db.execute('UPDATE rentflow_turns SET state_json=? WHERE conversation_key=? AND version=?',(json.dumps(state,ensure_ascii=False),root,latest['version']))
     from .rental_contacts import event
     event(db,'automation.application_information_sent',{'message_key':str(message_key or '')},root,case['id'],'system')
 

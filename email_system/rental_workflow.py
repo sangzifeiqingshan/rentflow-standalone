@@ -213,7 +213,8 @@ def queue_task(app,db,row,now=None):
         payload=(document_payload(db,case) if row['kind']=='auto_documents' else application_payload(db,case)) if case else None
         if not payload:return False
         body=payload['reply']
-        db.execute('UPDATE rental_application_cases SET state_json=?,plan_json=? WHERE id=?',(json.dumps(payload['state'],ensure_ascii=False),json.dumps(payload['decision'],ensure_ascii=False),case['id']))
+        from .rental_state import save_case_state
+        save_case_state(db,case,payload['state'],payload['decision'])
     elif row['kind']=='return_question':
         payload=json.loads(row['payload_json']);questions=[QUESTIONS[f] for f in payload['fields']]
         if payload.get('request_lower_fee'):
@@ -346,13 +347,16 @@ def update_case(db,case_id,action,owner,note='',fields=None):
 
 def workboard(db):
     from .rental_application import view
+    from .rental_metrics import summary
     cases=[view(row) for row in db.execute('SELECT * FROM rental_application_cases ORDER BY updated_at DESC,id DESC LIMIT 300')]
     tasks=[dict(row) for row in db.execute('SELECT * FROM rental_tasks ORDER BY CASE WHEN status IN (\'open\',\'blocked\') THEN 0 ELSE 1 END,due_at,id DESC LIMIT 300')]
     for row in tasks:
         row['payload']=json.loads(row.pop('payload_json'));row['overdue']=row['status']=='open' and row['due_at']<stamp()
     from .rental_autonomy import policy
     for case in cases:
-        pending=[t for t in tasks if (t['case_id']==case['id'] or (t['root_key'] and t['root_key']==case['root_key'])) and t['status'] in {'open','queued','blocked','uncertain'}]
+        # The visible task list is capped; case state must not inherit a sibling
+        # office's task or lose its next step beyond that display limit.
+        pending=[dict(t) for t in db.execute("SELECT * FROM rental_tasks WHERE (case_id=? OR (case_id IS NULL AND root_key<>'' AND root_key=?)) AND status IN ('open','queued','blocked','uncertain') ORDER BY due_at,id",(case['id'],case['root_key']))]
         case['next_task']=min(pending,key=lambda t:t['due_at']) if pending else None
         auto=case.get('automation',{})
         case['blockers']=[*auto.get('configuration_missing',[]),*['申请材料待配置：'+i['role']+'/'+i['category'] for i in auto.get('missing_documents',[])]]
@@ -360,11 +364,11 @@ def workboard(db):
     funnel=[{'name':'已登记联系人','value':db.execute('SELECT COUNT(*) n FROM rental_contacts WHERE active=1').fetchone()['n'],'basis':'联系人数量'},
         {'name':'已实际发起联系','value':db.execute("SELECT COUNT(DISTINCT c.email) n FROM rental_contacts c JOIN mail_jobs j ON LOWER(j.recipients)=c.email WHERE j.status='sent'").fetchone()['n'],'basis':'SMTP已接收，不保证进箱'},
         {'name':'已有租赁回复','value':db.execute('SELECT COUNT(DISTINCT recipient) n FROM rental_application_cases').fetchone()['n'],'basis':'按联系人去重'},
-        {'name':'申请信息已发送','value':sum(bool(c.get('automation',{}).get('application_delivered')) for c in cases),'basis':'办公室数量，最近300条'},
+        {'name':'申请信息已发送','value':db.execute("SELECT COUNT(DISTINCT c.id) n FROM rental_application_cases c JOIN rental_events e ON e.case_id=c.id WHERE e.kind='automation.application_information_sent'").fetchone()['n'],'basis':'按实际发送成功事件统计办公室'},
         {'name':'正式申请回执','value':db.execute("SELECT COUNT(DISTINCT case_id) n FROM rental_execution_receipts WHERE kind='application_received'").fetchone()['n'],'basis':'连接服务已核对的回执'},
         {'name':'租赁交付已完成','value':db.execute("SELECT COUNT(*) n FROM rental_application_cases c WHERE c.outcome='leased' AND EXISTS (SELECT 1 FROM rental_execution_receipts r WHERE r.case_id=c.id AND r.kind='handover_verified')").fetchone()['n'],'basis':'签约、付款及交付回执完整'}]
     return {'autonomy_policy':policy(db),'cases':cases,'tasks':tasks,'materials':[dict(row) for row in db.execute('SELECT * FROM rental_materials ORDER BY id DESC LIMIT 300')],
-        'funnel':funnel,
+        'funnel':funnel,'analytics':summary(db),
         'receipts':[dict(r) for r in db.execute('SELECT id,case_id,provider,external_id,kind,status,created_at FROM rental_execution_receipts ORDER BY id DESC LIMIT 100')],
         'attachments':[dict(row) for row in db.execute("SELECT a.id,a.filename,a.inbound_id,i.sender,i.thread_key FROM external_attachments a JOIN external_inbound i ON i.id=a.inbound_id WHERE a.direction='received' AND a.data IS NOT NULL ORDER BY a.id DESC LIMIT 100")],
         'events':[dict(row) for row in db.execute('SELECT id,case_id,root_key,kind,actor,payload_json,created_at FROM rental_events ORDER BY id DESC LIMIT 100')],

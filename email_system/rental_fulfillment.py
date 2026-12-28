@@ -193,7 +193,9 @@ def prepare_forms(db,inbound_id):
         try:
             output=subprocess.run([sys.executable,'-m','email_system.rental_fulfillment'],input=json.dumps({'data':base64.b64encode(bytes(row['data'])).decode(),'fields':fields}).encode(),capture_output=True,timeout=20,check=True)
             parsed=json.loads(output.stdout);report=parsed['report']
-            if not report['filled']:continue
+            if report.get('not_application'):continue
+            if not report['filled'] and not report['missing_required']:
+                report['missing_required']=['申请表没有可用的已授权文字字段，请提供可处理格式或接受邮件资料']
             # Unsigned is explicit. A required unknown field blocks submission.
             document=None
             if not report['missing_required']:

@@ -245,7 +245,11 @@ def confirm_participant(db,account_id,thread_key,sender,content):
     for row in db.execute("SELECT c.*,v.token FROM rental_contact_candidates c JOIN rental_contact_challenges v ON v.candidate_id=c.id WHERE c.account_id=? AND c.thread_key=? AND c.canonical=? AND c.status='awaiting_confirmation'",(account_id,thread_key,sender.lower())).fetchall():
         pattern=r'(?im)^\s*AUTHORIZE\s+'+re.escape(row['sender'])+r'\s+'+re.escape(row['token'])+r'\s*[.!]?\s*$'
         sent=db.execute("SELECT 1 FROM rental_tasks t JOIN mail_jobs j ON j.id=t.job_id WHERE t.task_key=? AND j.status='sent'",('participant:'+str(row['id']),)).fetchone()
-        if sent and re.search(pattern,text,re.I):
+        natural=any(row['token'].casefold() in line.casefold() and row['sender'].casefold() in line.casefold()
+                    and re.search(r'^\s*(?:yes[, ]+)?(?:(?:i|we)\s+(?:hereby\s+)?(?:authorize|approve|confirm)\b|(?:authorize|approve|confirm)\s+'+re.escape(row['sender'])+r'\b|(?:我|我们)(?:授权|确认))',line,re.I)
+                    and not re.search(r"\b(?:no|not|never|deny|reject|cannot|unauthorized|unauthorised|whether|if)\b|n['’]t|不|拒绝|[?？]",line,re.I)
+                    for line in text.splitlines())
+        if sent and (re.search(pattern,text,re.I) or natural):
             link_actor(db,row['sender'],row['canonical'],account_id,thread_key,'peer_confirmed')
             db.execute("UPDATE rental_contact_candidates SET status='approved',note='原联系人已通过确认邮件授权，等待自动处理原信' WHERE account_id=? AND thread_key=? AND sender=? AND canonical=? AND status='awaiting_confirmation'",(account_id,thread_key,row['sender'],row['canonical']))
             event(db,'contact.automatically_confirmed',{'candidate_id':row['id'],'account_id':account_id,'thread_key':thread_key})

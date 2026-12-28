@@ -122,12 +122,8 @@ def reconcile(db,case_id):
     outcome='leased' if completed else 'submitted' if received else row['outcome']
     note='已由配置服务提供并核对签约、付款及交付回执' if completed else '已收到配置服务核对的正式申请回执' if received else row['outcome_note']
     db.execute('UPDATE rental_application_cases SET state_json=?,plan_json=?,outcome=?,outcome_note=?,outcome_at=CASE WHEN ?=1 THEN CURRENT_TIMESTAMP ELSE outcome_at END WHERE id=?',(json.dumps(state,ensure_ascii=False),json.dumps(plan,ensure_ascii=False),outcome,note,int(completed),case_id))
-    latest=db.execute('SELECT version,state_json FROM rentflow_turns WHERE conversation_key=? ORDER BY version DESC LIMIT 1',(row['root_key'] or row['conversation_key'],)).fetchone()
-    if latest:
-        saved=json.loads(latest['state_json']);office_id=row['conversation_key'].split('#office:',1)[1] if '#office:' in row['conversation_key'] else 'base'
-        if office_id in saved.get('office_contexts',{}):saved['office_contexts'][office_id]['state']['automation']=auto
-        if saved.get('active_office','base')==office_id:saved['automation']=auto
-        db.execute('UPDATE rentflow_turns SET state_json=? WHERE conversation_key=? AND version=?',(json.dumps(saved,ensure_ascii=False),row['root_key'] or row['conversation_key'],latest['version']))
+    from .rental_state import project_automation
+    project_automation(db,row,auto)
     if completed:
         from .rental_contacts import suppress
         suppress(db,'office',row['conversation_key'],'连接服务已确认完成实际租赁交付')

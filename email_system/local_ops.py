@@ -38,5 +38,15 @@ def diagnostics(app,db):
     for table,key in [('mail_jobs','mail_jobs'),('rental_application_cases','offices')]:
         counts[key]=db.execute(f'SELECT COUNT(*) n FROM {table}').fetchone()['n']
     from .mail_problems import pending
+    overdue=db.execute("SELECT COUNT(*) n FROM rental_tasks WHERE status='open' AND due_at<?",(datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),)).fetchone()['n']
+    uncertain=db.execute("SELECT COUNT(*) n FROM mail_jobs WHERE status='uncertain'").fetchone()['n']
+    checks.append({'name':'到期自动任务','status':'warning' if overdue else 'ok','detail':str(overdue)+'项到期未处理；等待后台调度或故障恢复'})
+    checks.append({'name':'投递结果不确定','status':'warning' if uncertain else 'ok','detail':str(uncertain)+'封；保留原Message-ID，不自动重复投递'})
+    if archives and backup['status']=='verified':
+        try:
+            age_days=(datetime.now(timezone.utc).date()-datetime.strptime(archives[0].stem.removeprefix('mailpilot-'),'%Y-%m-%d').date()).days
+            backup['age_days']=age_days
+            checks.append({'name':'备份时效','status':'warning' if age_days>2 else 'ok','detail':'最近完整备份距今'+str(age_days)+'天'})
+        except ValueError:pass
     return {'mail_problems':pending(db),'mode':mode(app.config),'external_automation_enabled':mode(app.config)=='live','checks':checks,'backup':backup,
             'counts':counts,'restoration_requires_new_directory':True,'trial_results_are_not_business_outcomes':True}

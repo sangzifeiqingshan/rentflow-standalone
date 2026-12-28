@@ -103,13 +103,25 @@ def guard_send(db, job):
     if not root and job['external_thread_key']:
         external=job['external_case_id']
         root='case:'+external[9:] if external.startswith('rentflow:') and not external.startswith('rentflow:followup:') else f"mail:{job['account_id']}:{job['external_thread_key']}"
+    from email.utils import getaddresses
+    addresses={address.lower() for _,address in getaddresses([job['recipients'],job['cc'] or '',job['bcc'] or '']) if address}
+    for email in addresses:
+        guard_conversation(db,job['account_id'],job['external_thread_key'],email,root,office)
+        if not job['external_thread_key']:
+            owner=db.execute('SELECT owner_account_id FROM rental_contacts WHERE email=?',(canonical(db,email),)).fetchone()
+            if owner and owner['owner_account_id'] and owner['owner_account_id']!=job['account_id']:
+                raise SuppressedRentalContact('该联系人已有其他固定发件身份，已阻止重复询价')
+
+
+def guard_conversation(db,account_id,thread_key,email,root='',office=''):
+    """Shared last-mile check for queued mail and direct automatic replies."""
     reason=suppression(db,email,root,office)
     if reason:
         raise SuppressedRentalContact('已停止相应范围联系：'+reason)
-    if not job['external_thread_key']:
-        owner=db.execute('SELECT owner_account_id FROM rental_contacts WHERE email=?',(canonical(db,email),)).fetchone()
-        if owner and owner['owner_account_id'] and owner['owner_account_id']!=job['account_id']:
-            raise SuppressedRentalContact('该联系人已有其他固定发件身份，已阻止重复询价')
+    if thread_key:
+        thread=db.execute('SELECT state FROM auto_reply_threads WHERE account_id=? AND thread_key=?',(account_id,thread_key)).fetchone()
+        if thread and thread['state'] in {'paused','handoff'}:
+            raise SuppressedRentalContact('此会话已暂停，不发送过时排队邮件')
 
 
 def registered_opening(db, job_id):

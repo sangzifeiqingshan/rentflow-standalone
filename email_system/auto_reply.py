@@ -614,6 +614,9 @@ def _handle_message(app, account, raw, message_id):
                 from .rental_fulfillment import configuration_hash
                 if decision['application_configuration_hash']!=configuration_hash(db):raise RuntimeError('申请资料配置已更新，系统将自动按新版本重新准备')
             application_files=authorized_attachments(db,decision.get('application_documents',[]))
+            if application_enabled(app.config):
+                from .rental_dispatch import guard_conversation
+                guard_conversation(db,aid,key,sender,root_key)
             db.commit()
             mail_attempt=True
             send_job(

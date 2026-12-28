@@ -3,6 +3,9 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor,as_completed
 import hashlib
 import json
+import shutil
+from datetime import datetime,timezone
+from uuid import uuid4
 from pathlib import Path
 import socket
 import sys
@@ -57,6 +60,9 @@ def main():
         ('extra_fee','The office is available, but you need to pay an application fee of USD 75.',{'phase':'negotiating','stop':False}),
     ]
     output=ROOT/'artifacts/model-testing'/('autonomous-focused-private.json' if args.only else 'autonomous-private.json');output.parent.mkdir(parents=True,exist_ok=True)
+    if output.exists():
+        stamp=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid4().hex[:8]
+        shutil.copy2(output,output.with_name(output.stem+'-'+stamp+output.suffix))
     history=ROOT/'instance/preview-test-knowledge/landlord-replies.sqlite3';before=hashlib.sha256(history.read_bytes()).hexdigest() if history.exists() else None
     report={'model':config['LLM_MODEL'],'endpoint':config['LLM_BASE_URL'],'suite':'autonomous-v1','synthetic_inputs':True,'real_mail_sent':0,'production_database_used':False,'results':[]}
     selected=set(args.only.split(',')) if args.only else set()

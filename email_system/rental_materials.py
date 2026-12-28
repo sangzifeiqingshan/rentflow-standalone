@@ -6,7 +6,12 @@ KINDS={'water':'water_bill','electricity':'electricity_bill','internet':'interne
 FIELDS=['provider','service_address','billing_period','account_holder','invoice_number']
 
 
-def normalized(text):return re.sub(r'[^\w]','',str(text).casefold())
+def normalized(text):
+    # Normalize spelling only; retain all numbers, suite identifiers and ZIPs.
+    text=re.sub(r'#\s*(?=\d)',' suite ',str(text).casefold())
+    aliases={'street':'st','avenue':'ave','road':'rd','boulevard':'blvd','drive':'dr',
+             'lane':'ln','suite':'ste'}
+    return ''.join(aliases.get(word,word) for word in re.findall(r'\w+',text))
 
 
 def process(db,inbound_id,cases,context,raw):
