@@ -38,6 +38,9 @@ def diagnostics(app,db):
     for table,key in [('mail_jobs','mail_jobs'),('rental_application_cases','offices')]:
         counts[key]=db.execute(f'SELECT COUNT(*) n FROM {table}').fetchone()['n']
     from .mail_problems import pending
+    from .unattended_status import latest
+    soak=latest()
+    checks.append({'name':'持续运行验收','status':'verified' if soak['day_soak_verified'] else soak['status'],'detail':soak['detail']})
     from .deployment_readiness import assess
     readiness=assess(app.config)
     missing=[c['name'] for c in readiness['checks'] if c['status']=='missing']
@@ -53,5 +56,5 @@ def diagnostics(app,db):
             backup['age_days']=age_days
             checks.append({'name':'备份时效','status':'warning' if age_days>2 else 'ok','detail':'最近完整备份距今'+str(age_days)+'天'})
         except ValueError:pass
-    return {'mail_problems':pending(db),'mode':mode(app.config),'external_automation_enabled':mode(app.config)=='live','checks':checks,'backup':backup,'deployment_readiness':readiness,
+    return {'mail_problems':pending(db),'mode':mode(app.config),'external_automation_enabled':mode(app.config)=='live','checks':checks,'backup':backup,'deployment_readiness':readiness,'unattended_soak':soak,
             'counts':counts,'restoration_requires_new_directory':True,'trial_results_are_not_business_outcomes':True}

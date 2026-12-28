@@ -423,7 +423,7 @@ No rush on 100 Test Street. Please get back to us when you have the details.
 ```text
 Dear Sir or Madam,
 
-Yes, this is an automated assistant handling our rental enquiries about 100 Test Street by email. A person on our team can take over if needed.
+Yes, this is an automated assistant handling our rental enquiries about 100 Test Street by email. We can continue discussing the rental terms here.
 ```
 
 ## 4. 仍存在的问题（如实说明）

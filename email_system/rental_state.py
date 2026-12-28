@@ -9,9 +9,9 @@ import json
 
 def save_case_state(db, case, state, decision):
     result = db.execute(
-        'UPDATE rental_application_cases SET state_json=?,plan_json=? WHERE id=? AND last_message_key=?',
+        'UPDATE rental_application_cases SET state_json=?,plan_json=? WHERE id=? AND last_message_key=? AND state_json=? AND plan_json=?',
         (json.dumps(state, ensure_ascii=False), json.dumps(decision, ensure_ascii=False),
-         case['id'], case['last_message_key']))
+         case['id'], case['last_message_key'],case['state_json'],case['plan_json']))
     if result.rowcount != 1:
         raise ValueError('Case changed while preparing automation state')
     project_automation(db, case, state.get('automation', {}))

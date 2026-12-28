@@ -22,6 +22,17 @@ import re
 import string
 import zlib
 
+HUMAN_HANDOFF_PROMISE = re.compile(r'\b(?:a person on our team|someone (?:on|from) our team|a human|our (?:colleague|staff|agent|team member))\b[^.!?\n]{0,80}\b(?:can|will|could)\s+(?:take over|call|contact|reach out)\b|\bour team\b[^.!?\n]{0,30}\b(?:can|will|could)\s+take over\b',re.I)
+
+
+def strip_human_handoff_promises(reply):
+    """Last-mile protection also for drafts queued by an earlier release."""
+    if not HUMAN_HANDOFF_PROMISE.search(reply or ''):return reply
+    greeting=_greeting_line(reply)
+    sentences=[s for s in _sentences(_strip_greeting(reply)) if not HUMAN_HANDOFF_PROMISE.search(s)]
+    body=' '.join(sentences).strip() or 'This is an automated email assistant. Please send the rental details here so we can continue by email.'
+    return (greeting+'\n\n' if greeting else '')+body
+
 from .styles import (
     DEFAULT_STYLE,
     canonical_style_id,
@@ -621,10 +632,10 @@ _CATEGORY_DATA = {
         ("Thanks for the clarification about {address}. That is helpful.",
          ("courtesy", "confirm"), "neutral", ("hold_refuse_stop", "closing"),
          ("new_question_required",)),
-        ("Yes, this is an automated assistant handling our rental enquiries about {address} by email. A person on our team can take over if needed.",
+        ("Yes, this is an automated assistant handling our rental enquiries about {address} by email. We can continue discussing the rental terms here.",
          ("identity_check",), "formal", ("hold_refuse_stop", "inquiry"),
          ("identity_not_asked", "claim_human")),
-        ("These emails about {address} are handled by an automated assistant. A person on our team can take over if needed.",
+        ("These emails about {address} are handled by an automated assistant. Please send the rental details here so we can continue in writing.",
          ("identity_check",), "formal", ("hold_refuse_stop", "inquiry"),
          ("identity_not_asked", "claim_human")),
         ("We are not able to continue with {address}, but we appreciate your help.",
@@ -1260,6 +1271,8 @@ def find_scenario_issues(reply, state=None, incoming="", history=None, style_id=
     body = " ".join(_body_sentences(text))
     incoming_text = str(incoming or "").strip()
     incoming_lower = incoming_text.casefold().strip(" .!?？。！")
+    if HUMAN_HANDOFF_PROMISE.search(text):
+        issues.append('human_handoff_promise')
     statuses = state.get("statuses", {}) or {}
     facts = state.get("facts", {}) or {}
 
@@ -1426,7 +1439,7 @@ def find_scenario_issues(reply, state=None, incoming="", history=None, style_id=
 
 
 _CRITICAL_SCENARIO_ISSUES = {
-    "commitment_mismatch", "budget_boundary", "invented_specifics",
+    "commitment_mismatch", "budget_boundary", "invented_specifics", "human_handoff_promise",
 }
 
 

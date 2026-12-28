@@ -108,7 +108,7 @@ def test_policy_answers_keep_honest_identity_and_budget_for_all_styles():
         body = reply_for(state, decision)
         assert body.startswith(reply_greeting(style_id))
         assert "automated assistant" in body.casefold()
-        assert "team can take over" in body.casefold()
+        assert "take over" not in body.casefold()
         assert "5,000" in body
         assert "we will not pretend to be a human" in body.casefold() or "automated assistant" in body.casefold()
         assert find_ai_phrases(body) == []

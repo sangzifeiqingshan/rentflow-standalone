@@ -369,6 +369,7 @@ def apply_extraction(state, raw, sources, message_key, last_question=''):
             raise RequirementsError('文本条件必须引用原文，不得编造或自行改写')
         previous = result['facts'].get(field)
         merged_sources = None
+        explicit_fee_revision=False
         if field in {'video_fee', 'mail_fee'} and previous and sid == 'current' and previous['value'] != item:
             def coverage(schedule):
                 covered = set()
@@ -381,14 +382,27 @@ def apply_extraction(state, raw, sources, message_key, last_question=''):
                 merged_sources = previous.get('source_parts') or [{k: previous.get(k, '') for k in
                                   ('source_id', 'evidence', 'message_key')}]
                 merged_sources = [*merged_sources, {'source_id': sid, 'evidence': evidence, 'message_key': str(message_key)}]
+            else:
+                position=current.find(evidence)
+                boundary=max([current.rfind(c,0,max(0,position)) for c in '.!?\n']+[-1])+1
+                context=current[boundary:position+len(evidence)] if position>=0 else ''
+                revision=re.match(r'\s*(?:(?:our|the)\s+)?(?:revised|updated|replacement)\s+(?:offer|quote|price)\s*[:：-]',context,re.I)
+                def billing(schedule):
+                    def basis(unit):
+                        if re.search(r'one[ -]?time|once|一次',unit,re.I):return 'once'
+                        if re.search(r'monthly|per month|/month|每月',unit,re.I):return 'monthly'
+                        return unit.strip().lower()
+                    return {(price['currency'],basis(price.get('unit',''))) for price in schedule['items']}
+                explicit_fee_revision=bool(revision and coverage(previous['value'])==coverage(item) and billing(previous['value'])==billing(item))
         if previous and previous['value'] != item:
             if sid != 'current':
                 continue
             negotiated = field in NEGOTIABLE and targeted and field in state.get('last_negotiation_fields', [])
-            if not (merged_sources or update['correction'] or negotiated or field == 'monthly_rent' or field in result['conflicts']):
+            if not (merged_sources or update['correction'] or explicit_fee_revision or negotiated or field == 'monthly_rent' or field in result['conflicts']):
                 result['conflicts'][field] = {'previous': previous['value'], 'proposed': item, 'evidence': evidence}
                 continue
         result['facts'][field] = {'value': item, 'evidence': evidence, 'source_id': sid, 'message_key': str(message_key)}
+        if explicit_fee_revision:result['facts'][field]['revision_basis']='explicit_current_quote_same_scope_and_billing'
         if merged_sources:
             result['facts'][field].update(source_id='merged', source_parts=merged_sources,
                 evidence='\n'.join(part['evidence'] for part in merged_sources))
@@ -586,7 +600,7 @@ def _policy_answers(state):
                              active=('not_explicit_stop_request', 'signing_not_confirmed',
                                      'payment_not_confirmed'),
                              values={'address': 'the office'}, salt='identity')
-              or ('Yes, these emails are handled by an automated assistant. Please send the rental terms and any questions here so we can continue in writing.' if automatic else 'Yes, these emails are handled by an automated assistant. If you prefer a person, our team can take over; we will not pretend to be a human.'))),
+              or 'Yes, these emails are handled by an automated assistant. Please send the rental terms and any questions here so we can continue in writing.')),
             (r'what (?:are you looking for|kind of (?:space|office))',
              'We are looking for a separate, independent commercial office with full independent water and electricity bills. Our total monthly rent budget is up to USD 5,000.'),
             (r'what size|square footage|how many.{0,12}(?:sq|square)|how (?:much|large).{0,15}(?:space|area)|floor.area|面积|多大',

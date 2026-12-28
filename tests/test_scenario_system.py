@@ -196,7 +196,7 @@ def test_selection_is_deterministic_and_filters_prohibited_scenarios():
                               stage="inquiry", active=("not_explicit_stop_request",
                                                        "signing_not_confirmed", "payment_not_confirmed"),
                               values=VALUES, salt="identity")
-    assert "automated" in identity.casefold() and "team can take over" in identity.casefold()
+    assert "automated" in identity.casefold() and "take over" not in identity.casefold()
 
 
 def test_prompt_carries_12_rules_identity_and_situation_expressions():
@@ -599,7 +599,7 @@ def test_scenario_contrast_reply_is_natural_safe_and_stage_appropriate(
     if "over_budget" in extra and "accept_quote" in intent:
         pytest.fail("over-budget acceptance must never be selectable")
     if intent == "identity_check":
-        assert "automated" in reply.casefold() and "team can take over" in reply.casefold()
+        assert "automated" in reply.casefold() and "take over" not in reply.casefold()
     if intent in ("wait", "courtesy"):
         assert "?" not in reply
 

@@ -49,7 +49,7 @@ def test_company_role_in_business_sentence_is_not_signature():
     ('What size are you looking for?',('size','5,000')),
     ('What is your proposed use?',('office use','exact business activity')),
     ('Which suite and what is the use?',('suite','office use')),
-    ('Is this AI?',('automated assistant','team can take over')),
+    ('Is this AI?',('automated assistant','continue in writing')),
 ])
 def test_answer_direct_question_before_qualification(question,patterns):
     _,_,result=process_turn({},{'intent':'business','updates':[],'questions':[question]},{'current':question},'m1','P1')

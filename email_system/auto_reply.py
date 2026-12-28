@@ -602,6 +602,11 @@ def _handle_message(app, account, raw, message_id):
                                     WHERE account_id=? AND thread_key=? AND message_id=?""",
                                  (aid, key, message_id)).fetchone()
             wire_references = inbound["references_header"] if inbound else ""
+            from .rental_autonomy import enabled as autonomous
+            if application_enabled(app.config) and autonomous():
+                from .rentflow_agent.scenario_library import strip_human_handoff_promises
+                body=strip_human_handoff_promises(body)
+                decision={**decision,'reply':body}
             db.execute(
                 """UPDATE auto_reply_messages SET reply_body=?,outbound_id=?,
                    evidence_json=?

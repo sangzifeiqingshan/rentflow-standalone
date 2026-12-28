@@ -323,6 +323,10 @@ def process_one(app):
                 if application:
                     from .rental_fulfillment import authorized_attachments
                     job['attachments']=[*job['attachments'],*authorized_attachments(database,json.loads(application['payload_json']).get('application_documents',[]))]
+            from .rental_autonomy import enabled as autonomous
+            if rental_enabled(app.config) and autonomous() and (job['scheduled_inquiry'] or job['external_case_id'].startswith('rentflow:')):
+                from .rentflow_agent.scenario_library import strip_human_handoff_promises
+                job=dict(job,body=strip_human_handoff_promises(job['body']))
             # 在 SMTP 提交前先持久化 Message-ID；若进程在提交后崩溃，
             # 运维可据此核对投递结果，且超时任务不会被误判为可安全重发。
             claim = database.execute(
