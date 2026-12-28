@@ -60,7 +60,8 @@ def create_app(test_config=None, *, runtime=None, contract_renderer=None):
         logical_path = logical_path or '/'
         # Preserve machine-interface authentication before reading potentially
         # large uploads. The handler keeps its own authorization check as well.
-        if logical_path.startswith(('/api/integrations/','/api/v1/integrations/')):
+        from email_system.http_api import machine_endpoint
+        if machine_endpoint(logical_path):
             configured=engine.config.get('INTEGRATION_API_KEY','')
             supplied=raw.headers.get('X-API-Key','')
             if not configured or not supplied or not secrets.compare_digest(configured,supplied):

@@ -18,7 +18,7 @@ def latest(root=None,now=None):
         if status=='running' and age>max(180,interval*3):status='stale'
         qualified=(status=='completed' and requested>=86400 and elapsed>=requested and data.get('cycles',0)>=2
                    and data.get('real_deadline_retry',{}).get('real_deadline_respected') is True)
-        label={'running':'运行中','stale':'报告停更，请核对进程','completed':'指定测试时长已完成','completed_with_gaps':'运行出现长时间空档','failed':'测试失败'}.get(status,status)
+        label={'running':'运行中','stale':'报告停更，请核对进程','completed':'指定测试时长已完成','completed_with_gaps':'运行出现长时间空档','failed':'测试失败','superseded':'旧基线测试已结束'}.get(status,status)
         return {'status':status,'day_soak_verified':qualified,'cycles':data.get('cycles',0),
                 'elapsed_seconds':elapsed,'requested_seconds':requested,'updated_at':data['updated_at'],
                 'detail':f"{label}；已运行{elapsed:.0f}秒，目标{requested:.0f}秒，{data.get('cycles',0)}轮；"+('已满足本地24小时条件' if qualified else '尚未认定24小时通过')+'；模拟模型及邮件，不代表真实收发验收'}

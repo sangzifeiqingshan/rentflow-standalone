@@ -888,9 +888,9 @@ def init_db():
             return {row["name"] for row in database.execute(f"PRAGMA table_info({table})")}
     for table, fields in {
         "auto_reply_poll_state": ("last_error_at",),
-        "mail_jobs": ("outbound_id", "failed_at", "external_case_id", "external_thread_key", "reply_to_id", "references_header"),
+        "mail_jobs": ("outbound_id", "failed_at", "external_case_id", "external_thread_key", "reply_to_id", "references_header", "delivery_stage"),
         "auto_reply_threads": ("peer", "expected_id", "pending_id", "external_case_id"),
-        "auto_reply_messages": ("question", "reply_body", "parent_id", "outbound_id", "failed_at", "evidence_json", "model_config_hash"),
+        "auto_reply_messages": ("question", "reply_body", "parent_id", "outbound_id", "failed_at", "evidence_json", "model_config_hash", "delivery_stage"),
         "rental_application_cases": ("root_key", "office_reference", "outcome", "outcome_note", "outcome_at", "last_inbound_at", "needs_attention"),
     }.items():
         present = columns_for(table)
@@ -898,6 +898,10 @@ def init_db():
             if field not in present:
                 database.execute(f"ALTER TABLE {table} ADD COLUMN {field} TEXT NOT NULL DEFAULT ''")
     database.execute("UPDATE rental_application_cases SET root_key=conversation_key WHERE root_key=''")
+    from .delivery_recovery import install
+    install(database)
+    from .mail_auth import install as install_sender_auth
+    install_sender_auth(database)
     database.execute("CREATE INDEX IF NOT EXISTS idx_rental_cases_root ON rental_application_cases(root_key,status)")
     columns = columns_for("mail_jobs")
     limit_columns = columns_for("send_limits")

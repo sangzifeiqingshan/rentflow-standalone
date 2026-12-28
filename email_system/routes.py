@@ -139,9 +139,8 @@ def protect_forms():
     if request.method == "POST" and request.endpoint == "main.knowledge" and session.get("authenticated"):
         # The CSRF check reads the multipart body before the view runs.
         request.max_content_length = current_runtime.config["KNOWLEDGE_MAX_CONTENT_LENGTH"]
-    if request.method == "POST" and not (
-            request.path.startswith("/api/integrations/") or
-            request.path.startswith("/api/v1/integrations/")):
+    from .http_api import machine_endpoint
+    if request.method == "POST" and not machine_endpoint(request.path):
         validate_csrf()
 
 
@@ -2310,7 +2309,7 @@ def job_retry(job_id):
     database = get_db()
     result = database.execute(
         """UPDATE mail_jobs SET status='queued', scheduled_at=?, error_message=''
-           WHERE id=? AND status IN ('failed','cancelled') AND error_message NOT LIKE ?
+           WHERE id=? AND status IN ('failed','cancelled') AND delivery_stage<>'unknown' AND error_message NOT LIKE ?
            AND error_message NOT LIKE ?""",
         (datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), job_id,
          "邮件已部分提交%", "%投递结果待确认%"),

@@ -22,6 +22,11 @@ session = LocalProxy(lambda: active_scope().http.session)
 ROUTE_PATHS = {}
 
 
+def machine_endpoint(path):
+    """Exact machine boundaries shared by early auth and browser CSRF policy."""
+    return path.startswith(('/api/integrations/', '/api/v1/integrations/')) or path == '/api/v1/rental-execution/receipts'
+
+
 def has_request_context():
     try:
         return active_scope().http is not None

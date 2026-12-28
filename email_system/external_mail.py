@@ -29,6 +29,8 @@ def store_inbound(db, thread, message, message_id, sender, subject, body):
            VALUES(?,?,?,?,?,?,?) RETURNING id""",
         (aid, key, message_id, sender, subject, body, " ".join(references)),
     ).fetchone()["id"]
+    from .mail_auth import record
+    record(db,inbound,message)
     available = MAX_INBOUND_ATTACHMENTS_BYTES
     count = omitted = 0
     for part in message.walk():

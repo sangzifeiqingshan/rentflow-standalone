@@ -51,6 +51,8 @@ def record_turn(app,db,root,message_key,state,output,inbound_id=None):
     for row in rows:
         if row['last_message_key']!=message_key:continue
         child=json.loads(row['state_json']);decision=json.loads(row['plan_json'])
+        from .rental_promises import settle
+        settle(db,row,child,message_key)
         if decision['status']=='withdrawn' and metadata['stop_scope']=='office':
             suppress(db,'office',row['conversation_key'],'对方要求停止此办公室的沟通')
         if row['status'] in {'ready_for_application','review_required'}:
@@ -60,7 +62,7 @@ def record_turn(app,db,root,message_key,state,output,inbound_id=None):
         zone_row=db.execute('SELECT timezone FROM rental_contacts WHERE email=?',(row['recipient'],)).fetchone()
         zone=zone_row['timezone'] if zone_row else ''
         if child.get('intent')=='wait' and not child.get('commitments'):
-            task(db,f'wait:{root}:{message_key}','promise',root=root,case=row['id'],recipient=row['recipient'],status='blocked',
+            task(db,f'wait:{root}:{message_key}','promise',root=root,case=row['id'],account=row['account_id'],thread=row['thread_key'],recipient=row['recipient'],status='blocked',payload={'source_message_key':str(message_key)},
                  note='对方要求等待，尚无明确再次联系时间；请人工明确期限后处理')
             if autonomous():db.execute("UPDATE rental_tasks SET status='open',due_at=?,note='按默认48小时等待后自动跟进' WHERE task_key=?",(stamp(now_utc()+timedelta(hours=48)),f'wait:{root}:{message_key}'))
         for index,item in enumerate(child.get('commitments',[])):
@@ -68,7 +70,7 @@ def record_turn(app,db,root,message_key,state,output,inbound_id=None):
             if autonomous() and not due:due=now_utc()+timedelta(hours=48)
             task(db,f"promise:{row['id']}:{message_key}:{index}",'promise',root=root,case=row['id'],account=row['account_id'],
                  recipient=row['recipient'],thread=row['thread_key'],due=due,status='open' if due else 'blocked',
-                 note=item['evidence'] if due else '承诺时间或联系人时区待人工明确：'+item['evidence'],payload=item)
+                 note=item['evidence'] if due else '承诺时间或联系人时区待人工明确：'+item['evidence'],payload={**item,'source_message_key':str(message_key)})
             material_type={'walkthrough_video':'interior_video','exterior_video':'exterior_video',
                 'door_sign_video':'company_sign_outdoor','independent_water_bill':'water_bill',
                 'independent_electricity_bill':'electricity_bill','garbage_bill':'garbage_bill','internet_bill':'internet_bill'}.get(item['field'])
@@ -177,16 +179,17 @@ def guard_task(db,job):
         current=(document_payload(db,case) if row['kind']=='auto_documents' else application_payload(db,case)) if case else None;previous=json.loads(row['payload_json'])
         if not current or current['profile_hash']!=previous['profile_hash'] or current['source_message_key']!=previous['source_message_key']:
             raise SuppressedRentalContact('申请条件或资料已更新，取消旧申请信息任务')
-    if row['kind']=='no_reply':
+    if row['kind'] in {'no_reply','promise_followup'}:
         switch=db.execute("SELECT value FROM settings WHERE key='rental_followup_enabled'").fetchone()
-        if switch and switch['value']=='0':raise SuppressedRentalContact('自动跟进已暂停')
+        from .runtime import current_runtime
+        if not (switch['value']=='1' if switch else current_runtime.config.get('RENTAL_FOLLOWUP_ENABLED',False)):raise SuppressedRentalContact('自动跟进已暂停')
         latest=db.execute('SELECT last_inbound_at FROM rental_application_cases WHERE root_key=? ORDER BY last_inbound_at DESC LIMIT 1',(row['root_key'],)).fetchone()
-        if latest and latest['last_inbound_at']>row['created_at']:raise SuppressedRentalContact('已有新来信，不再发送无回复跟进')
+        if row['kind']=='no_reply' and latest and latest['last_inbound_at']>row['created_at']:raise SuppressedRentalContact('已有新来信，不再发送无回复跟进')
 
 
 def queue_task(app,db,row,now=None):
     now=now or now_utc()
-    if row['kind'] not in {'no_reply','return_question','auto_application','auto_documents','participant_confirmation'}:raise ValueError('该事项不属于自动邮件任务')
+    if row['kind'] not in {'no_reply','promise_followup','return_question','auto_application','auto_documents','participant_confirmation'}:raise ValueError('该事项不属于自动邮件任务')
     thread=db.execute('SELECT * FROM auto_reply_threads WHERE account_id=? AND thread_key=?',(row['account_id'],row['thread_key'])).fetchone()
     if not thread or thread['state'] in {'paused','handoff'} or suppression(db,row['recipient'],row['root_key']):return False
     from .rental_dispatch import contact_zone
@@ -198,7 +201,12 @@ def queue_task(app,db,row,now=None):
         db.execute("UPDATE rental_tasks SET status='blocked',note='需明确联系人时区后才能发送跟进' WHERE id=?",(row['id'],));return False
     start,end=working_hours_config(app.config)
     due=next_working_window(zone,now,start,end,weekdays_only=True)
-    if row['kind']=='participant_confirmation':
+    if row['kind']=='promise_followup':
+        field=json.loads(row['payload_json']).get('field')
+        materials={'independent_water_bill':'water bill','independent_electricity_bill':'electricity bill','garbage_bill':'waste collection bill','internet_bill':'internet bill','walkthrough_video':'indoor video','exterior_video':'outdoor video','door_sign_video':'outdoor company-name sign video'}
+        topic=('Could you send the promised '+materials[field]+' for this office, or let us know the updated timing?') if field in materials else QUESTIONS.get(field,'Could you share the update you mentioned, or let us know when you expect it?')
+        body='Hello,\n\nI am following up on the update you mentioned for this office. '+topic+'\n\nKind regards,'
+    elif row['kind']=='participant_confirmation':
         switch=db.execute("SELECT value FROM settings WHERE key='auto_reply_enabled'").fetchone()
         if not (switch['value']=='1' if switch else app.config.get('AUTO_REPLY_ENABLED')):return False
         candidate=db.execute("SELECT c.*,v.token FROM rental_contact_candidates c JOIN rental_contact_challenges v ON v.candidate_id=c.id WHERE c.id=? AND c.status='awaiting_confirmation'",(json.loads(row['payload_json'])['candidate_id'],)).fetchone()
@@ -256,12 +264,15 @@ def tick(app):
             schedule_applications(app,db)
             setting=db.execute("SELECT value FROM settings WHERE key='rental_followup_enabled'").fetchone()
             enabled_followup=setting['value']=='1' if setting else app.config.get('RENTAL_FOLLOWUP_ENABLED',False)
+            if enabled_followup:
+                from .rental_promises import due
+                due(app,db)
             from .rental_autonomy import enabled as autonomous
             if autonomous():
                 from .rental_contacts import schedule_identity_confirmation
                 for candidate in db.execute("SELECT account_id,message_id FROM rental_contact_candidates WHERE status='pending' ORDER BY id LIMIT 50").fetchall():schedule_identity_confirmation(db,candidate['account_id'],candidate['message_id'])
-            for row in db.execute("SELECT * FROM rental_tasks WHERE status='open' AND due_at<=? AND kind IN ('no_reply','return_question','auto_application','auto_documents','participant_confirmation') ORDER BY id LIMIT 50",(stamp(),)).fetchall():
-                if row['kind']=='no_reply' and not enabled_followup:continue
+            for row in db.execute("SELECT * FROM rental_tasks WHERE status='open' AND due_at<=? AND kind IN ('no_reply','promise_followup','return_question','auto_application','auto_documents','participant_confirmation') ORDER BY id LIMIT 50",(stamp(),)).fetchall():
+                if row['kind'] in {'no_reply','promise_followup'} and not enabled_followup:continue
                 if row['attempts']>=row['max_attempts']:
                     db.execute("UPDATE rental_tasks SET status='exhausted' WHERE id=?",(row['id'],));continue
                 count+=bool(queue_task(app,db,row))
@@ -345,11 +356,28 @@ def update_case(db,case_id,action,owner,note='',fields=None):
     event(db,'application.'+action,{'note':note,'fields':fields},root,case_id,owner)
 
 
-def workboard(db):
+def workboard(db,*,query='',pages=None,applications=False):
     from .rental_application import view
     from .rental_metrics import summary
-    cases=[view(row) for row in db.execute('SELECT * FROM rental_application_cases ORDER BY updated_at DESC,id DESC LIMIT 300')]
-    tasks=[dict(row) for row in db.execute('SELECT * FROM rental_tasks ORDER BY CASE WHEN status IN (\'open\',\'blocked\') THEN 0 ELSE 1 END,due_at,id DESC LIMIT 300')]
+    pages=pages or {};pagination={}
+    pattern='%'+str(query).strip().lower().replace('!','!!').replace('%','!%').replace('_','!_')+'%'
+    def paged(key,table,columns,order,extra='',values=(),projection='*'):
+        clauses=[];args=[]
+        if query:
+            clauses.append('('+' OR '.join(f"LOWER(COALESCE({column},'')) LIKE ? ESCAPE '!'" for column in columns)+')')
+            args.extend([pattern]*len(columns))
+        if extra:clauses.append(extra);args.extend(values)
+        where=' WHERE '+' AND '.join(clauses) if clauses else ''
+        total=db.execute('SELECT COUNT(*) n FROM '+table+where,args).fetchone()['n']
+        page=max(1,min(int(pages.get(key,1) or 1),max(1,(total+49)//50)))
+        pagination[key]={'page':page,'total':total,'pages':max(1,(total+49)//50)}
+        return db.execute('SELECT '+projection+' FROM '+table+where+' ORDER BY '+order+' LIMIT 50 OFFSET ?',[*args,(page-1)*50]).fetchall()
+    phases=('application_preparing','awaiting_application_configuration','application_sent','awaiting_contract','awaiting_handover','leased')
+    extra='('+' OR '.join("REPLACE(state_json,' ','') LIKE ?" for _ in phases)+')' if applications else ''
+    cases=[view(row) for row in paged('cases','rental_application_cases',('recipient','office_reference','property_id','status','state_json'),'updated_at DESC,id DESC',extra,tuple('%"phase":"'+p+'"%' for p in phases))]
+    from .rental_autonomy import enabled as autonomous
+    visible_tasks="kind NOT IN ('handoff','fee_decision','human_reply','contact_review','return_question')" if autonomous() else ''
+    tasks=[dict(row) for row in paged('tasks','rental_tasks',('recipient','kind','status','note'),"CASE WHEN status IN ('open','blocked') THEN 0 ELSE 1 END,due_at,id DESC",visible_tasks)]
     for row in tasks:
         row['payload']=json.loads(row.pop('payload_json'));row['overdue']=row['status']=='open' and row['due_at']<stamp()
     from .rental_autonomy import policy
@@ -367,11 +395,17 @@ def workboard(db):
         {'name':'申请信息已发送','value':db.execute("SELECT COUNT(DISTINCT c.id) n FROM rental_application_cases c JOIN rental_events e ON e.case_id=c.id WHERE e.kind='automation.application_information_sent'").fetchone()['n'],'basis':'按实际发送成功事件统计办公室'},
         {'name':'正式申请回执','value':db.execute("SELECT COUNT(DISTINCT case_id) n FROM rental_execution_receipts WHERE kind='application_received'").fetchone()['n'],'basis':'连接服务已核对的回执'},
         {'name':'租赁交付已完成','value':db.execute("SELECT COUNT(*) n FROM rental_application_cases c WHERE c.outcome='leased' AND EXISTS (SELECT 1 FROM rental_execution_receipts r WHERE r.case_id=c.id AND r.kind='handover_verified')").fetchone()['n'],'basis':'签约、付款及交付回执完整'}]
-    return {'autonomy_policy':policy(db),'cases':cases,'tasks':tasks,'materials':[dict(row) for row in db.execute('SELECT * FROM rental_materials ORDER BY id DESC LIMIT 300')],
+    materials=[dict(row) for row in paged('materials','rental_materials',('filename','material_type','status','note'),'id DESC')]
+    receipts=[{k:r[k] for k in ('id','case_id','provider','external_id','kind','status','created_at')} for r in paged('receipts','rental_execution_receipts',('provider','external_id','kind'),'id DESC')]
+    attachments=[dict(r) for r in paged('attachments','external_attachments',('filename','content_type'),'id DESC',"direction='received' AND data IS NOT NULL",projection='id,filename,inbound_id,content_type,size_bytes,direction')]
+    for attachment in attachments:
+        attachment.pop('data',None)
+        parent=db.execute('SELECT sender,thread_key FROM external_inbound WHERE id=?',(attachment['inbound_id'],)).fetchone()
+        attachment.update(dict(parent) if parent else {})
+    events=[dict(r) for r in paged('events','rental_events',('kind','root_key','actor'),'id DESC')]
+    return {'autonomy_policy':policy(db),'cases':cases,'tasks':tasks,'materials':materials,'pagination':pagination,'query':str(query),
         'funnel':funnel,'analytics':summary(db),
-        'receipts':[dict(r) for r in db.execute('SELECT id,case_id,provider,external_id,kind,status,created_at FROM rental_execution_receipts ORDER BY id DESC LIMIT 100')],
-        'attachments':[dict(row) for row in db.execute("SELECT a.id,a.filename,a.inbound_id,i.sender,i.thread_key FROM external_attachments a JOIN external_inbound i ON i.id=a.inbound_id WHERE a.direction='received' AND a.data IS NOT NULL ORDER BY a.id DESC LIMIT 100")],
-        'events':[dict(row) for row in db.execute('SELECT id,case_id,root_key,kind,actor,payload_json,created_at FROM rental_events ORDER BY id DESC LIMIT 100')],
+        'receipts':receipts,'attachments':attachments,'events':events,
         'counts':{'contacts':db.execute('SELECT COUNT(DISTINCT recipient) AS n FROM rental_application_cases').fetchone()['n'],
             'offices':db.execute('SELECT COUNT(*) AS n FROM rental_application_cases').fetchone()['n'],
             **{name:db.execute('SELECT COUNT(*) AS n FROM rental_application_cases WHERE outcome=?',(name,)).fetchone()['n'] for name in ('submitted','leased','lost')}},

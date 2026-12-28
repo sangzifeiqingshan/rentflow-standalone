@@ -47,9 +47,14 @@ def diagnostics(app,db):
     checks.append({'name':'上线配置预检','status':'warning' if missing else 'configured',
                    'detail':('尚缺：'+'、'.join(missing) if missing else '配置项已填写')+'；仅静态检查，不代表生产验收'})
     overdue=db.execute("SELECT COUNT(*) n FROM rental_tasks WHERE status='open' AND due_at<?",(datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),)).fetchone()['n']
-    uncertain=db.execute("SELECT COUNT(*) n FROM mail_jobs WHERE status='uncertain'").fetchone()['n']
+    uncertain=db.execute("SELECT COUNT(*) n FROM mail_jobs WHERE delivery_stage='unknown' OR (status='failed' AND error_message LIKE '%投递结果待确认%')").fetchone()['n']
+    uncertain+=db.execute("SELECT COUNT(*) n FROM auto_reply_messages WHERE status='uncertain'").fetchone()['n']
     checks.append({'name':'到期自动任务','status':'warning' if overdue else 'ok','detail':str(overdue)+'项到期未处理；等待后台调度或故障恢复'})
     checks.append({'name':'投递结果不确定','status':'warning' if uncertain else 'ok','detail':str(uncertain)+'封；保留原Message-ID，不自动重复投递'})
+    auth_ready=bool(app.config.get('MAIL_AUTH_HEADER_SANITIZED') and app.config.get('MAIL_TRUSTED_AUTH_SERVERS'))
+    checks.append({'name':'敏感资料发信认证','status':'configured' if auth_ready else 'warning','detail':'已声明可信MTA认证头边界，仍需实际收件验证' if auth_ready else '未配置可信MTA；普通问询继续，敏感公司资料保留等待认证'})
+    quarantined=db.execute("SELECT COUNT(*) n FROM settings WHERE key LIKE 'mail_ingest_issue:%'").fetchone()['n']
+    checks.append({'name':'收件解析隔离','status':'warning' if quarantined else 'ok','detail':str(quarantined)+'封大小或MIME结构超限，已保留原邮箱邮件'})
     if archives and backup['status']=='verified':
         try:
             age_days=(datetime.now(timezone.utc).date()-datetime.strptime(archives[0].stem.removeprefix('mailpilot-'),'%Y-%m-%d').date()).days

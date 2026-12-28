@@ -78,6 +78,9 @@ def create_app(test_config=None):
         APP_TIMEZONE=os.getenv("APP_TIMEZONE", "Asia/Shanghai"),
         MAIL_SEND_INTERVAL_SECONDS=float(os.getenv("MAIL_SEND_INTERVAL_SECONDS", "2")),
         MAIL_MAX_RETRIES=int(os.getenv("MAIL_MAX_RETRIES", "3")),
+        MAIL_DELIVERY_RECEIPT_PROVIDER=os.getenv('MAIL_DELIVERY_RECEIPT_PROVIDER',''),
+        MAIL_TRUSTED_AUTH_SERVERS=os.getenv('MAIL_TRUSTED_AUTH_SERVERS',''),
+        MAIL_AUTH_HEADER_SANITIZED=os.getenv('MAIL_AUTH_HEADER_SANITIZED','false').lower() in ('true','1','yes','on'),
         MAIL_RETRY_BACKOFF_SECONDS=int(os.getenv("MAIL_RETRY_BACKOFF_SECONDS", "10")),
         MAIL_PROBLEM_RETRY_ENABLED=os.getenv('MAIL_PROBLEM_RETRY_ENABLED','true').lower() in ('1','true','yes','on'),
         RENTAL_AUTONOMOUS_ENABLED=os.getenv('RENTAL_AUTONOMOUS_ENABLED','true').lower() in ('1','true','yes','on'),
@@ -121,6 +124,8 @@ def create_app(test_config=None):
         LLM_REASONING_EFFORT=os.getenv('LLM_REASONING_EFFORT',''),
         LLM_FALLBACK_SYSTEM_PROXY=os.getenv('LLM_FALLBACK_SYSTEM_PROXY','false').lower() in ('1','true','yes','on'),
         INBOX_SYNC_INTERVAL_SECONDS=max(30, int(os.getenv("INBOX_SYNC_INTERVAL_SECONDS", "60"))),
+        MAIL_RECOVERY_DAYS=max(1,min(90,int(os.getenv('MAIL_RECOVERY_DAYS','14')))),
+        MAIL_MAX_RAW_BYTES=max(1024,min(64*1024**2,int(os.getenv('MAIL_MAX_RAW_BYTES',str(32*1024**2))))),
         AUTO_REPLY_ALL_REGISTERED=os.getenv("AUTO_REPLY_ALL_REGISTERED", "true").lower() in ("1", "true", "yes", "on"),
         MAIL_STYLE_VARIATION=os.getenv("MAIL_STYLE_VARIATION", "true").lower() in ("1", "true", "yes", "on"),
         MAIL_AI_STYLE_GUARD=os.getenv("MAIL_AI_STYLE_GUARD", "true").lower() in ("1", "true", "yes", "on"),
@@ -165,6 +170,8 @@ def create_app(test_config=None):
 
     from .operating_mode import mode
     mode(app.config)
+    if not app.config.get('TESTING') and app.config.get('RENTAL_AUTONOMOUS_ENABLED') and mode(app.config)=='live' and app.config.get('RENTAL_WORKFLOW')!='application':
+        raise ValueError('全自动租赁运行必须使用RENTAL_WORKFLOW=application；旧工作流只用于明确关闭全自动后的兼容环境')
     db.init_app(app)
 
     with app.context():

@@ -87,6 +87,16 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
                           (conversation_key,)).fetchone()
     version = previous['version'] if previous else 0
     state = json.loads(previous['state_json']) if previous else {}
+    # Execution receipts and delivery confirmations can update an existing
+    # turn's projection without creating another email version.
+    source_state = previous['state_json'] if previous else None
+    def case_revisions():
+        return [tuple(r[k] for k in ('id','state_json','plan_json','status','outcome','last_message_key'))
+                for r in db.execute('SELECT * FROM rental_application_cases WHERE root_key=? OR conversation_key=? ORDER BY id',
+                                    (conversation_key,conversation_key))]
+    source_cases = case_revisions()
+    from .rental_fulfillment import configuration_hash
+    source_configuration = configuration_hash(db)
     from .rentflow_agent.styles import DEFAULT_STYLE, assigned_style, variation_enabled
     if not state.get('style_id'):
         style_key = conversation_key.split(':', 2)[-1] if conversation_key.startswith('mail:') else conversation_key
@@ -196,6 +206,11 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
                              (conversation_key,)).fetchone()['version'] or 0
         if current != version:
             raise RuntimeError('租赁会话已更新，请按原消息重试')
+        latest_source=db.execute('SELECT state_json FROM rentflow_turns WHERE conversation_key=? ORDER BY version DESC LIMIT 1',
+                                 (conversation_key,)).fetchone()
+        if ((latest_source['state_json'] if latest_source else None) != source_state
+                or case_revisions() != source_cases or configuration_hash(db) != source_configuration):
+            raise RuntimeError('案件进度或申请配置已更新，系统将按原消息重新读取后继续')
         latest_control={r['conversation_key'] for r in db.execute("SELECT conversation_key FROM rental_application_cases WHERE (root_key=? OR conversation_key=?) AND (status='application_in_progress' OR outcome IN ('leased','lost'))",(conversation_key,conversation_key))}
         if latest_control!={r['conversation_key'] for r in controlled}:
             raise RuntimeError('人工处理状态已更新，请按原消息重新处理')

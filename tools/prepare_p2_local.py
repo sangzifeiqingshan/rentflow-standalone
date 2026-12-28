@@ -22,5 +22,11 @@ if __name__=='__main__':
     shutil.copytree(ROOT/'frontend/dist',context/'frontend/dist',dirs_exist_ok=True)
     (context/'.dockerignore').write_text('.git\n.env\n.env.*\ninstance\nartifacts\nfrontend/node_modules\n',encoding='utf-8')
     environment=output/'local.env'
+    common=Path(subprocess.check_output(['git','rev-parse','--path-format=absolute','--git-common-dir'],cwd=ROOT,text=True).strip()).parent
+    existing_environment=common/'artifacts/p2-testing/local.env'
+    if not environment.exists() and existing_environment.resolve()!=environment.resolve() and existing_environment.exists():
+        # The fixed isolated Compose project may already own persistent volumes.
+        # Reuse only its own settings, never production .env or credentials.
+        shutil.copy2(existing_environment,environment)
     if not environment.exists():environment.write_text('P2_POSTGRES_PASSWORD='+secrets.token_hex(16)+'\nP2_API_PORT=18020\n',encoding='utf-8')
     print(json.dumps({'staged_source_files':count,'frontend_bundle_present':True,'private_data_included':False}))

@@ -319,7 +319,10 @@ def _handle_message(app, account, raw, message_id):
         else:
             if not raw:
                 return 0
+            if len(raw)>app.config.get('MAIL_MAX_RAW_BYTES',32*1024**2):raise ValueError('邮件超过原始内容上限')
             msg = email.message_from_bytes(raw)
+            from .mail_ingest import check_shape
+            check_shape(msg)
             sender = parseaddr(msg.get("From", ""))[1].lower()
             from .mail_test_policy import permits
             if not permits(app.config,account['email_address'],[sender]):
@@ -493,6 +496,13 @@ def _handle_message(app, account, raw, message_id):
                 VALUES(?,?,?,?,?,?,?,?)""",
                 (*args, key, sender, subject, fingerprint, parent, question if not error else ""),
             )
+        if not row and not error and thread['state']=='processing' and thread['pending_id']!=message_id:
+            pending=db.execute('SELECT id,error_message FROM auto_reply_messages WHERE account_id=? AND message_id=?',(aid,thread['pending_id'])).fetchone()
+            authenticated=db.execute('SELECT a.status FROM external_inbound i JOIN inbound_sender_auth a ON a.inbound_id=i.id WHERE i.account_id=? AND i.message_id=?',(aid,message_id)).fetchone()
+            if pending and pending['error_message'].startswith('敏感公司资料等待可信收件认证') and authenticated and authenticated['status']=='verified':
+                db.execute("UPDATE auto_reply_messages SET status='ignored',next_retry_at=NULL,error_message='已有可信新来信，旧申请拟回复被替代' WHERE id=?",(pending['id'],))
+                db.execute("UPDATE auto_reply_threads SET state='waiting_customer',pending_id='' WHERE account_id=? AND thread_key=?",(aid,key))
+                thread=db.execute('SELECT * FROM auto_reply_threads WHERE account_id=? AND thread_key=?',(aid,key)).fetchone()
         if error:
             db.execute(
                 """UPDATE auto_reply_messages SET status='ignored',error_message=?,next_retry_at=NULL
@@ -527,7 +537,7 @@ def _handle_message(app, account, raw, message_id):
                    WHERE account_id=? AND message_id=?""", args,
             )
             return int(saved_inbound)
-        owner = "reply-" + message_id
+        owner = "reply-" + message_id + ':' + secrets.token_hex(12)
         destination = recipient_key(sender)
         if not reserve(db, aid, owner, destination, is_reply=True):
             now_utc = datetime.now(timezone.utc)
@@ -540,7 +550,7 @@ def _handle_message(app, account, raw, message_id):
             )
             return 0
         db.execute(
-            """UPDATE auto_reply_messages SET status='processing',received_at=?,next_retry_at=NULL,model_config_hash=?
+            """UPDATE auto_reply_messages SET status='processing',delivery_stage='preparing',received_at=?,next_retry_at=NULL,model_config_hash=?
                       WHERE account_id=? AND message_id=?""",
             (now, configuration_fingerprint(app.config), *args),
         )
@@ -615,6 +625,9 @@ def _handle_message(app, account, raw, message_id):
             )
             db.commit()
             from .rental_fulfillment import authorized_attachments
+            if decision.get('application_documents') or decision.get('requirements',{}).get('automation',{}).get('application_proposed'):
+                from .mail_auth import require_verified
+                require_verified(app,db,aid,key,message_id)
             if decision.get('application_configuration_hash'):
                 from .rental_fulfillment import configuration_hash
                 if decision['application_configuration_hash']!=configuration_hash(db):raise RuntimeError('申请资料配置已更新，系统将自动按新版本重新准备')
@@ -623,6 +636,10 @@ def _handle_message(app, account, raw, message_id):
                 from .rental_dispatch import guard_conversation
                 guard_conversation(db,aid,key,sender,root_key)
             db.commit()
+            claim=db.execute("""UPDATE auto_reply_messages SET delivery_stage='submitting' WHERE account_id=? AND message_id=? AND status='processing'
+                AND EXISTS (SELECT 1 FROM send_limits WHERE account_id=? AND owner=?)""",(*args,aid,owner))
+            db.commit()
+            if not claim.rowcount:return 1
             mail_attempt=True
             send_job(
                 account,
@@ -658,7 +675,10 @@ def _handle_message(app, account, raw, message_id):
         db.rollback()
         status, error = "failed", str(exc)[:400]
         max_retries = max(0, int(app.config.get("MAIL_MAX_RETRIES", 3)))
-        if (retries < max_retries and isinstance(exc, (OSError, RuntimeError))
+        from .mail_auth import SenderAuthenticationPending
+        if isinstance(exc,SenderAuthenticationPending):
+            status='retrying';next_at=(datetime.now(timezone.utc)+timedelta(minutes=30)).strftime('%Y-%m-%d %H:%M:%S')
+        elif (retries < max_retries and isinstance(exc, (OSError, RuntimeError))
                 and not isinstance(exc, (LLMConfigurationError, PermanentDeliveryError))):
             retries += 1
             status = "retrying"
@@ -677,6 +697,10 @@ def _handle_message(app, account, raw, message_id):
     success = status == "replied"
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     begin_write(db)
+    active_owner=db.execute('SELECT owner FROM send_limits WHERE account_id=?',(aid,)).fetchone()
+    if not active_owner or active_owner['owner']!=owner:
+        db.rollback();return 1
+    if success:db.execute("UPDATE auto_reply_messages SET delivery_stage='accepted' WHERE account_id=? AND message_id=?",args)
     if slow_model_error is not None:
         from random import SystemRandom
         delay=max(SystemRandom().randint(1800,3600),getattr(slow_model_error,'retry_after',None) or 0)
@@ -765,6 +789,9 @@ def _retry_due_messages(app, account):
     begin_write(db)
     from .model_recovery import recover_failed_replies
     recover_failed_replies(app, db, account['id'], RESUMED_REPLY)
+    db.execute("""UPDATE auto_reply_messages SET status='retrying',next_retry_at=CURRENT_TIMESTAMP,
+        error_message='发送前处理中断，按原消息自动恢复' WHERE account_id=? AND status='processing'
+        AND delivery_stage IN ('preparing','prepared') AND received_at<?""",(account['id'],stale))
     db.execute(
         """UPDATE auto_reply_threads SET state='handoff' WHERE account_id=? AND state='processing'
         AND pending_id IN (SELECT message_id FROM auto_reply_messages WHERE account_id=?
@@ -883,20 +910,42 @@ def poll_account(app, account):
         cursor_uid = int(previous[len(prefix):]) if validity and previous and previous.startswith(prefix) else None
         if cursor_uid is not None and next_uid is not None and cursor_uid >= next_uid:
             return 0
-        criteria = ("UID", f"{cursor_uid}:*") if cursor_uid is not None else ("UNSEEN",)
+        initial=cursor_uid is None
+        recovery_key=f'imap_recovery_high:{account["id"]}:{host}'
+        recovery=db.execute('SELECT value FROM settings WHERE key=?',(recovery_key,)).fetchone()
+        recovery_high=int(recovery['value'][len(prefix):]) if recovery and recovery['value'].startswith(prefix) and recovery['value'][len(prefix):].isdigit() else None
+        if initial and validity and next_uid:
+            recovery_high=next_uid
+            db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(recovery_key,f'{validity}:{next_uid}'))
+        db.commit()
+        cutoff=(datetime.now(timezone.utc)-timedelta(days=app.config.get('MAIL_RECOVERY_DAYS',14))).strftime('%d-%b-%Y')
+        criteria = ("UID", f"{cursor_uid}:*") if cursor_uid is not None else ('SINCE',cutoff)
         status, data = client.uid("SEARCH", None, *criteria)
         if status != "OK":
             raise RuntimeError("IMAP 查询未读邮件失败")
-        for message_number in (data[0] or b"").split():
+        numbers=sorted({int(n) for n in (data[0] or b'').split() if n.isdigit() and (cursor_uid is None or int(n)>=cursor_uid)})
+        batch=numbers[:100]
+        for number in batch:
+            message_number=str(number).encode()
             if cursor_uid is not None and int(message_number) < cursor_uid:
                 continue
-            status, fetched = client.uid("FETCH", message_number, "(BODY.PEEK[])")
+            limit=app.config.get('MAIL_MAX_RAW_BYTES',32*1024**2)
+            status, fetched = client.uid("FETCH", message_number, f"(BODY.PEEK[]<0.{limit+1}>)")
             if status != "OK":
                 raise RuntimeError("IMAP 获取邮件失败")
             raw = next((item[1] for item in fetched if isinstance(item, tuple)), None)
             if not raw:
-                continue
+                raise RuntimeError('IMAP未返回完整内容，保留游标等待重试')
+            if len(raw)>limit:
+                db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(f'mail_ingest_issue:{account["id"]}:{validity}:{number}','原始邮件超过上限，已隔离；其他联系人继续处理'))
+                db.commit();continue
             message = email.message_from_bytes(raw)
+            from .mail_ingest import linked_recovery,check_shape
+            try:check_shape(message)
+            except ValueError:
+                db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(f'mail_ingest_issue:{account["id"]}:{validity}:{number}','MIME结构超限，已隔离'))
+                db.commit();continue
+            if (initial or (recovery_high is not None and number<recovery_high)) and not linked_recovery(db,account['id'],message):continue
             message_id = message.get("Message-ID", "").strip() or _stable_message_id(raw, "imap")
             processed += _handle_message(app, account, raw, message_id)
             # BODY.PEEK 不改变人工收件箱的未读状态；去重由数据库负责。
@@ -905,7 +954,7 @@ def poll_account(app, account):
             current = db.execute("SELECT value FROM settings WHERE key=?", (cursor_key,)).fetchone()
             if (current["value"] if current else None) == previous:
                 db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",
-                           (cursor_key, f"{validity}:{next_uid}"))
+                           (cursor_key, f"{validity}:{batch[-1]+1 if len(numbers)>len(batch) else next_uid}"))
             db.commit()
         return processed
     finally:
@@ -947,7 +996,14 @@ def poll_pop3_account(app, account):
             processed = 0
             for item in client.uidl()[1]:
                 number, uid = item.decode().split()[:2]
+                limit=app.config.get('MAIL_MAX_RAW_BYTES',32*1024**2)
+                listing=client.list(int(number))[1].split()
+                if len(listing)<3 or not listing[-1].isdigit():raise RuntimeError('POP3未提供有效大小，保留原邮件等待重试')
+                if int(listing[-1])>limit:
+                    get_db().execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(f'mail_ingest_issue:{account["id"]}:pop3:{uid}','原始邮件超过上限，已隔离'))
+                    get_db().commit();continue
                 raw = b"\n".join(client.retr(int(number))[1])
+                if len(raw)>limit:raise RuntimeError('POP3返回内容超过声明上限')
                 header_id = email.message_from_bytes(raw).get("Message-ID", "").strip()
                 processed += _handle_message(
                     app, account, raw, header_id or _stable_message_id(raw, "pop3", uid)

@@ -111,8 +111,12 @@ def claim_one_job(database):
             now = clock.strftime("%Y-%m-%d %H:%M:%S")
             try:
                 database.execute("BEGIN IMMEDIATE")
+                database.execute("""UPDATE mail_jobs SET status='queued',delivery_stage='prepared',scheduled_at=CURRENT_TIMESTAMP,
+                    error_message='发送前进程中断，原任务自动恢复' WHERE status='sending' AND delivery_stage IN ('preparing','prepared')
+                    AND (started_at IS NULL OR started_at < ?)""",
+                    ((clock-timedelta(minutes=10)).strftime('%Y-%m-%d %H:%M:%S'),))
                 database.execute(
-                    """UPDATE mail_jobs SET status='failed',failed_at=CURRENT_TIMESTAMP,
+                    """UPDATE mail_jobs SET status='failed',delivery_stage='unknown',failed_at=CURRENT_TIMESTAMP,
                        error_message='发送超时，投递结果待确认；请核对收件箱后决定是否重试'
                        WHERE status='sending' AND (started_at IS NULL OR started_at < ?)""",
                     ((datetime.now(timezone.utc) - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S"),),
@@ -189,7 +193,7 @@ def claim_one_job(database):
                     database.commit()
                     return None
                 updated = database.execute(
-                    """UPDATE mail_jobs SET status='sending', started_at=?, attempts=attempts+1
+                    """UPDATE mail_jobs SET status='sending',delivery_stage='preparing', started_at=?, attempts=attempts+1
                        WHERE id=? AND status='queued'""",
                     (now, job["id"]),
                 )
@@ -314,6 +318,16 @@ def process_one(app):
                     database.commit()
                     return True
             if job["external_thread_key"]:
+                from .rental_autonomy import policy
+                profile=policy(database).get('company_profile','')
+                if profile and profile in job['body']:
+                    sensitive_case=database.execute('SELECT * FROM rental_application_cases WHERE account_id=? AND thread_key=? ORDER BY id LIMIT 1',(job['account_id'],job['external_thread_key'])).fetchone()
+                    if sensitive_case:
+                        from .mail_auth import require_verified
+                        require_verified(app,database,sensitive_case['account_id'],sensitive_case['thread_key'],sensitive_case['last_message_key'])
+                    else:
+                        from .mail_auth import SenderAuthenticationPending
+                        raise SenderAuthenticationPending('敏感公司资料缺少原始会话关联，保留任务等待自动核对')
                 job["attachments"] = database.execute(
                     """SELECT a.filename,a.content_type,a.data FROM mail_job_attachments j
                        JOIN external_attachments a ON a.id=j.attachment_id WHERE j.job_id=? ORDER BY a.id""",
@@ -322,6 +336,10 @@ def process_one(app):
                 application=database.execute("SELECT payload_json FROM rental_tasks WHERE job_id=? AND kind IN ('auto_application','auto_documents')",(job['id'],)).fetchone()
                 if application:
                     from .rental_fulfillment import authorized_attachments
+                    task_case=database.execute('SELECT c.* FROM rental_tasks t JOIN rental_application_cases c ON c.id=t.case_id WHERE t.job_id=?',(job['id'],)).fetchone()
+                    if task_case:
+                        from .mail_auth import require_verified
+                        require_verified(app,database,task_case['account_id'],task_case['thread_key'],task_case['last_message_key'])
                     job['attachments']=[*job['attachments'],*authorized_attachments(database,json.loads(application['payload_json']).get('application_documents',[]))]
             from .rental_autonomy import enabled as autonomous
             if rental_enabled(app.config) and autonomous() and (job['scheduled_inquiry'] or job['external_case_id'].startswith('rentflow:')):
@@ -330,8 +348,8 @@ def process_one(app):
             # 在 SMTP 提交前先持久化 Message-ID；若进程在提交后崩溃，
             # 运维可据此核对投递结果，且超时任务不会被误判为可安全重发。
             claim = database.execute(
-                "UPDATE mail_jobs SET outbound_id=?,subject=?,body=? WHERE id=? AND status='sending'",
-                (job["outbound_id"], job["subject"], job["body"], job["id"]),
+                    "UPDATE mail_jobs SET outbound_id=?,subject=?,body=?,delivery_stage='submitting' WHERE id=? AND status='sending' AND started_at=?",
+                (job["outbound_id"], job["subject"], job["body"], job["id"],job['started_at']),
             )
             database.commit()
             if not claim.rowcount:
@@ -339,16 +357,23 @@ def process_one(app):
             send_job(account, job)
         except Exception as exc:
             database.rollback()
+            current_claim=database.execute('SELECT started_at FROM mail_jobs WHERE id=?',(job['id'],)).fetchone()
+            if not current_claim or current_claim['started_at']!=job['started_at']:
+                database.rollback();return True
             # 发送边界必须兜底：任意 SMTP、数据库或模板异常都要落库，
             # 否则任务会永久停留在 sending，前端看起来像“卡住”。
             message = str(exc).replace("\n", " ")[:500]
             max_retries = max(0, int(app.config.get("MAIL_MAX_RETRIES", 3)))
             uncertain = isinstance(exc, DeliveryUncertain)
+            from .mail_auth import SenderAuthenticationPending
             if uncertain:
                 database.execute(
-                    "UPDATE mail_jobs SET status='failed', failed_at=CURRENT_TIMESTAMP, error_message=? WHERE id=?",
+                    "UPDATE mail_jobs SET status='failed',delivery_stage='unknown', failed_at=CURRENT_TIMESTAMP, error_message=? WHERE id=?",
                     (message, job["id"]),
                 )
+            elif isinstance(exc,SenderAuthenticationPending):
+                retry_at=(datetime.now(timezone.utc)+timedelta(minutes=30)).strftime('%Y-%m-%d %H:%M:%S')
+                database.execute("UPDATE mail_jobs SET status='queued',scheduled_at=?,error_message=? WHERE id=?",(retry_at,message,job['id']))
             elif isinstance(exc, PermanentDeliveryError):
                 from .rental_dispatch import SuppressedRentalContact
                 database.execute(
@@ -376,7 +401,7 @@ def process_one(app):
                     )
         else:
             database.execute(
-                "UPDATE mail_jobs SET status='sent', sent_at=?, outbound_id=?, error_message='' WHERE id=?",
+                "UPDATE mail_jobs SET status='sent',delivery_stage='accepted', sent_at=?, outbound_id=?, error_message='' WHERE id=?",
                 (utc_now_text(), job["outbound_id"], job["id"]),
             )
             thread_key = job["external_thread_key"] or job["outbound_id"]

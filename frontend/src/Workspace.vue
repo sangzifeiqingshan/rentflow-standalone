@@ -20,6 +20,7 @@ const route=useRoute(),router=useRouter(),session=useSession()
 const page=ref(''),d=ref<Record<string,any>>({}),error=ref(''),messages=ref<any[]>([]),busy=ref(false),loading=ref(false)
 const summary=ref<any>(null),exportState=ref<any>(null)
 let controller:AbortController|undefined
+let loadVersion=0
 async function accept(payload:any){
  if(payload.redirect){await router.replace(payload.redirect);await load();return}
  page.value=payload.page||page.value;d.value=payload.data||{};session.csrf=payload.csrf_token||session.csrf
@@ -27,11 +28,12 @@ async function accept(payload:any){
  session.operatingMode=payload.operating_mode||'live';session.autonomous=payload.automation_enabled!==false
 }
 async function load(){
- controller?.abort();controller=new AbortController();error.value='';loading.value=true
- try{await accept(await readPage(route.fullPath,controller.signal))}catch(e:any){if(e.name!=='AbortError')error.value=e.message}finally{loading.value=false}
+ const version=++loadVersion,path=route.fullPath
+ controller?.abort();const current=controller=new AbortController();error.value='';loading.value=true
+ try{const payload=await readPage(path,current.signal);if(version===loadVersion&&!current.signal.aborted&&path===route.fullPath)await accept(payload)}catch(e:any){if(version===loadVersion&&e.name!=='AbortError')error.value=e.message}finally{if(version===loadVersion)loading.value=false}
 }
 async function submit(path:string,data:FormData){
- if(busy.value)return;busy.value=true;error.value='';data.set('csrf_token',session.csrf)
+ if(busy.value)return;controller?.abort();loadVersion++;loading.value=false;busy.value=true;error.value='';data.set('csrf_token',session.csrf)
  try{const payload=await postForm(path,data);if(payload.page)await accept(payload);else if(payload.redirect){await router.push(payload.redirect);await load()}else await load()}
  catch(e:any){error.value=e.message}finally{busy.value=false}
 }
@@ -76,7 +78,7 @@ async function exportProgress(){if(!d.value.latest_export)return;try{exportState
 watch(()=>route.fullPath,()=>{factDialog.value=false;summary.value=null;exportState.value=null;load()},{immediate:true})
 const timer=window.setInterval(()=>{
  if(document.hidden||busy.value||loading.value||document.activeElement?.matches('input,textarea,select'))return
- if(['dashboard','jobs','auto_reply_logs','follow_up','follow_up_detail','rental_applications',...(route.query.view==='settings'?[]:['rental_work'])].includes(page.value))load()
+ if(['dashboard','jobs','auto_reply_logs','follow_up','follow_up_detail','rental_applications','rental_ops',...(route.query.view==='settings'?[]:['rental_work'])].includes(page.value))load()
  if(exportState.value&&exportState.value.status!=='done')exportProgress()
 },5000)
 onBeforeUnmount(()=>{clearInterval(timer);controller?.abort()})

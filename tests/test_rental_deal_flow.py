@@ -248,6 +248,7 @@ def test_workbench_routes_and_lab_csrf(system):
 def test_followup_worker_preserves_reply_body_and_records_delivery(system,monkeypatch):
     from email_system import worker
     runtime=system.state.runtime;runtime.config['MAIL_MIN_INTERVAL_PER_ACCOUNT_SECONDS']=0
+    runtime.config['RENTAL_FOLLOWUP_ENABLED']=True
     sent=Mock();monkeypatch.setattr(worker,'send_job',sent)
     monkeypatch.setattr(worker,'merge_work_clock',lambda *_:True)
     monkeypatch.setattr(worker,'opening_for_mail',Mock(side_effect=AssertionError('followup cannot become an opening')))

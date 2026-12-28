@@ -229,7 +229,9 @@ def rental_contact_stop():
 @http_endpoint
 @login_required
 def rental_work_page():
-    db=get_db();data=workboard(db)
+    db=get_db();data=workboard(db,query=request.args.get('q','')[:300],
+        pages={key:request.args.get(key+'_page',1,type=int) for key in ('cases','tasks','materials','receipts','attachments','events')},
+        applications=request.args.get('view')=='applications')
     from .rental_preferences import load_preferences
     data['preferences']=load_preferences(db)
     setting=db.execute("SELECT value FROM settings WHERE key='rental_followup_enabled'").fetchone()
@@ -302,6 +304,22 @@ def rental_execution_receipt():
     return accept()
 
 
+@router.post('/api/v1/integrations/mail-delivery-receipts')
+@http_endpoint
+def mail_delivery_receipt():
+    from .routes import integration_required
+    @integration_required
+    def accept():
+        from .delivery_recovery import receive
+        db=get_db();begin_write(db)
+        try:
+            result=receive(current_runtime,db,request.get_json());db.commit()
+            return jsonify(result),200
+        except (ValueError,TypeError,KeyError):
+            db.rollback();return jsonify(error='投递回执来源、依据或关联未通过核对'),400
+    return accept()
+
+
 @router.post('/rental-work/preferences')
 @http_endpoint
 @login_required
@@ -328,6 +346,8 @@ def rental_case_action(case_id):
 @http_endpoint
 @login_required
 def rental_task_action(task_id):
+    from .rental_autonomy import enabled
+    if enabled():return jsonify(error='全自动模式由调度与可信回执推进事项，不使用旧人工任务决定入口'),400
     def change(db):
         row=db.execute('SELECT * FROM rental_tasks WHERE id=?',(task_id,)).fetchone()
         if not row:raise ValueError('任务不存在')

@@ -1,0 +1,49 @@
+name: Local acceptance
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim antiword
+      - run: python -m pip install -r requirements.txt -r requirements-dev.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: corepack enable && corepack prepare pnpm@11.25.0 --activate
+      - run: pnpm install --frozen-lockfile && pnpm run build
+        working-directory: frontend
+      - run: python tools/test_offline.py
+      - run: python tools/run_p1_mail_acceptance.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: offline-results
+          path: artifacts/tests/
+  isolated-services:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: corepack enable && corepack prepare pnpm@11.25.0 --activate
+      - run: pnpm install --frozen-lockfile && pnpm run build
+        working-directory: frontend
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tools/prepare_p2_local.py
+      - run: docker build -f Dockerfile.p2-local -t rentflow-p2-runtime:local artifacts/p2-testing/image-context
+      - run: docker compose -p rentflow-p2-container --env-file artifacts/p2-testing/local.env -f compose.p2-local.yaml --profile application up -d --wait
+      - run: python tools/run_p2_container_acceptance.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-services-summary
+          path: artifacts/p2-testing/container-acceptance.json

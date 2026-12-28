@@ -98,7 +98,8 @@ def state_until_services():
 @pytest.mark.parametrize('fee,unit,amount',[('mail_fee','per letter',1),('video_fee','per hour',20),('video_fee','one time',101),('mail_fee','per month',101)])
 def test_unknown_or_excessive_service_charges_are_negotiated_not_auto_accepted(auto_app,fee,unit,amount):
     with auto_app.state.runtime.context():
-        state=state_until_services();quote=f'The requested service costs USD {amount} {unit}.'
+        state=state_until_services();scope='All indoor, outdoor and company-name filming' if fee=='video_fee' else 'Receiving letters and sending photos'
+        quote=f'{scope} costs USD {amount} {unit}.'
         raw={'intent':'business','questions':[],'updates':[{'field':fee,'value':{'items':[{'scope':'all' if fee=='video_fee' else 'both','amount':amount,'currency':'USD','unit':unit,'quote':quote}]},'source_id':'current','evidence':quote,'correction':False}]}
         state,_,output=process_turn(state,raw,{'current':quote},'quote','SYNTHETIC')
         assert state['automation']['phase']=='negotiating'
@@ -146,6 +147,8 @@ def test_late_company_configuration_queues_and_delivers_information_without_huma
         save_policy(db,{'company_profile':'Synthetic Authorized Tenant LLC'});schedule_applications(r,db)
         task=db.execute("SELECT * FROM rental_tasks WHERE case_id=? AND kind='auto_application'",(case_id,)).fetchone()
         assert task and queue_task(r,db,task)
+        inbound=db.execute('SELECT id FROM external_inbound WHERE account_id=? ORDER BY id DESC LIMIT 1',(data['selected']['account_id'],)).fetchone()
+        db.execute("INSERT INTO inbound_sender_auth(inbound_id,status,authserv_id,from_domain,reason) VALUES(?,'verified','synthetic-test','simulation.test','test MTA attestation') ON CONFLICT(inbound_id) DO UPDATE SET status='verified'",(inbound['id'],))
         job=db.execute('SELECT * FROM mail_jobs WHERE id=(SELECT job_id FROM rental_tasks WHERE id=?)',(task['id'],)).fetchone()
         guard_task(db,job)
         db.execute("UPDATE mail_jobs SET scheduled_at='2000-01-01 00:00:00' WHERE id=?",(job['id'],));db.execute('UPDATE send_limits SET available_at=0');db.commit()

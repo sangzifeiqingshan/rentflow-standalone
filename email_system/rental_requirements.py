@@ -337,7 +337,7 @@ def _currency(currency, evidence):
         raise RequirementsError('币种必须有原文或上一问的明确依据')
 
 
-def _fee(field, raw, evidence):
+def _fee(field, raw, evidence, question=''):
     scopes = set(VIDEO_SCOPES) - {'both'} if field == 'video_fee' else {'receiving', 'photo', 'both'}
     if not isinstance(raw, dict) or set(raw) != {'items'} or not isinstance(raw['items'], list) or not 1 <= len(raw['items']) <= (3 if field == 'video_fee' else 2):
         raise RequirementsError('收费清单格式错误')
@@ -351,6 +351,9 @@ def _fee(field, raw, evidence):
         if not isinstance(scope, str) or scope not in scopes or not isinstance(quote, str) or not quote or quote not in evidence:
             raise RequirementsError('收费范围或原话不合法')
         targets = VIDEO_SCOPES[scope] if field == 'video_fee' else ({'receiving', 'photo'} if scope == 'both' else {scope})
+        from .rental_evidence import fee_scope_supported
+        if not fee_scope_supported(field,targets,quote,question):
+            raise RequirementsError('收费服务范围必须有对应原文或明确的上一问依据')
         if covered & targets:
             raise RequirementsError('合并报价不能与分项报价重复计费')
         covered |= targets
@@ -404,6 +407,9 @@ def apply_extraction(state, raw, sources, message_key, last_question=''):
         if field in BOOL_FIELDS:
             if type(item) is not bool:
                 raise RequirementsError('条件确认必须是布尔值，未知时不要更新')
+            from .rental_evidence import boolean_contradiction
+            if boolean_contradiction(field,item,evidence):
+                raise RequirementsError('正向确认与原文明确否定冲突，需自动澄清')
             if field in {'independent_water_bill','independent_electricity_bill'}:
                 if re.search(r'pro.?rata|utilities.{0,20}included|included.{0,20}utilities|shared.{0,20}(?:bill|utilit)|分摊|水电包含',evidence,re.I):
                     if sid=='current' and field in result['facts']:
@@ -454,7 +460,7 @@ def apply_extraction(state, raw, sources, message_key, last_question=''):
                     or not re.search(r'per month|monthly|a month|/\s*(?:mo|month)\b|每月|月租|/月', context, re.I)):
                 raise RequirementsError('不得将年租或单价猜成整套月租')
         elif field in {'video_fee', 'mail_fee'}:
-            item = _fee(field, item, evidence)
+            item = _fee(field, item, evidence,last_question if targeted else '')
         elif not isinstance(item, str) or not item.strip() or len(item) > 1000 or item not in evidence:
             raise RequirementsError('文本条件必须引用原文，不得编造或自行改写')
         previous = result['facts'].get(field)
