@@ -46,10 +46,14 @@ value="skipped" 仅用于明确确认租金无需预付。付款提醒只能在�
 
 
 def messages_for_turn(history, statuses, facts, speaker, incoming_message, style_id=DEFAULT_STYLE):
+    from .scenario_library import workflow_situation
+    situation = workflow_situation(statuses, facts, incoming_message)
     return [
         {"role": "system", "content": (
             SYSTEM_PROMPT
-            + "\n" + CUSTOMER_WRITING_RULES + style_rule(style_id))},
+            + "\n" + CUSTOMER_WRITING_RULES
+            + style_rule(style_id, intent=situation["intent"], stage=situation["stage"],
+                         active=situation["active"]))},
         {
             "role": "user",
             "content": (

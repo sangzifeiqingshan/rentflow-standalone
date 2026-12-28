@@ -15,6 +15,7 @@ from ..reply_knowledge import REFERENCE_INSTRUCTION
 from ..reply_attachments import model_attachment_message
 from .progress import progress_context
 from .rent_budget import assess_quote, quote_policy, budget_reply
+from .scenario_library import scenario_reply, scenario_sentence
 import json
 
 
@@ -24,7 +25,9 @@ ITEMS = {
 }
 STATUSES = {"pending", "in_progress", "completed", "blocked"}
 STATUS_RANK = {"pending": 0, "in_progress": 1, "completed": 2, "blocked": 3}
-CORRECTION_WORDS = ("correction", "i meant", "i made a mistake", "please change", "i was mistaken", "更正", "改成", "改为", "撤回", "刚才说错", "不是")
+CORRECTION_WORDS = ("correction", "i meant", "i made a mistake", "please change", "i was mistaken",
+                    "actually", "changed", "now it is", "now the rent", "更正", "改成", "改为", "撤回",
+                    "刚才说错", "不是", "变了", "现在是")
 TIP_LIMIT = Decimal(TOTAL_TIP_LIMIT)
 CLARIFICATION_QUESTION = "Could you clarify which part of our rental inquiry your reply refers to and share the relevant details?"
 
@@ -312,7 +315,8 @@ def _validate_decision(decision, state, history):
     policy = quote_policy(facts, history)
     if policy in {'over_budget', 'unclear'} and decision['action'] != 'courtesy':
         statuses['quote'] = 'in_progress'
-        decision.update(action='ask', audience='customer', reply=budget_reply(policy),
+        decision.update(action='ask', audience='customer',
+                        reply=budget_reply(policy, state.get('style_id', DEFAULT_STYLE), facts),
                         reason='报价需满足明确的美元月租低于5000美元')
         return facts, statuses, events
 
@@ -358,16 +362,31 @@ def _validate_decision(decision, state, history):
     return facts, statuses, events
 
 
+CLARIFICATION_VALUES = {
+    "topic": "the rent", "other_topic": "the bills",
+    "option_a": "the rent", "option_b": "the bills",
+    "statement": "that is possible", "interpretation": "the rent includes utilities",
+    "detail": "this office", "item": "rent", "status": "confirmed",
+    "amount": "the quoted amount", "condition": "this requirement",
+    "detail_a": "the rent", "detail_b": "the bills",
+    "name": "utilities", "service": "the service",
+}
+
+
 def _clarify_customer(decision, style_id=DEFAULT_STYLE):
     """Ask one question without applying tentative business updates or commitments."""
     candidate = decision.get("clarification_question")
     question = candidate.strip() if isinstance(candidate, str) else ""
     if (not question.endswith("?") or question.count("?") != 1 or len(question) > 300
             or len(question.splitlines()) != 1 or any(mark in question for mark in ("<", ">", "://", "{{", "}}"))):
-        question = style_variant(style_id, CLARIFICATION_QUESTIONS, "clarify")
+        question = scenario_sentence(
+            style_id, "clarification", intent="clarify", stage="clarification",
+            active=("not_explicit_stop_request", "signing_not_confirmed", "payment_not_confirmed"),
+            values=CLARIFICATION_VALUES, salt="clarify",
+        ) or style_variant(style_id, CLARIFICATION_QUESTIONS, "clarify")
     ack = style_variant(style_id, CLARIFICATION_ACKS, "clarify_ack")
     return {**decision, "action": "clarify", "audience": "customer", "updates": [],
-            "reply": f"{reply_greeting(style_id)}\n\n{ack} {question}\n\nKind regards,",
+            "reply": f"{reply_greeting(style_id)}\n\n{ack} {question}",
             "reason": "向客户澄清本轮不明确的信息"}
 
 
@@ -420,10 +439,19 @@ def create_assistant_graph(model_client=None, checkpointer=None):
                         and all(term in previous["text"] for term in ("A", "B"))
                         and ("担保" in previous["text"] or "guarant" in previous["text"].lower())
                         and state["incoming_message"].strip(" 。！!.").lower() in {"可以", "yes", "ok"}):
+                    guarantee_question = scenario_sentence(
+                        style_id, "rental_terms", intent="guarantee_question", stage="rental_terms",
+                        active=("not_explicit_stop_request", "signing_not_confirmed", "payment_not_confirmed"),
+                        values={
+                            "address": "the office",
+                            "tenant": "our future registered company (A)",
+                            "guarantor": "our existing company (B)",
+                            "option_a": "our future registered company (A)",
+                            "option_b": "our existing company (B)",
+                        }, salt="guarantee_fallback",
+                    ) or GUARANTEE_FALLBACK
                     decision = {
-                        "reply": (
-                            f"{reply_greeting(style_id)}\n\n{GUARANTEE_FALLBACK}\n\nKind regards,"
-                        ),
+                        "reply": f"{reply_greeting(style_id)}\n\n{guarantee_question}",
                         "action": "ask", "audience": "customer", "updates": [],
                         "confidence": 1, "reason": "模型连接异常，本地澄清担保选项",
                     }
@@ -441,10 +469,15 @@ def create_assistant_graph(model_client=None, checkpointer=None):
                 decision["audience"] = "customer"
                 decision["updates"] = []
                 if not (decision.get("reply") or "").strip():
-                    decision["reply"] = (
+                    courtesy = scenario_reply(
+                        style_id, "hold_refuse_stop", intent="courtesy", stage="closing",
+                        active=("not_explicit_stop_request", "signing_not_confirmed", "payment_not_confirmed"),
+                        values={"address": "the office"}, salt="courtesy",
+                    ) or (
                         f"{reply_greeting(style_id)}\n\n"
-                        f"{style_variant(style_id, COURTESY_ACKS, 'courtesy')}\n\nKind regards,"
+                        f"{style_variant(style_id, COURTESY_ACKS, 'courtesy')}"
                     )
+                    decision["reply"] = courtesy
             elif state["speaker"] == "customer" and (low_confidence or decision.get("action") == "clarify"):
                 decision = _clarify_customer(decision, style_id)
             elif low_confidence:
@@ -452,7 +485,7 @@ def create_assistant_graph(model_client=None, checkpointer=None):
                 decision["audience"] = "customer"
                 decision["reply"] = (
                     f"{reply_greeting(style_id)}\n\n"
-                    f"{style_variant(style_id, HANDOFF_ACKS, 'handoff')}\n\nKind regards,"
+                    f"{style_variant(style_id, HANDOFF_ACKS, 'handoff')}"
                 )
                 decision["updates"] = []
                 decision["reason"] = "模型置信度不足"

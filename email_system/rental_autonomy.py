@@ -175,8 +175,27 @@ def decide(state,decision,metadata,message_key):
 def outgoing_text(state,decision,default):
     questions=decision.get('automation',{}).get('questions',[])
     if not questions:return default
-    from .rental_requirements import preface_answers
-    return preface_answers(state,'Hello,\n\n'+ '\n\n'.join(questions)+'\n\nKind regards,')
+    from .rental_requirements import preface_answers,state_style,_style_values,_ACTIVE_NORMAL
+    from .rentflow_agent.styles import get_style,reply_greeting
+    from .rentflow_agent.scenario_library import scenario_sentence
+    style_id=state_style(state);greeting=reply_greeting(style_id)
+    closing='Kind regards,'
+    if style_id!='standard':
+        styled=[]
+        for question in questions:
+            lower=question.lower();replacement=''
+            if lower.startswith('the stated office conditions fit'):
+                replacement=scenario_sentence(style_id,'application',intent='application_request',stage='application',
+                    active=_ACTIVE_NORMAL,values=_style_values(address='the office'),salt='application_fit')
+            elif lower.startswith('please confirm receipt of our application'):
+                replacement=scenario_sentence(style_id,'payment_followup',intent='follow_up',stage='followup',
+                    active=_ACTIVE_NORMAL,values=_style_values(address='the office'),salt='application_receipt')
+            elif lower.startswith('thank you for the update. we will wait'):
+                replacement=scenario_sentence(style_id,'hold_refuse_stop',intent='wait',stage='hold_refuse_stop',
+                    active=_ACTIVE_NORMAL,values=_style_values(address='the office'),salt='wait_update')
+            styled.append(replacement or question)
+        questions=styled
+    return preface_answers(state,greeting+'\n\n'+ '\n\n'.join(questions)+'\n\n'+closing)
 
 
 def delivered(db,case,message_key=None):

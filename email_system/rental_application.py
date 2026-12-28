@@ -87,6 +87,12 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
                           (conversation_key,)).fetchone()
     version = previous['version'] if previous else 0
     state = json.loads(previous['state_json']) if previous else {}
+    from .rentflow_agent.styles import DEFAULT_STYLE, assigned_style, variation_enabled
+    if not state.get('style_id'):
+        style_key = conversation_key.split(':', 2)[-1] if conversation_key.startswith('mail:') else conversation_key
+        state['style_id'] = assigned_style(style_key or conversation_key, app.config)
+    if not variation_enabled(app.config):
+        state['style_id'] = DEFAULT_STYLE
     from .rental_contacts import suppression
     office_stops={r['target'] for r in db.execute("SELECT target FROM rental_suppressions WHERE scope='office'") if r['target']==conversation_key or r['target'].startswith(conversation_key+'#office:')}
     from .mail_content import direct_control

@@ -7,7 +7,9 @@ from .rental_evidence import conditional_bills, rent_total_uncertain
 
 from .rental_requirements import (
     VERSION, LABELS, QUESTIONS, RequirementsError, apply_extraction, plan, reply_for, upgrade_state, preface_answers,
+    state_style,
 )
+from .rentflow_agent.styles import get_style, reply_greeting
 
 BASE_KEYS={'intent','updates','questions','ambiguities','compensation_refusals'}
 SWITCH=re.compile(r'\b(?:another|other|different|alternative|second)\s+(?:office|suite|unit|property|space)\b|另一(?:间|套|处)|另外.{0,3}(?:房|办公室)',re.I)
@@ -83,12 +85,18 @@ def safe_extract(state,raw,sources,message_key,last_question=''):
 
 
 def _prepare(previous,property_id):
+    style_id=previous.get('style_id') or state_style(previous)
     state=upgrade_state(previous) if previous.get('workflow_version') in {VERSION,'rental-application-v1'} else {
         'workflow_version':VERSION,'facts':{},'conflicts':{},'history':[]}
     if not isinstance(state.get('office_contexts'),dict):
         child={k:copy.deepcopy(v) for k,v in state.items() if k not in {'history','office_contexts','office_decisions'}}
         state['office_contexts']={'base':{'reference':'','property_id':str(property_id),'state':child}}
         state['active_office']='base'
+    if style_id:
+        state['style_id']=style_id
+        for office in state.get('office_contexts',{}).values():
+            if isinstance(office,dict) and isinstance(office.get('state'),dict):
+                office['state']['style_id']=style_id
     return state
 
 
@@ -156,21 +164,27 @@ def _adapt_plan(child,metadata):
     return decision
 
 
+def _closing(state):
+    return 'Kind regards,'
+
+
 def _render(child,decision):
+    style_id=state_style(child);greeting=reply_greeting(style_id);closing=_closing(child)
     if decision['status']=='waiting_options':
-        return 'Hello,\n\nThanks for letting us know. Please keep us in mind if a suitable independent commercial office becomes available. We will respect your preferred timing for any further contact.\n\nKind regards,'
+        return f'{greeting}\n\nThanks for letting us know. Please keep us in mind if a suitable independent commercial office becomes available. We will respect your preferred timing for any further contact.\n\n{closing}'
     if decision.get('continue_contact'):
-        return ('Hello,\n\nThank you for clarifying. This particular office does not meet our requirements. '
+        return (f'{greeting}\n\nThank you for clarifying. This particular office does not meet our requirements. '
                 'Do you have or know of another available independent commercial office, not shared/coworking, '
                 'with full separate water and electricity bills and a monthly rent of no more than USD 5,000? '
-                'We are flexible on lease length.\n\nKind regards,')
+                f'We are flexible on lease length.\n\n{closing}')
     body=reply_for(child,decision)
     if decision.get('clarification'):
         question=' '.join(QUESTIONS[f] for f in decision['next_fields']) or 'Could you clarify the rental detail or question in your message?'
-        body='Hello,\n\nThanks for the information. We need to clarify one point before recording it as confirmed. '+question+'\n\nKind regards,'
+        body=f'{greeting}\n\nThanks for the information. We need to clarify one point before recording it as confirmed. {question}\n\n{closing}'
     if metadata_opportunities:=child.get('opportunities'):
         if any(i.get('kind')=='viewing' for i in metadata_opportunities):
-            body=body.replace('Hello,\n\n','Hello,\n\nThank you for offering a viewing. We have noted the proposed arrangements; our team will confirm attendance rather than assume a booking.\n\n',1)
+            prefix=greeting+'\n\n'
+            body=body.replace(prefix,prefix+'Thank you for offering a viewing. We have noted the proposed arrangements; our team will confirm attendance rather than assume a booking.\n\n',1)
     return body
 
 
@@ -226,7 +240,7 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
         decision={'status':'collecting','missing':plan(child)['missing'],'next_fields':[],
                   'review_reasons':['请先明确本轮条件属于哪一间办公室，未沿用其他办公室的条件'],'clarification':True}
         office['state']=child
-        reply='Hello,\n\nThank you for the options. Which specific office, address or suite does each quoted rent and condition refer to? Please separate the details for each office so we can evaluate them accurately.\n\nKind regards,'
+        reply=f"{reply_greeting(state_style(state))}\n\nThank you for the options. Which specific office, address or suite does each quoted rent and condition refer to? Please separate the details for each office so we can evaluate them accurately.\n\n{_closing(state)}"
         questions=raw.get('questions',[])
         if not isinstance(questions,list):questions=[]
         reply=preface_answers({'reply_preferences':dict(preferences or {}),'intent':'business',
@@ -238,7 +252,7 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
     for office_id,ref,extraction,scoped_sources in groups:
         if office_id in (controlled_offices or set()):continue
         if office_id not in contexts:
-            contexts[office_id]={'reference':ref,'property_id':ref,'state':{'workflow_version':VERSION,'facts':{},'conflicts':{}}}
+            contexts[office_id]={'reference':ref,'property_id':ref,'state':{'workflow_version':VERSION,'facts':{},'conflicts':{},'style_id':state.get('style_id','standard')}}
         office=contexts[office_id];child=copy.deepcopy(office['state'])
         child['reply_preferences']=dict(preferences or {})
         # Bare acknowledgements can only answer a single actually submitted target.
@@ -294,8 +308,9 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
         if scope!='office':bodies=[]
     if len(bodies)==1:reply=bodies[0][1]
     else:
-        parts=[f"Regarding {ref or 'this office'}:\n"+body.removeprefix('Hello,\n\n').removesuffix('\n\nKind regards,') for ref,body in bodies]
-        reply='Hello,\n\n'+'\n\n'.join(parts)+'\n\nKind regards,' if parts else ''
+        greeting=reply_greeting(state_style(state));closing=_closing(state)
+        parts=[f"Regarding {ref or 'this office'}:\n"+body.removeprefix(greeting+'\n\n').removesuffix('\n\n'+closing) for ref,body in bodies]
+        reply=greeting+'\n\n'+'\n\n'.join(parts)+'\n\n'+closing if parts else ''
     other_collecting=any(office_id not in (controlled_offices or set()) and (office.get('reference') or office['state'].get('facts'))
         and office.get('decision',plan(office['state']))['status'] in {'collecting','waiting_options'} for office_id,office in contexts.items())
     terminal=all(i[3]['status'] in {'ready_for_application','review_required'} for i in results) and not other_collecting

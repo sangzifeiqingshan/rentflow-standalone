@@ -19,6 +19,7 @@ import httpx
 
 from .reply_rules import CUSTOMER_WRITING_RULES, clean_customer_reply
 from .styles import DEFAULT_STYLE, get_style, reply_greeting, style_rule
+from .scenario_library import find_scenario_issues, scenario_rule, workflow_situation
 
 # Phrases that make a reply read machine-written. Used to flag, to drive the one
 # rewrite pass, and to explain the warning in the log.
@@ -512,23 +513,37 @@ def guard_reply(model, reply, inbound, state, style_id=DEFAULT_STYLE):
     had_greeting = bool(_leading_greeting(text))
     hits = find_ai_phrases(text)
     issues = find_style_issues(text, style_id)
+    scenario_issues = find_scenario_issues(text, state, inbound, style_id=style_id, drop_current=True)
+    repetition = [code for code in scenario_issues if code in ("repeated_opening", "repeated_closing")]
+    scenario_issues = [code for code in scenario_issues if code not in ("repeated_opening", "repeated_closing")]
+    issues = list(dict.fromkeys([*issues, *scenario_issues]))
     report["hits"] = hits
     report["issues"] = issues
+    report["scenario_issues"] = scenario_issues
+    report["repetition_issues"] = repetition
     report["greeting"] = greeting
     if not hits and not issues:
         return text, report
 
     candidate = ""
     try:
+        situation = workflow_situation(
+            (state or {}).get("statuses", {}), (state or {}).get("facts", {}), inbound)
         generated = model.complete([
             {"role": "system", "content": (
                 _REWRITE_SYSTEM + "; ".join(hits) + ".\n"
+                "Also fix these rule issues without changing facts: " + ", ".join(issues) + ".\n"
                 "Return JSON with one nonempty string field reply only."
-                + CUSTOMER_WRITING_RULES + style_rule(style_id)
+                + CUSTOMER_WRITING_RULES + style_rule(style_id, intent=situation["intent"],
+                                                      stage=situation["stage"], active=situation["active"])
+                + scenario_rule(style_id, stage=situation["stage"], intent=situation["intent"],
+                                active=situation["active"], values=None, limit=3)
             )},
             {"role": "user", "content": json.dumps(
                 {"reply": text, "hits": hits, "issues": issues, "greeting": greeting,
-                 "incoming": inbound}, ensure_ascii=False)},
+                 "incoming": inbound, "previous_emails": [
+                     turn.get("text", "") for turn in ((state or {}).get("history") or [])
+                     if turn.get("speaker") == "assistant"][-2:]}, ensure_ascii=False)},
         ])
         raw = generated.get("reply") if isinstance(generated, dict) else None
         if isinstance(raw, str) and raw.strip():
@@ -541,9 +556,12 @@ def guard_reply(model, reply, inbound, state, style_id=DEFAULT_STYLE):
     if candidate and not equivalent:
         lost.append('substantive wording changed')
     report["lost_facts"] = lost
+    candidate_issues = find_style_issues(candidate, style_id) if candidate else []
+    candidate_scenario = find_scenario_issues(candidate, state, inbound, style_id=style_id, drop_current=True) if candidate else []
     if (candidate and len(candidate) <= _MAX_REPLY_CHARS and not lost
             and equivalent
-            and not find_ai_phrases(candidate) and not find_style_issues(candidate, style_id)):
+            and not find_ai_phrases(candidate)
+            and not candidate_issues and not candidate_scenario):
         report["rewritten"] = True
         report["greeting_kept"] = bool(had_greeting) and _leading_greeting(candidate) == greeting
         return candidate, report
@@ -555,5 +573,8 @@ def guard_reply(model, reply, inbound, state, style_id=DEFAULT_STYLE):
         trimmed, removed = text, []
     report["stripped"] = removed
     report["final_hits"] = find_ai_phrases(trimmed)
-    report["final_issues"] = find_style_issues(trimmed, style_id)
+    report["final_issues"] = list(dict.fromkeys([
+        *find_style_issues(trimmed, style_id),
+        *find_scenario_issues(trimmed, state, inbound, style_id=style_id, drop_current=True),
+    ]))
     return (trimmed or text), report

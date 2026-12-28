@@ -217,28 +217,36 @@ def test_reply_greeting_is_style_specific():
 
 def test_every_style_has_its_own_human_interjections():
     from email_system.rentflow_agent.prompt_guard import find_ai_phrases
-    from email_system.rentflow_agent.styles import style_interjections
+    from email_system.rentflow_agent.styles import canonical_style_ids, style_interjections
 
     all_items = []
     for style in STYLES:
         items = style_interjections(style["id"])
-        assert items == style["interjections"]
+        assert items == get_style(style["id"])["interjections"]
         assert len(items) >= 2
         for item in items:
             assert find_ai_phrases(item) == [], (style["id"], item)
             assert item in style_rule(style["id"])
             assert "语气词" in style_rule(style["id"])
         all_items.extend(items)
+    canonical_items = []
+    for style_id in canonical_style_ids():
+        canonical_items.extend(style_interjections(style_id))
+    assert len(set(canonical_items)) >= 40
     assert len(set(all_items)) >= 40
     assert style_interjections("no-such-style") == get_style(DEFAULT_STYLE)["interjections"]
 
 
 def test_every_style_words_requirements_its_own_way():
     from email_system.rentflow_agent.nodes.price import REQUIREMENT_PARAGRAPHS, opening_requirements
+    from email_system.rentflow_agent.styles import canonical_style_ids, canonical_style_id
 
     paragraphs = {style["id"]: opening_requirements(style["id"]) for style in STYLES}
     assert set(paragraphs) == set(style_ids())
-    assert len(set(paragraphs.values())) == len(STYLES)
+    canonical = canonical_style_ids()
+    assert len(set(paragraphs.values())) == len(canonical) == 22
+    for style_id, paragraph in paragraphs.items():
+        assert paragraph == paragraphs[canonical_style_id(style_id)]
     assert opening_requirements() == REQUIREMENT_PARAGRAPHS[DEFAULT_STYLE]
     assert opening_requirements("no-such-style") == REQUIREMENT_PARAGRAPHS[DEFAULT_STYLE]
     for phrase in ("$5,000 USD", "official business address", "occasionally",
@@ -249,10 +257,11 @@ def test_every_style_words_requirements_its_own_way():
 
 def test_every_style_has_its_own_lead_line():
     from email_system.rentflow_agent.prompt_guard import find_ai_phrases
+    from email_system.rentflow_agent.styles import canonical_style_ids
 
-    leads = {style["id"]: style["lead"] for style in STYLES}
+    leads = {style["id"]: get_style(style["id"])["lead"] for style in STYLES}
     assert all(lead.strip() for lead in leads.values())
-    assert len(set(leads.values())) == len(STYLES)
+    assert len({leads[style_id] for style_id in canonical_style_ids()}) == len(canonical_style_ids())
     for style_id, lead in leads.items():
         assert find_ai_phrases(lead) == [], style_id
 

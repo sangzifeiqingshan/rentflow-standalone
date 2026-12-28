@@ -16,6 +16,7 @@ from ..reply_knowledge import retrieve, REFERENCE_INSTRUCTION
 from ..reply_attachments import attachment_context
 from .progress import progress_context, ensure_rental_followup
 from .rent_budget import enforce_budget
+from .scenario_library import enforce_scenario_safety, workflow_situation
 from ..rentflow_progress_sync import project_turn_safely
 
 
@@ -34,7 +35,11 @@ def opening_for_mail(snapshot):
     address = " ".join(str(property_record.get("address") or "").split())
     from ..rental_requirements import enabled, opening
     if enabled():
-        return (f"Rental inquiry: {address}" if address else "Rental inquiry")[:240], opening(property_record)
+        override = data.get("style_id")
+        style_id = override if isinstance(override, str) and override else assigned_style(
+            data.get("email") or address)
+        return (f"Rental inquiry: {address}" if address else "Rental inquiry")[:240], opening(
+            property_record, style_id)
     personalized = data.get("personalize_opening") is True
     style_id = DEFAULT_STYLE
     if personalized:
@@ -234,6 +239,10 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
 
     # Wording rewrites and legacy completed statuses cannot bypass the price cap.
     result = enforce_budget(result, state, content)
+    # Final deterministic wording/safety check: stop contact, commitment
+    # separation, honest automated-assistant identity and unknown-fact limits.
+    result = enforce_scenario_safety(
+        result, state, content, state.get("style_id") or DEFAULT_STYLE)
     if result.get('budget_check'):
         result.pop('ai_style', None)  # The final budget response replaced that draft.
 
@@ -272,6 +281,7 @@ def _require_customer_reply(model, result, state, content, history):
     payment = result["action"] == "finance_pending"
     if result["action"] != "send_email" or not result.get("reply", "").strip():
         # Internal finance messages and handoff reasons must never become customer email.
+        situation = workflow_situation(state.get("statuses", {}), state.get("facts", {}), content)
         generated = model.complete([
             {"role": "system", "content": (
                 "You write a natural, concise email as a prospective tenant, replying to the latest incoming message. "
@@ -280,8 +290,12 @@ def _require_customer_reply(model, result, state, content, history):
                 "when information is missing. For thanks or a closing message, give a brief courteous acknowledgement "
                 "without repeating rental questions. Respect a request to stop contact. Never invent facts, "
                 "claim payment or document review, reveal internal workflow/finance instructions, or use 此致敬礼. "
+                "If asked whether this is an automated system, say honestly that it is an automated email assistant. "
                 "Return a JSON object with one nonempty string field reply, containing only the customer email."
-                + CUSTOMER_WRITING_RULES + style_rule(state.get("style_id")) + "\n" + REFERENCE_INSTRUCTION
+                + CUSTOMER_WRITING_RULES
+                + style_rule(state.get("style_id"), intent=situation["intent"], stage=situation["stage"],
+                             active=situation["active"])
+                + "\n" + REFERENCE_INSTRUCTION
             )},
             {"role": "user", "content": json.dumps({
                 "message": content, "history": history[-12:], "facts": state.get("facts", {}),

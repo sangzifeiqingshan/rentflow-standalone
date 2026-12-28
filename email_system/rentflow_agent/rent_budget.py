@@ -3,6 +3,9 @@
 from decimal import Decimal, InvalidOperation
 import re
 
+from .scenario_library import scenario_reply, scenario_sentence
+from .styles import DEFAULT_STYLE, reply_greeting
+
 LIMIT = Decimal('5000')
 NUMBER = r'\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?'
 MONTH = re.compile(r'(?:per|a|each)\s+month|/\s*(?:month|mo)\b|\bmonthly\b|每月|月租|/月', re.I)
@@ -61,12 +64,56 @@ def quote_policy(facts, history):
     return 'unclear'
 
 
-def budget_reply(policy):
+def _rent_text(facts):
+    value = (facts or {}).get('quote')
+    if isinstance(value, dict):
+        value = value.get('value')
+    if value is None:
+        return 'the quoted rent'
+    return f"USD {value} per month" if str(value).replace('.', '', 1).isdigit() else str(value)
+
+
+def budget_reply(policy, style_id=DEFAULT_STYLE, facts=None):
+    """Style-aware budget reply; the USD 5,000 boundary never changes."""
+    style_id = style_id or DEFAULT_STYLE
+    facts = facts or {}
+    values = {
+        'budget': 'US$5,000',
+        'rent': _rent_text(facts),
+        'target': 'US$4,900',
+        'office': 'the office',
+        'address': 'the office',
+        'included': 'the agreed services',
+        'charges': 'utilities',
+        'scope': 'the agreed scope',
+    }
+    active = ('not_explicit_stop_request', 'signing_not_confirmed', 'payment_not_confirmed')
     if policy == 'over_budget':
-        return ('Hello,\n\nThe quoted rent is outside our budget. '
-                'Could you offer a total monthly rent below US$5,000?')
-    return ('Hello,\n\nCould you confirm the total monthly rent in USD for the entire office? '
-            'We can only consider rent below US$5,000 per month.')
+        text = scenario_sentence(
+            style_id, 'budget', intent='quote_negotiation', stage='counteroffer',
+            active=(*active, 'over_budget'), values=values, salt='over_budget',
+            required=('below US$5,000',), exclude=('accept',),
+        )
+        if not text:
+            text = ('The quoted rent is above our budget. '
+                    'Could you reduce the total monthly rent to below US$5,000?')
+    else:
+        question = scenario_sentence(
+            style_id, 'budget', intent='quote_question', stage='quote',
+            active=(*active, 'unverified_rent'), values=values, salt='unclear_question',
+            required=('USD', 'month'),
+        )
+        limit_line = scenario_sentence(
+            style_id, 'budget', intent='quote_negotiation', stage='counteroffer',
+            active=(*active, 'unverified_rent'), values=values, salt='unclear_limit',
+            required=('below US$5,000',), exclude=('accept',),
+        )
+        if not question:
+            question = 'Could you confirm the total monthly rent in USD for the entire office?'
+        if not limit_line:
+            limit_line = 'We can only consider rent below US$5,000 per month.'
+        text = f"{question} {limit_line}"
+    return f"{reply_greeting(style_id)}\n\n{text}"
 
 
 def enforce_budget(result, state, content):
@@ -75,7 +122,11 @@ def enforce_budget(result, state, content):
     history = state.get('history', [])
     if re.search(r'do not contact|don.t contact|stop emailing|unsubscribe|no more emails|不要再联系|退订', content, re.I):
         # A budget question must never turn an opt-out into another sales ask.
-        reply = 'Hello,\n\nUnderstood. We will not contact you further.'
+        reply = scenario_reply(
+            state.get('style_id') or DEFAULT_STYLE, 'hold_refuse_stop',
+            intent='stop_contact', stage='hold_refuse_stop', active=('stop_contact',),
+            values={'address': 'the office'}, salt='opt_out',
+        ) or 'Hello,\n\nUnderstood. We will not contact you further.'
         if history and history[-1].get('speaker') == 'assistant':
             history[-1] = {'speaker': 'assistant', 'text': reply}
         state.update(last_reply=reply, last_action='courtesy', last_audience='customer', handoff='')
@@ -110,7 +161,7 @@ def enforce_budget(result, state, content):
     from .progress import waiting_message
     if waiting_message(content) and not acceptance and not result.get('finance_pending'):
         return result
-    reply = budget_reply(policy)
+    reply = budget_reply(policy, state.get('style_id') or DEFAULT_STYLE, facts)
     statuses = dict(state.get('statuses', {}), quote='in_progress')
     history = list(history)
     if history and history[-1].get('speaker') == 'assistant':

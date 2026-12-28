@@ -346,16 +346,90 @@ STYLES = (
     },
 )
 
-_BY_ID = {style["id"]: style for style in STYLES}
+# Effect-duplicate styles are merged into one canonical voice.  The original 30
+# style ids remain valid (saved conversations and external keys keep resolving),
+# but aliases share the canonical style's greeting, lead, requirement paragraph,
+# subject, interjections and scenario wording instead of producing a near-copy.
+MERGED_STYLES = {
+    "no_frills": "concise",
+    "decisive": "brisk",
+    "enthusiastic": "upbeat",
+    "steady_professional": "standard",
+    "narrative": "context_first",
+    "grateful": "warm_personal",
+    "polite_request": "diplomatic",
+    "thoughtful": "calm_reassuring",
+}
+
+_STYLE_FORMALITY = {
+    "standard": "neutral",
+    "formal": "formal",
+    "concise": "neutral",
+    "detailed": "neutral",
+    "friendly": "casual",
+    "upbeat": "casual",
+    "reserved": "formal",
+    "diplomatic": "formal",
+    "direct_question": "casual",
+    "context_first": "neutral",
+    "casual_short": "casual",
+    "warm_personal": "casual",
+    "brisk": "casual",
+    "plain_spoken": "casual",
+    "neighborly": "casual",
+    "old_school": "formal",
+    "team_voice": "neutral",
+    "option_oriented": "neutral",
+    "punctual": "neutral",
+    "check_first": "neutral",
+    "calm_reassuring": "casual",
+    "playful_light": "casual",
+}
+
+# Attach merge metadata without changing the 30 legacy ids exposed by STYLES.
+_RAW_BY_ID = {style["id"]: dict(style) for style in STYLES}
+for _alias, _canonical in MERGED_STYLES.items():
+    _RAW_BY_ID[_canonical].setdefault("merged_aliases", []).append(_alias)
+for _style_id, _entry in _RAW_BY_ID.items():
+    _entry["canonical"] = MERGED_STYLES.get(_style_id, _style_id)
+    _entry["formality"] = _STYLE_FORMALITY[_entry["canonical"]]
+    _entry["merged_aliases"] = tuple(_entry.get("merged_aliases", ()))
+STYLES = tuple(_RAW_BY_ID.values())
+_BY_ID = _RAW_BY_ID
+_CANONICAL_IDS = tuple(
+    style["id"] for style in STYLES if style["id"] == style["canonical"]
+)
+
+
+def canonical_style_id(style_id):
+    """Resolve a legacy/alias style id to its active canonical style id."""
+    raw = _BY_ID.get(style_id or DEFAULT_STYLE, _BY_ID[DEFAULT_STYLE])
+    return raw["canonical"]
+
+
+def canonical_styles():
+    """Return the effective styles after merging effect-duplicate aliases."""
+    return tuple(_BY_ID[style_id] for style_id in _CANONICAL_IDS)
+
+
+def canonical_style_ids():
+    return _CANONICAL_IDS
 
 
 def get_style(style_id):
-    """Return a style entry; unknown or missing ids fall back to the default."""
-    return _BY_ID.get(style_id or DEFAULT_STYLE, _BY_ID[DEFAULT_STYLE])
+    """Return the canonical style entry; unknown ids fall back to the default."""
+    raw = _BY_ID.get(style_id or DEFAULT_STYLE, _BY_ID[DEFAULT_STYLE])
+    return _BY_ID[raw["canonical"]]
 
 
 def style_ids():
+    """All 30 legacy style ids (kept stable for saved state and routing)."""
     return tuple(style["id"] for style in STYLES)
+
+
+def style_formality(style_id):
+    """Formality level of a style after canonical merge."""
+    return get_style(style_id).get("formality", "neutral")
 
 
 def style_interjections(style_id):
@@ -431,15 +505,18 @@ def variation_enabled(config=None):
 
 
 def style_for_key(key):
-    """Map a stable key such as an account+customer pair to one style.
+    """Map a stable key such as an account+customer pair to one canonical style.
 
     The same key always yields the same style so a single customer keeps one
-    consistent voice across the whole conversation.
+    consistent voice across the whole conversation.  The 30-slot assignment is
+    kept so merging alias ids does not silently change an existing contact's
+    voice; an alias slot resolves to its canonical style.
     """
     normalized = str(key or "").strip().casefold()
     if not normalized:
         return DEFAULT_STYLE
-    return STYLES[zlib.crc32(normalized.encode("utf-8")) % len(STYLES)]["id"]
+    slot = STYLES[zlib.crc32(normalized.encode("utf-8")) % len(STYLES)]["id"]
+    return canonical_style_id(slot)
 
 
 def assigned_style(key, config=None):
@@ -447,13 +524,26 @@ def assigned_style(key, config=None):
     return style_for_key(key) if variation_enabled(config) else DEFAULT_STYLE
 
 
-def style_rule(style_id):
-    """Prompt fragment describing the current wording style."""
+def style_rule(style_id, intent=None, stage=None, active=(), formality=None, values=None):
+    """Prompt fragment describing the current wording style.
+
+    The style identity stays stable for the contact; when a stage or intent is
+    supplied, situation-matched scenario expressions are appended as optional
+    wording references (never as facts or mandatory text).
+    """
     style = get_style(style_id)
     interjections = " / ".join(style.get("interjections") or ())
-    return (
+    rule = (
         "\n\n本轮邮件风格（只影响措辞与语气，不得改变业务规则、金额、事项状态、追问逻辑和 JSON 输出格式；"
         "金额、日期、链接、专有名词保持原样；回信用英文，问候语用 " + reply_greeting(style["id"]) + "）：\n- " + style["reply"]
+        + "\n- 正式程度：" + style.get("formality", "neutral") + "。"
         + "\n- 语气词（可选，让语气更像真人）：可从 " + interjections + " 中选一个放在句首，每封最多一处，"
         "不要每封都用，也不要生硬堆砌。"
     )
+    if stage or intent:
+        from .scenario_library import scenario_rule
+        rule += scenario_rule(
+            style["id"], stage=stage, intent=intent, formality=formality or style.get("formality"),
+            active=active, values=values,
+        )
+    return rule

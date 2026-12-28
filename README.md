@@ -103,3 +103,8 @@ pnpm --dir frontend build
 - [租赁需求与流程](docs/RENTAL_REQUIREMENTS.md)
 
 临时邮件故障先快速重试3次，之后进入30～60分钟慢速重发的问题队列，支持重启后继续。查看[问题队列说明](docs/MAIL_PROBLEM_QUEUE.md)。
+
+
+## 场景表达与风格层
+
+保留 30 个风格 ID，按联系人邮箱/会话稳定分配；检查后合并 8 个实际效果重复的别名（如 `no_frills→concise`、`steady_professional→standard`、`thoughtful→calm_reassuring`），有效风格 22 个。`email_system/rentflow_agent/scenario_library.py` 提供 13 类共 180 条场景表达，每条声明适用意图、正式程度、适用阶段、禁止场景和可替换字段；询价开场、澄清、预算/还价、账单、视频/门牌、代收信、申请/补件、经纪人替代房源、等待/拒绝/停止联系和付款跟进等固定模板均接入风格与情境层。被问及是否为自动系统时如实说明是自动邮件助手。修改前后样例与仍存在的问题见 [场景表达与风格报告](docs/scenario_style_report.md)，可运行 `python tools/scenario_preview.py` 离线重新生成。
