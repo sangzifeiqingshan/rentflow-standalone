@@ -992,6 +992,32 @@ _PLEASANTRY_PATTERNS = (
     r"\bhappy to\b", r"\bglad to\b", r"\bno worries\b", r"\byou(?:'| a)re welcome\b",
     r"\bsounds good\b", r"\bgreat\b", r"\bwonderful\b", r"\bexcited\b", r"\bdelighted\b",
 )
+# Rule 4 counts distinct politeness/connector types, so repeating "please" twice
+# in a normal request does not by itself count as two separate pleasantries.
+_PLEASANTRY_GROUPS = (
+    ("thanks", r"\bthanks\b|\bthank you\b"),
+    ("appreciation", r"\bmuch appreciated\b|\bappreciate\b"),
+    ("apology", r"\bsorry\b|\bapologies\b"),
+    ("please", r"\bplease\b"),
+    ("reassurance", r"\bof course\b|\bno worries\b|\byou(?:'| a)re welcome\b"),
+    ("warmth", r"\bhappy to\b|\bglad to\b|\bdelighted\b"),
+    ("enthusiasm", r"\bsounds good\b|\bgreat\b|\bwonderful\b|\bexcited\b"),
+)
+_CONTENT_STOPWORDS = frozenset({
+    "the", "and", "for", "are", "you", "your", "our", "we", "can", "could", "would", "will",
+    "have", "has", "had", "this", "that", "these", "those", "with", "from", "about", "please",
+    "thanks", "thank", "hello", "dear", "any", "what", "when", "where", "which", "who", "how",
+    "does", "did", "is", "it", "its", "to", "of", "in", "on", "at", "be", "been", "or", "if",
+    "not", "no", "yes", "still", "just", "let", "us", "know", "need", "want", "like", "get",
+    "got", "message", "email", "also", "there", "their", "them", "they", "was", "were", "but",
+    "all", "any", "some", "one", "two", "more", "most", "very", "into", "out", "up", "down",
+    "here", "then", "than", "too", "only", "own", "same", "such", "nor", "off", "over", "under",
+})
+
+
+def _content_words(text):
+    return {word for word in re.findall(r"[a-z0-9']+", str(text or "").casefold())
+            if len(word) >= 3 and word not in _CONTENT_STOPWORDS}
 
 _STOP_REQUEST = (
     r"\b(?:do not|don't|dont|never)\s+(?:contact|email|write|message|send)\b",
@@ -1039,6 +1065,9 @@ _ACCEPT_QUOTE = (
     r"\b(?:the )?rent works for us\b", r"\bwe agree to the (?:rent|monthly rent|quoted rent)\b",
     r"\bwe can proceed at\b[^.\n]{0,40}\b(?:rent|month|monthly)\b",
     r"\bthat works for us\b[^.\n]{0,40}\b(?:rent|quote|rate|fee)\b",
+    r"\bwe(?:'ll| will) take (?:it|the (?:office|space|place|unit))\b",
+    r"\bwe(?:'re| are) (?:happy|fine|okay|ok) (?:with|to (?:accept|proceed|pay))\b",
+    r"\bwe(?:'ll| will) pay (?:the )?(?:rent|amount|price|fee)\b",
 )
 _ACCEPT_TERMS = (
     r"\bwe accept\b[^.\n]{0,40}\b(?:lease terms|rental terms|terms)\b",
@@ -1051,7 +1080,8 @@ _SIGNED_CLAIM = (
 )
 _PAID_CLAIM = (
     r"\bwe\s+(?:have\s+)?(?:completed|made|sent)\s+(?:the\s+)?(?:rent\s+)?payment\b",
-    r"\b(?:the\s+)?(?:rent\s+)?payment\b[^.\n]{0,30}\b(?:has been|is|was)\s+(?:sent|completed|made|paid)\b",
+    r"\b(?:the\s+)?(?:rent\s+)?payment\b[^.\n]{0,30}\b(?:has been|is|was)\s+(?:sent|completed|made|paid|wired|transferred)\b",
+    r"\bwe(?:'ve| have)?\s+(?:wired|transferred)\s+(?:the\s+)?(?:rent\s+)?(?:payment|money|funds)\b",
     r"\brent has been paid\b", r"\bwe have paid\b", r"已经付款", r"已付款", r"付款完成",
 )
 _NEGATED_CLAIM = r"\b(?:not|never|no)\s+(?:yet\s+)?(?:signed|paid|completed)\b|\b(?:has|have) not\b"
@@ -1277,11 +1307,16 @@ def find_scenario_issues(reply, state=None, incoming="", history=None, style_id=
     facts = state.get("facts", {}) or {}
 
     # Rule 2: ordinary replies ask 1-2 focused questions.  Courtesy, waiting and
-    # stop-contact replies may ask none; never more than two.
+    # stop-contact replies may ask none; never more than two, and never the same
+    # question twice in one email.
     question_count = body.count("?") + body.count("？")
     stop_active = _contains_any(_STOP_REQUEST, incoming_text)
     if question_count > 2 and "questions" not in issues:
         issues.append("questions")
+    question_sentences = [sentence for sentence in _body_sentences(text) if "?" in sentence or "？" in sentence]
+    normalized_questions = [_normalized_sentence(sentence) for sentence in question_sentences]
+    if len(normalized_questions) != len(set(normalized_questions)):
+        issues.append("duplicate_questions")
     if stop_active:
         # Rule 11 / stop contact: only acknowledge, never add a question or upsell.
         if question_count:
@@ -1296,8 +1331,8 @@ def find_scenario_issues(reply, state=None, incoming="", history=None, style_id=
         if len(sentences) > 2 or len(body.split()) > 55 or question_count > 1:
             issues.append("too_long_for_short_message")
 
-    # Rule 4: zero to two politeness/connector expressions per email.
-    pleasantries = sum(len(re.findall(pattern, body, re.I)) for pattern in _PLEASANTRY_PATTERNS)
+    # Rule 4: zero to two distinct politeness/connector expressions per email.
+    pleasantries = sum(1 for _, pattern in _PLEASANTRY_GROUPS if re.search(pattern, body, re.I))
     if pleasantries > 2:
         issues.append("too_many_pleasantries")
 
@@ -1427,13 +1462,24 @@ def find_scenario_issues(reply, state=None, incoming="", history=None, style_id=
             issues.append("identity_not_disclosed")
 
     # Rule 1: when the customer asked a question, the reply must carry an answer
-    # or a concrete next step instead of only pleasantries.
+    # or a concrete next step instead of only pleasantries or unrelated text.
     if "?" in incoming_text or "？" in incoming_text:
         substantive = bool(re.search(r"[a-z0-9]", body, re.I)) and (
             question_count > 0 or len(body.split()) >= 5
         )
         if not substantive:
             issues.append("missing_answer")
+        elif question_count == 0:
+            # Statement-only replies must at least touch the asked topic; replies
+            # that ask the next focused question are judged by rules 2 and 6.
+            incoming_words = _content_words(incoming_text)
+            reply_words = _content_words(body)
+            explicit_answer = re.search(
+                r"\b(?:yes|no|available|unavailable|confirmed|declined|agreed|correct|right|sure|"
+                r"cannot|can't|won't|don't|do not|isn't|is not|not available|may contact|will contact|"
+                r"contact you|broker)\b", body, re.I)
+            if incoming_words and not (incoming_words & reply_words) and not explicit_answer:
+                issues.append("missing_answer")
 
     return list(dict.fromkeys(issues))
 

@@ -727,3 +727,36 @@ def test_workflow_situation_tracks_stage_and_active_flags():
         assert stage and category and intent
         assert scenario_sentence("standard", category, intent=intent, stage=stage,
                                  active=("not_explicit_stop_request",), values=VALUES, salt=item)
+
+
+def test_guard_catches_off_topic_statements_and_duplicate_questions():
+    off_topic = "Hello,\n\nThanks for your message. We like the weather today."
+    assert "missing_answer" in find_scenario_issues(off_topic, {}, "Is the office available?")
+    relevant = "Hello,\n\nYes, the office is available now."
+    assert "missing_answer" not in find_scenario_issues(relevant, {}, "Is the office available?")
+    duplicate = "Hello,\n\nIs the office available? Is the office available?"
+    assert "duplicate_questions" in find_scenario_issues(duplicate, {}, "Any update?")
+    focused = "Hello,\n\nIs the office available? What is the monthly rent?"
+    assert "duplicate_questions" not in find_scenario_issues(focused, {}, "Any update?")
+
+
+def test_rule_4_counts_distinct_pleasantry_types_not_repeated_please():
+    repeated_please = "Hello,\n\nThanks, please send the bill and please confirm the rent."
+    assert "too_many_pleasantries" not in find_scenario_issues(repeated_please, {}, "Can you send it?")
+    too_many = ("Hello,\n\nThanks so much, we really appreciate it and are happy to help. "
+                "Please confirm the rent. Sorry for the trouble.")
+    assert "too_many_pleasantries" in find_scenario_issues(too_many, {}, "Any update?")
+
+
+def test_guard_catches_implicit_acceptance_and_transfer_claims():
+    state = {"statuses": {}, "facts": {}}
+    for reply in ("Hello,\n\nWe'll take the office.",
+                  "Hello,\n\nWe're happy to proceed.",
+                  "Hello,\n\nWe will pay the rent.",
+                  "Hello,\n\nWe have wired the payment."):
+        assert "commitment_mismatch" in find_scenario_issues(reply, state, "Any update?"), reply
+        cleaned = enforce_scenario_safety({"action": "send_email", "reply": reply}, state, "Any update?")
+        assert "we'll take" not in cleaned["reply"].casefold()
+        assert "happy to proceed" not in cleaned["reply"].casefold()
+        assert "will pay" not in cleaned["reply"].casefold()
+        assert "wired the payment" not in cleaned["reply"].casefold()

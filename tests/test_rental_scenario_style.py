@@ -378,3 +378,32 @@ def test_report_samples_are_from_production_and_free_of_stale_errors():
         assert bad not in report
     assert "Thanks!" in report
     assert "Could you confirm the rent for the office in USD per month" in report
+
+
+def test_policy_answers_are_style_aware_and_keep_required_facts():
+    questions = [
+        ("What city or neighborhood are you looking in?", "not confirmed a preferred city"),
+        ("How many square feet do you need?", "not confirmed a precise size"),
+        ("What is the proposed use?", "exact business activity"),
+        ("How long is the lease term?", "flexible on lease length"),
+        ("Do you need videos?", "not indoors"),
+        ("Can we negotiate a filming fee?", "negotiating compensation"),
+        ("What is your company address?", "Company-specific legal details"),
+        ("Can you visit tomorrow at 10?", "not confirmed its availability"),
+    ]
+    for style_id in canonical_style_ids():
+        for question, phrase in questions:
+            state = {"style_id": style_id, "facts": {}, "intent": "business", "questions": [question]}
+            body = reply_for(state, {"status": "collecting", "next_fields": ["monthly_rent"]})
+            assert phrase in body, (style_id, question, body)
+            assert not BAD_OUTPUT.search(body), (style_id, question, body)
+            assert find_ai_phrases(body) == [], (style_id, question, body)
+    formal = reply_for({"style_id": "formal", "facts": {}, "intent": "business",
+                        "questions": ["What is the proposed use?"]},
+                       {"status": "collecting", "next_fields": ["monthly_rent"]})
+    casual = reply_for({"style_id": "casual_short", "facts": {}, "intent": "business",
+                        "questions": ["What is the proposed use?"]},
+                       {"status": "collecting", "next_fields": ["monthly_rent"]})
+    assert "will not invent those details" in formal
+    assert "make those details up" in casual
+    assert formal != casual
