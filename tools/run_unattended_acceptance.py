@@ -41,6 +41,10 @@ def step(root,phase,cycle):
     from email_system.db import get_db
     from email_system import local_simulation as simulation
     app=create_demo(root/'runtime');runtime=app.state.runtime
+    # One synthetic sender produces >2,500 replies during this stress run.
+    # Production quotas remain enabled and are covered by independent tests.
+    assert runtime.config.get('DEMO_MODE') and runtime.config['RENTAL_OPERATING_MODE']=='local_review'
+    runtime.config['MAIL_DAILY_LIMIT']=0
     checkpoint=root/('cycle-'+str(cycle)+'.json')
     with runtime.context():
         db=get_db()
@@ -104,7 +108,7 @@ def main():
     commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
     (root/'owner.json').write_text(json.dumps({'kind':'rentflow-offline-soak','source_digest':source_digest(),'source_commit':commit,'source_root':str(ROOT)}))
     report={'status':'running','started_at':now(),'requested_seconds':args.duration,'interval_seconds':args.interval,'cycles':0,'real_mail_sent':0,
-            'model':'synthetic','retry_clock_advanced':True,'os_process_restart':True,'max_cycle_gap_seconds':0,'source_commit':commit,
+            'model':'synthetic','retry_clock_advanced':True,'synthetic_daily_quota_disabled':True,'os_process_restart':True,'max_cycle_gap_seconds':0,'source_commit':commit,
             'checks':['interleaved_contacts','no_human_gate','replayed_message_dedup','stop_contact','persistent_problem_queue','os_process_restart','one_recovered_delivery','no_fake_lease']}
     started=time.monotonic()
     def save():
