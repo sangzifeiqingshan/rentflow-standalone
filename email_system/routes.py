@@ -309,6 +309,7 @@ def dashboard():
     """显示发送统计、发件邮箱和最近任务。"""
     database = get_db()
     from .overview import cards
+    from .launch_campaign import summary as campaign_summary
     counts = {
         row["status"]: row["count"]
         for row in database.execute(
@@ -331,6 +332,7 @@ def dashboard():
     work_start, work_end = working_hours_config(current_runtime.config)
     return render_template("dashboard.html", counts=counts, accounts=accounts, jobs=jobs,
                            overview_cards=cards(database),
+                           launch_campaign=campaign_summary(database),send_timezone=current_runtime.config.get('RENTAL_SEND_TIMEZONE',''),
                            knowledge_count=knowledge_count, auto_reply_enabled=auto_reply_enabled,
                            auto_reply_count=auto_reply_count,
                            work_hours_enabled=work_hours_enabled,
@@ -361,7 +363,16 @@ def scheduled_inquiries_toggle():
     chosen = 0  # Automatic outreach always uses every bound sender.
     start, end = working_hours_config(current_runtime.config)
     begin_write(database)
+    old=database.execute("SELECT value FROM settings WHERE key='scheduled_inquiry_enabled'").fetchone()
     if enabled:
+        from .launch_campaign import current as launch_current,assert_clean_queue
+        campaign=launch_current(database)
+        if current_runtime.config.get('RENTAL_LAUNCH_REQUIRED'):
+            try:
+                if not campaign or campaign['status'] in ('paused','expired'):raise ValueError('首轮活动尚未准备好或已暂停')
+                assert_clean_queue(database,campaign)
+            except ValueError as exc:
+                database.rollback();flash(str(exc),'error');return redirect(url_for('main.dashboard'))
         account = None if not 0 <= chosen < 2**63 else database.execute(
             "SELECT id FROM mail_accounts WHERE ?=0 OR id=? ORDER BY id LIMIT 1", (chosen, chosen),
         ).fetchone()
@@ -373,6 +384,8 @@ def scheduled_inquiries_toggle():
                          (str(chosen),))
     database.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('scheduled_inquiry_enabled',?)",
                      ("1" if enabled else "0",))
+    database.execute("INSERT INTO rental_events(kind,actor,payload_json) VALUES('scheduled_inquiry_toggle','browser',?)",
+                     (json.dumps({'before':old['value'] if old else None,'after':'1' if enabled else '0'}),))
     database.commit()
     flash("定时自动发送已开启" if enabled else "定时自动发送已暂停", "success")
     return redirect(url_for("main.dashboard"))

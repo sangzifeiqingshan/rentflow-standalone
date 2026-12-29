@@ -281,12 +281,26 @@ def styled_question(state, field, *, active=None, salt='', avoid_texts=()):
     return _fallback_question(style_id, field, avoid)
 
 
+def progressive_discovery():
+    from .runtime import has_context,current_runtime
+    return has_context() and bool(current_runtime.config.get('RENTAL_PROGRESSIVE_DISCOVERY'))
+
+
 def opening(record=None, style_id=DEFAULT_STYLE):
     record = record or {}
     address = ' '.join(str(record.get('address') or '').split())[:240]
     name = ' '.join(str(record.get('agent_name') or '').split())[:100]
     canonical = canonical_style_id(style_id or DEFAULT_STYLE)
     style = get_style(canonical)
+    if progressive_discovery():
+        greeting=style['greeting'].format(name=name) if name else style['greeting_plain']
+        lead=(f'We are interested in renting {address}.' if address else
+              'We are looking to rent a separate commercial office rather than a shared/coworking space.')
+        request=style_variant(canonical,(
+            'Do you currently have or represent any suitable offices? If so, please share the location, monthly rent and basic details.',
+            'Are there any suitable offices you could recommend? Please send the location, monthly rent and a few details if something is available.',
+            'Do you have any available offices that might fit? It would be helpful to see the location, monthly rent and basic details.'), 'progressive_opening')
+        return '\n\n'.join([greeting,lead+' Our monthly budget is up to USD 5,000, and we are flexible on lease length.',request,style['closing']])
     if canonical == DEFAULT_STYLE:
         return '\n\n'.join([
             f'Hello {name},' if name else 'Hello,',
@@ -588,6 +602,13 @@ def plan(state):
     if conflicts:
         return {'status': 'collecting', 'missing': missing, 'review_reasons': review,
                 'next_fields': conflicts[:1], 'conflict': True}
+    if progressive_discovery():
+        basic=('rental_available','commercial_address','shared_office','independent_office','monthly_rent')
+        discovery=[f for f in basic if f in missing]
+        if discovery:
+            return {'status':'collecting','missing':missing,'review_reasons':review,
+                    'next_fields':discovery[:1] if discovery[0]=='rental_available' else discovery[:2],
+                    'conversation_stage':'discovery'}
     negotiation = [f for f in SERVICE_FIELDS if f in NEGOTIABLE and value(state, f) is False
                    and f not in state.get('negotiation_refusals', {})]
     if negotiation:

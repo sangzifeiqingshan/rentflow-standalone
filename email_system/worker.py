@@ -37,7 +37,11 @@ _ACTIVE_JOB = """(external_thread_key='' OR EXISTS (
     AND t.thread_key=mail_jobs.external_thread_key AND t.state NOT IN ('paused','handoff')
 )) AND (scheduled_inquiry=0 OR EXISTS (
     SELECT 1 FROM settings WHERE key='scheduled_inquiry_enabled' AND value='1'
-))"""
+)) AND NOT EXISTS (
+    SELECT 1 FROM rental_launch_openings lo JOIN rental_launch_campaigns lc ON lc.id=lo.campaign_id
+    WHERE lo.job_id=mail_jobs.id AND lc.status='paused'
+      AND NOT (lc.resume_after<>'' AND mail_jobs.attempts BETWEEN 1 AND 3)
+)"""
 
 
 def utc_now_text():
@@ -84,6 +88,8 @@ def current_work_config():
 
 def job_timezone(job):
     """读取任务快照里的收件人时区（按房源地址估算）。"""
+    override=current_work_config().get('RENTAL_SEND_TIMEZONE','')
+    if override:return override
     try:
         snapshot = job["knowledge_snapshot"] if "knowledge_snapshot" in job.keys() else ""
         payload = json.loads(snapshot) if snapshot else {}
@@ -280,6 +286,7 @@ def process_one(app):
         account = database.execute("SELECT * FROM mail_accounts WHERE id=?", (job["account_id"],)).fetchone()
         database.commit()
         sent_successfully = uncertain = False
+        delivery_error=None
         try:
             if account is None:
                 raise RuntimeError("发件邮箱已不存在")
@@ -356,6 +363,7 @@ def process_one(app):
                 return True
             send_job(account, job)
         except Exception as exc:
+            delivery_error=exc
             database.rollback()
             current_claim=database.execute('SELECT started_at FROM mail_jobs WHERE id=?',(job['id'],)).fetchone()
             if not current_claim or current_claim['started_at']!=job['started_at']:
@@ -366,7 +374,11 @@ def process_one(app):
             max_retries = max(0, int(app.config.get("MAIL_MAX_RETRIES", 3)))
             uncertain = isinstance(exc, DeliveryUncertain)
             from .mail_auth import SenderAuthenticationPending
-            if uncertain:
+            from .launch_campaign import CampaignHold,CampaignCancelled
+            if isinstance(exc,CampaignHold):
+                retry_at=(datetime.now(timezone.utc)+timedelta(minutes=5)).strftime('%Y-%m-%d %H:%M:%S')
+                database.execute("UPDATE mail_jobs SET status='queued',delivery_stage='',attempts=CASE WHEN attempts>0 THEN attempts-1 ELSE 0 END,scheduled_at=?,error_message=? WHERE id=?",(retry_at,message,job['id']))
+            elif uncertain:
                 database.execute(
                     "UPDATE mail_jobs SET status='failed',delivery_stage='unknown', failed_at=CURRENT_TIMESTAMP, error_message=? WHERE id=?",
                     (message, job["id"]),
@@ -378,7 +390,7 @@ def process_one(app):
                 from .rental_dispatch import SuppressedRentalContact
                 database.execute(
                     "UPDATE mail_jobs SET status=?, failed_at=CURRENT_TIMESTAMP, error_message=? WHERE id=?",
-                    ('cancelled' if isinstance(exc,SuppressedRentalContact) else 'failed',message, job["id"]),
+                    ('cancelled' if isinstance(exc,(SuppressedRentalContact,CampaignCancelled)) else 'failed',message, job["id"]),
                 )
             elif job["attempts"] <= max_retries:
                 delay = int(app.config.get("MAIL_RETRY_BACKOFF_SECONDS", 10)) * job["attempts"]
@@ -439,6 +451,8 @@ def process_one(app):
             database.execute("UPDATE rental_tasks SET status='uncertain',note='SMTP投递结果待确认，禁止自动重发' WHERE job_id=?",(job['id'],))
         finish_outreach(database, job, sent_successfully, uncertain)
         current_status=database.execute('SELECT status FROM mail_jobs WHERE id=?',(job['id'],)).fetchone()['status']
+        from .launch_campaign import observe
+        observe(database,job,delivery_error)
         if current_status in ('sent','failed','cancelled'):
             from .mail_problems import finish as finish_problem
             finish_problem(database,'job',job['id'])

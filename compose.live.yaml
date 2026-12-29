@@ -3,6 +3,8 @@ x-runtime: &runtime
   image: rentflow-live:local
   build: .
   env_file: ./instance/production/runtime.env
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
   restart: unless-stopped
   volumes:
     - ./instance/production/runtime:/app/instance

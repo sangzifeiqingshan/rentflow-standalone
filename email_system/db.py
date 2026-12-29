@@ -213,6 +213,42 @@ CREATE TABLE IF NOT EXISTS mail_jobs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_due ON mail_jobs(status, scheduled_at);
+CREATE TABLE IF NOT EXISTS rental_launch_campaigns (
+    id TEXT PRIMARY KEY,
+    local_date TEXT NOT NULL,
+    timezone TEXT NOT NULL,
+    starts_at TEXT NOT NULL,
+    ends_at TEXT NOT NULL,
+    max_openings INTEGER NOT NULL CHECK(max_openings>0),
+    max_per_account INTEGER NOT NULL CHECK(max_per_account>0),
+    status TEXT NOT NULL DEFAULT 'scheduled',
+    pause_reason TEXT NOT NULL DEFAULT '',
+    resume_after TEXT NOT NULL DEFAULT '',
+    failure_baseline_id INTEGER NOT NULL DEFAULT 0,
+    reply_failure_baseline_id INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS rental_launch_openings (
+    campaign_id TEXT NOT NULL REFERENCES rental_launch_campaigns(id),
+    recipient TEXT NOT NULL,
+    account_id INTEGER NOT NULL,
+    job_id INTEGER UNIQUE REFERENCES mail_jobs(id) ON DELETE SET NULL,
+    last_status TEXT NOT NULL DEFAULT 'queued',
+    last_error TEXT NOT NULL DEFAULT '',
+    last_attempt INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(campaign_id,recipient)
+);
+CREATE INDEX IF NOT EXISTS idx_launch_job ON rental_launch_openings(job_id);
+CREATE TABLE IF NOT EXISTS rental_launch_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id TEXT NOT NULL REFERENCES rental_launch_campaigns(id),
+    job_id INTEGER NOT NULL,
+    attempt INTEGER NOT NULL,
+    result TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(campaign_id,job_id,attempt)
+);
 
 CREATE TABLE IF NOT EXISTS mail_account_drafts (
  id INTEGER PRIMARY KEY AUTOINCREMENT,email_address TEXT NOT NULL UNIQUE,

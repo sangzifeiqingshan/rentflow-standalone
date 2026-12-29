@@ -537,6 +537,14 @@ def _handle_message(app, account, raw, message_id):
                    WHERE account_id=? AND message_id=?""", args,
             )
             return int(saved_inbound)
+        unified_zone=app.config.get('RENTAL_SEND_TIMEZONE','')
+        if unified_zone and app.config.get('MAIL_WORK_HOURS_ENABLED'):
+            from .contact_timezone import next_working_window,is_within_working_hours,working_hours_config
+            start,end=working_hours_config(app.config);instant=datetime.now(timezone.utc)
+            if not is_within_working_hours(unified_zone,instant,start,end,weekdays_only=True):
+                due=next_working_window(unified_zone,instant,start,end,weekdays_only=True)
+                db.execute("UPDATE auto_reply_messages SET status='retrying',error_message='等待统一加州工作时段',next_retry_at=? WHERE account_id=? AND message_id=?",(due.strftime('%Y-%m-%d %H:%M:%S'),*args))
+                return int(saved_inbound)
         owner = "reply-" + message_id + ':' + secrets.token_hex(12)
         destination = recipient_key(sender)
         if not reserve(db, aid, owner, destination, is_reply=True):

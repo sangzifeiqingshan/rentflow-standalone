@@ -14,6 +14,10 @@ class SuppressedRentalContact(PermanentDeliveryError):
 
 def contact_zone(db, email, record, config):
     from .contact_timezone import estimate_contact_timezone
+    override=str(config.get('RENTAL_SEND_TIMEZONE')or'').strip()
+    if override:
+        ZoneInfo(override)
+        return {'status':'configured','timezone':override,'candidates':[override],'source':'unified_sending_timezone'}
     contact = db.execute('SELECT timezone FROM rental_contacts WHERE email=?',(canonical(db,email),)).fetchone()
     zone = contact['timezone'] if contact else ''
     if zone:
@@ -53,6 +57,24 @@ def schedule_openings(app, now=None):
         contacts=list_contacts(db);created=0;start,end=working_hours_config(app.config);db.commit()
         begin_write(db)
         try:
+            from . import launch_campaign as launch
+            campaign=launch.current(db)
+            if not campaign and app.config.get('RENTAL_LAUNCH_REQUIRED'):
+                db.commit();return 0
+            if campaign:
+                if launch.expire(db,campaign,now):db.commit();return 0
+                launch.check_reply_health(db,campaign,now)
+                campaign=launch.current(db)
+                launch.maybe_resume(app,db,campaign,now)
+                campaign=launch.current(db)
+                if campaign['status']=='paused':db.commit();return 0
+                try:launch.assert_clean_queue(db,campaign)
+                except ValueError as exc:
+                    launch.pause(db,campaign,str(exc));db.commit();return 0
+                remaining,available=launch.capacity(db,campaign,accounts)
+                if remaining<=0 or not available:db.commit();return 0
+                if launch.stamp(now)>=campaign['starts_at'] and campaign['status']=='scheduled':
+                    db.execute("UPDATE rental_launch_campaigns SET status='running' WHERE id=?",(campaign['id'],))
             for contact in contacts:
                 email=contact['email'];key='opening:'+email
                 if not contact['active'] or suppression(db,email):
@@ -60,11 +82,17 @@ def schedule_openings(app, now=None):
                 task=db.execute('SELECT * FROM rental_tasks WHERE task_key=?',(key,)).fetchone()
                 if task and task['status'] not in {'blocked'}:
                     continue
-                previous=db.execute("SELECT id,account_id FROM mail_jobs WHERE LOWER(recipients)=? AND external_thread_key='' ORDER BY id LIMIT 1",(email,)).fetchone()
+                previous=db.execute("SELECT id,account_id FROM mail_jobs WHERE LOWER(recipients)=? AND external_thread_key='' "
+                    "AND NOT(status='cancelled' AND error_message=? AND attempts=0 AND outbound_id='' AND delivery_stage='') ORDER BY id LIMIT 1",(email,launch.QUARANTINE_NOTE)).fetchone()
                 if previous:
                     db.execute("INSERT INTO rental_contacts(email,owner_account_id,source) VALUES(?,?,'history') ON CONFLICT(email) DO NOTHING",(email,previous['account_id']))
                     continue
-                account=owner_for(db,email,accounts)
+                available=accounts
+                if campaign:
+                    remaining,available=launch.capacity(db,campaign,accounts)
+                    if remaining<=0 or not available:break
+                    if contact.get('owner_account_id') and contact['owner_account_id']not in available:continue
+                account=owner_for(db,email,available)
                 record=lookup(db,[email])[email][0]
                 estimate=contact_zone(db,email,record,app.config)
                 if not estimate.get('timezone'):
@@ -73,11 +101,15 @@ def schedule_openings(app, now=None):
                         (key,account,email,now.strftime('%Y-%m-%d %H:%M:%S'),'请配置联系人时区或明确的默认时区；未静默跳过，也未猜测时区'))
                     continue
                 scheduled=next_working_window(estimate['timezone'],now,start,end,weekdays_only=True)
+                if campaign:
+                    scheduled=max(scheduled,datetime.strptime(campaign['starts_at'],'%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc))
+                    if launch.stamp(scheduled)>=campaign['ends_at']:continue
                 snapshot=json.dumps({'email':email,'records':[record],'personalize_opening':True,
                     'recipient_timezone':estimate,'contact_only':not bool(record.get('address'))},ensure_ascii=False)
                 subject,body=opening_for_mail(snapshot)
                 job=db.execute("INSERT INTO mail_jobs(account_id,recipients,subject,body,scheduled_at,knowledge_snapshot,knowledge_required,scheduled_inquiry,account_pool) VALUES(?,?,?,?,?,?,0,1,0) RETURNING id",
                     (account,email,subject,body,scheduled.strftime('%Y-%m-%d %H:%M:%S'),snapshot)).fetchone()['id']
+                if campaign:launch.link(db,campaign,job,email,account)
                 db.execute("INSERT INTO rental_tasks(task_key,account_id,recipient,kind,status,due_at,job_id) VALUES(?,?,?,'opening','queued',?,?) "
                     "ON CONFLICT(task_key) DO UPDATE SET status='queued',job_id=excluded.job_id,due_at=excluded.due_at,note='',updated_at=CURRENT_TIMESTAMP",
                     (key,account,email,scheduled.strftime('%Y-%m-%d %H:%M:%S'),job))
@@ -91,6 +123,8 @@ def schedule_openings(app, now=None):
 
 
 def guard_send(db, job):
+    from .launch_campaign import guard
+    guard(db,job)
     from .rental_workflow import guard_task
     guard_task(db,job)
     email=job['recipients'].strip().lower()

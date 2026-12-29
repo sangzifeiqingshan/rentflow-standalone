@@ -82,6 +82,13 @@ def decide(state,decision,metadata,message_key):
             phase='waiting_email';state['intent']='business'
             questions.append('We handle rental enquiries through this automated email assistant. Please send the terms, questions or application instructions here so we can continue in writing.')
         rent=value(state,'monthly_rent')
+        if decision.get('conversation_stage')=='discovery':
+            if rent and rent['currency']=='USD' and rent['period']=='month' and rent['amount']>cfg['monthly_rent_limit']:
+                questions.append('Could the total monthly rent be brought within USD 5,000, or do you have another suitable independent office within that budget?')
+            auto.update(phase='qualifying',phase_label=PHASES['qualifying'],questions=questions,
+                        requires_human=False,next_action='先确认可租房源、基本条件与租金，再协商账单及附加服务')
+            state['automation']=auto;decision['automation']=copy.deepcopy(auto)
+            return decision,questions
         if rent and rent['currency']=='USD' and rent['period']=='month' and rent['amount']>cfg['monthly_rent_limit']:
             topics.append('monthly_rent')
             phase='negotiating';reasons.append('自动协商把整套月租降至5000美元以内')

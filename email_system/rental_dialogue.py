@@ -244,6 +244,13 @@ def _render(child,decision):
             text=_formality_variant(style_id,'waiting_options',_WAITING_OPTIONS_VARIANTS)
         return f'{greeting}\n\n{text}'
     if decision.get('continue_contact'):
+        from .rental_requirements import progressive_discovery
+        if progressive_discovery():
+            text=_formality_variant(style_id,'progressive_alternative',{
+                'formal':('Thank you for clarifying. Could you recommend another available independent commercial office within USD 5,000 per month? We are flexible on lease length.',),
+                'neutral':('Thanks for clarifying. Do you have another available independent commercial office within USD 5,000 per month? We are flexible on lease length.',),
+                'casual':('Thanks for letting us know. Is there another separate commercial office available within USD 5,000 a month? Lease length is flexible.',)})
+            return f'{greeting}\n\n{text}'
         if style_id==DEFAULT_STYLE:
             return (f'{greeting}\n\nThank you for clarifying. This particular office does not meet our requirements. '
                     'Do you have or know of another available independent commercial office, not shared/coworking, '

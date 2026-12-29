@@ -18,6 +18,9 @@ def snapshot():
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).strftime("%Y-%m-%d %H:%M:%S")
     try:
         db = get_db()
+        from .launch_campaign import current
+        campaign=current(db)
+        if campaign and campaign['status']=='paused':alerts.append('本轮首封外联已自动暂停：'+campaign['pause_reason'])
         for key, table in (("queue", "mail_jobs"), ("auto_reply", "auto_reply_messages")):
             result[key] = {
                 r["status"]: r["n"]
