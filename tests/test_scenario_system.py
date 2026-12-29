@@ -760,3 +760,66 @@ def test_guard_catches_implicit_acceptance_and_transfer_claims():
         assert "happy to proceed" not in cleaned["reply"].casefold()
         assert "will pay" not in cleaned["reply"].casefold()
         assert "wired the payment" not in cleaned["reply"].casefold()
+
+
+def test_statement_answers_are_not_flagged_off_topic():
+    cases = [
+        ("What is the monthly rent?", "Hello,\n\nIt is USD 6,000 per month."),
+        ("How much is the deposit?", "Hello,\n\nIt is one month's rent."),
+        ("What is included in the rent?", "Hello,\n\nUtilities are included."),
+    ]
+    for incoming, reply in cases:
+        assert "missing_answer" not in find_scenario_issues(reply, {}, incoming), (incoming, reply)
+    unrelated = "Hello,\n\nThanks for your message. We like the weather today."
+    assert "missing_answer" in find_scenario_issues(unrelated, {}, "Is the office available?")
+
+
+def test_guard_catches_future_commitments_and_payment_claims():
+    state = {"statuses": {}, "facts": {}}
+    for reply in ("Hello,\n\nWe will sign the lease.",
+                  "Hello,\n\nWe are ready to sign the lease.",
+                  "Hello,\n\nWe'll proceed with the lease.",
+                  "Hello,\n\nLet's move forward with the office.",
+                  "Hello,\n\nWe agree to the price.",
+                  "Hello,\n\nWe've sent the payment.",
+                  "Hello,\n\nWe've paid the rent.",
+                  "Hello,\n\nI have sent the payment.",
+                  "Hello,\n\nWe will send the payment tomorrow.",
+                  "Hello,\n\nWe will pay the deposit tomorrow."):
+        assert "commitment_mismatch" in find_scenario_issues(reply, state, "Please let us know."), reply
+    negated = "Hello,\n\nWe haven't sent the payment yet. Could you confirm the amount?"
+    assert "commitment_mismatch" not in find_scenario_issues(negated, state, "Please let us know.")
+    terms_ready = {"statuses": {"quote": "completed", "rental": "completed"},
+                   "facts": {"quote": 4200, "rental": True}}
+    assert "commitment_mismatch" not in find_scenario_issues(
+        "Hello,\n\nWe will sign the lease once you send it.", terms_ready, "Please let us know.")
+
+
+def test_guard_catches_human_identity_claims():
+    state = {"statuses": {}, "facts": {}}
+    for reply in ("Hello,\n\nI am a real human.",
+                  "Hello,\n\nThis email is from a real person."):
+        issues = find_scenario_issues(reply, state, "Are you a robot?")
+        assert "identity_misrepresentation" in issues, reply
+        cleaned = enforce_scenario_safety({"action": "send_email", "reply": reply}, state, "Are you a robot?")
+        assert "automated" in cleaned["reply"].casefold()
+        assert "real human" not in cleaned["reply"].casefold()
+        assert "real person" not in cleaned["reply"].casefold()
+
+
+def test_guard_catches_invented_street_addresses():
+    state = {"statuses": {}, "facts": {}}
+    invented = "Hello,\n\nWe visited the office at 123 Main Street. Could you confirm the rent?"
+    assert "invented_specifics" in find_scenario_issues(invented, state, "What is the rent?")
+    grounded_state = {"statuses": {}, "facts": {},
+                      "history": [{"speaker": "assistant", "text": "We visited the office at 100 Test Street."}]}
+    grounded = "Hello,\n\nWe visited the office at 100 Test Street. Could you confirm the rent?"
+    assert "invented_specifics" not in find_scenario_issues(grounded, grounded_state, "What is the rent?")
+
+
+def test_rule_8_guard_flags_incomplete_counteroffers():
+    state = {"statuses": {}, "facts": {}}
+    incomplete = "Hello,\n\nWe can offer USD 4,800."
+    assert "counteroffer_incomplete" in find_scenario_issues(incomplete, state, "Can you lower the rent?")
+    complete = "Hello,\n\nWe can offer USD 4,800 per month for the whole office."
+    assert "counteroffer_incomplete" not in find_scenario_issues(complete, state, "Can you lower the rent?")

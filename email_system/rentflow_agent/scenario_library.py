@@ -1019,6 +1019,49 @@ def _content_words(text):
     return {word for word in re.findall(r"[a-z0-9']+", str(text or "").casefold())
             if len(word) >= 3 and word not in _CONTENT_STOPWORDS}
 
+
+# Topic synonym groups let a statement-only reply count as on-topic even when
+# it uses a different word from the question ("What is the rent?" -> "It is
+# USD 6,000 per month.").  This keeps rule 1 conservative: unrelated text is
+# still flagged, but natural answers are not.
+_ANSWER_TOPIC_GROUPS = (
+    frozenset({"rent", "rental", "monthly", "month", "price", "pricing", "cost", "costs",
+               "fee", "fees", "rate", "rates", "amount", "quote", "quoted", "usd", "dollar",
+               "dollars", "deposit", "pay", "payment"}),
+    frozenset({"included", "include", "includes", "including", "covered", "cover", "covers",
+               "utilities", "utility", "bills", "bill", "water", "electricity", "internet",
+               "wifi", "garbage", "trash"}),
+    frozenset({"available", "availability", "vacant", "vacancy", "lease", "rent", "renting",
+               "rental", "office", "space", "property"}),
+    frozenset({"video", "videos", "filming", "film", "record", "recording", "walkthrough", "tour"}),
+    frozenset({"mail", "letters", "letter", "mailing", "post", "packages", "package"}),
+    frozenset({"viewing", "visit", "tour", "see", "show", "appointment", "schedule"}),
+    frozenset({"sign", "signing", "signature", "contract", "agreement", "lease"}),
+    frozenset({"guarantee", "guarantor", "guaranteeing", "deposit"}),
+)
+_MONEY_QUESTION_WORDS = frozenset({
+    "rent", "rental", "monthly", "month", "price", "pricing", "cost", "costs", "fee",
+    "fees", "rate", "rates", "amount", "quote", "quoted", "deposit", "much",
+})
+_MONEY_REPLY_RE = re.compile(
+    r"(?:US\s*\$|\$|\b(?:USD|EUR|GBP|CAD|AUD)\b|\d[\d,]*(?:\.\d+)?\s*(?:dollars?|per\s+month|monthly|a\s+month))",
+    re.I,
+)
+
+
+def _answers_topic(incoming_text, reply_body):
+    """Whether a statement-only reply is plausibly on the asked topic."""
+    incoming_words = _content_words(incoming_text)
+    reply_words = _content_words(reply_body)
+    if incoming_words & reply_words:
+        return True
+    for group in _ANSWER_TOPIC_GROUPS:
+        if (incoming_words & group) and (reply_words & group):
+            return True
+    if (incoming_words & _MONEY_QUESTION_WORDS) and _MONEY_REPLY_RE.search(reply_body or ""):
+        return True
+    return False
+
 _STOP_REQUEST = (
     r"\b(?:do not|don't|dont|never)\s+(?:contact|email|write|message|send)\b",
     r"\bstop\s+(?:contacting|emailing|sending|writing|messaging)\b",
@@ -1041,8 +1084,10 @@ _IDENTITY_QUESTION = (
     r"你是.{0,4}(?:ai|机器人|真人|自动)",
 )
 _HUMAN_CLAIM = (
-    r"\bi am (?:a )?(?:real person|human)\b", r"\bi'm (?:a )?(?:real person|human)\b",
-    r"\bnot (?:a )?(?:bot|robot|ai)\b", r"\bthis is a human\b",
+    r"\bi am (?:a )?(?:real )?(?:person|human)\b", r"\bi'm (?:a )?(?:real )?(?:person|human)\b",
+    r"\bnot an? (?:bot|robot|ai|automated)\b", r"\bthis is a human\b",
+    r"\bthis (?:email|message) is from a (?:real )?(?:person|human)\b",
+    r"\b(?:written|sent) by a (?:real )?(?:person|human)\b",
 )
 _IDENTITY_DISCLOSURE = (
     r"\bautomated (?:email )?assistant\b", r"\bautomated (?:emails?|system|service)\b",
@@ -1052,6 +1097,7 @@ _VISIT_PLAN = (
     r"\b(?:we will|we plan to|we'd like to|we would like to|can we|let's)\s+"
     r"(?:visit|tour|come by|stop by|schedule a viewing)\b",
     r"\b(?:visit|viewing|tour)\s+(?:on|at|tomorrow|today|next week|this week)\b",
+    r"\b(?:we|i)\s+(?:already\s+)?(?:visited|went to|stopped by|came by|toured)\b",
 )
 _NAMED_PLACE = (
     r"\b(?:we are located in|we are based in|our office is in|we are near|we are in the)\s+"
@@ -1068,6 +1114,10 @@ _ACCEPT_QUOTE = (
     r"\bwe(?:'ll| will) take (?:it|the (?:office|space|place|unit))\b",
     r"\bwe(?:'re| are) (?:happy|fine|okay|ok) (?:with|to (?:accept|proceed|pay))\b",
     r"\bwe(?:'ll| will) pay (?:the )?(?:rent|amount|price|fee)\b",
+    r"\bwe agree to (?:the )?(?:price|offer|fee|amount|rate|rent|monthly rent|quoted rent)\b",
+    r"\bwe(?:'d| would) like to accept\b",
+    r"\b(?:let'?s|we(?:'ll| will)|we(?:'re| are) ready to|we(?:'d| would) like to)\s+(?:proceed|move forward|move ahead|go ahead)\b",
+    r"\bwe(?:'ll| will)\s+(?:send|pay)\s+(?:the\s+)?(?:deposit|payment|rent|amount|price|fee)\b",
 )
 _ACCEPT_TERMS = (
     r"\bwe accept\b[^.\n]{0,40}\b(?:lease terms|rental terms|terms)\b",
@@ -1078,13 +1128,20 @@ _SIGNED_CLAIM = (
     r"\blease\b[^.\n]{0,40}\b(?:has been|is|was)\s+signed\b",
     r"\bsigned the lease\b", r"已经签约", r"已签约", r"合同已签",
 )
+_SIGN_COMMITMENT = (
+    r"\b(?:we(?:'ll| will)|we(?:'re| are) (?:ready|happy) to|we(?:'d| would) like to|we want to|we plan to|let'?s)\s+sign\b[^.\n]{0,40}\b(?:lease|agreement|contract)\b",
+)
 _PAID_CLAIM = (
     r"\bwe\s+(?:have\s+)?(?:completed|made|sent)\s+(?:the\s+)?(?:rent\s+)?payment\b",
-    r"\b(?:the\s+)?(?:rent\s+)?payment\b[^.\n]{0,30}\b(?:has been|is|was)\s+(?:sent|completed|made|paid|wired|transferred)\b",
+    r"\bwe(?:'ve| have)(?:\s+already)?\s+(?:completed|made|sent|wired|transferred)\s+(?:the\s+)?(?:rent\s+)?(?:payment|deposit|money|funds|amount)\b",
+    r"\bwe(?:'ve| have)(?:\s+already)?\s+paid\b",
+    r"\bi(?:'ve| have)(?:\s+already)?\s+(?:completed|made|sent|wired|transferred)\s+(?:the\s+)?(?:rent\s+)?(?:payment|deposit|money|funds|amount)\b",
+    r"\bi(?:'ve| have)(?:\s+already)?\s+paid\b",
+    r"\b(?:the\s+)?(?:rent\s+|deposit\s+)?(?:payment|deposit)\b[^.\n]{0,30}\b(?:has been|is|was)\s+(?:sent|completed|made|paid|wired|transferred)\b",
     r"\bwe(?:'ve| have)?\s+(?:wired|transferred)\s+(?:the\s+)?(?:rent\s+)?(?:payment|money|funds)\b",
     r"\brent has been paid\b", r"\bwe have paid\b", r"已经付款", r"已付款", r"付款完成",
 )
-_NEGATED_CLAIM = r"\b(?:not|never|no)\s+(?:yet\s+)?(?:signed|paid|completed)\b|\b(?:has|have) not\b"
+_NEGATED_CLAIM = r"\b(?:not|never|no)\s+(?:yet\s+)?(?:signed|paid|completed)\b|\b(?:has|have) not\b|\b(?:hasn't|haven't|hadn't)\b"
 
 _CORRECTION_WORDS = (
     "correction", "i meant", "i made a mistake", "please change", "i was mistaken",
@@ -1382,6 +1439,27 @@ def find_scenario_issues(reply, state=None, incoming="", history=None, style_id=
                 re.search(r"\bwhat (?:is|'s) the (?:total )?monthly rent\b", sentence, re.I) for sentence in questions):
             issues.append("reasks_confirmed")
 
+    # Rule 8: an explicit counteroffer must name an amount, billing period and scope.
+    for sentence in _body_sentences(text):
+        if not re.search(
+                r"\b(?:we can offer|we could offer|our offer(?: is| would be)?|we propose|"
+                r"we(?:'d| would) like to propose|we can meet you at|we can pay|we(?:'ll| will) pay)\b",
+                sentence, re.I):
+            continue
+        has_money = bool(re.search(
+            r"(?:US\s*\$|\$|€|£|\b(?:USD|EUR|GBP|CAD|AUD|HKD|SGD)\b)\s*\d|"
+            r"\d[\d,]*(?:\.\d+)?\s*(?:USD|EUR|GBP|dollars?)", sentence, re.I))
+        has_period = bool(re.search(
+            r"\b(?:per\s+(?:month|year|week|day|letter|hour)|monthly|annual(?:ly)?|one[- ]time|"
+            r"a\s+month|each\s+month|/\s*(?:mo|month|yr|year))\b", sentence, re.I))
+        has_scope = bool(re.search(
+            r"\b(?:whole office|entire office|full scope|same scope|the office|the space|the premises|"
+            r"receiving letters|sending photos|filming|video|mail service|including|covers?|to cover|for)\b",
+            sentence, re.I))
+        if not (has_money and has_period and has_scope):
+            issues.append("counteroffer_incomplete")
+            break
+
     # Rule 9 / 11: commitment language must match confirmed state and budget.
     quote = _quote_value(state)
     quote_ok = statuses.get("quote") == "completed" and quote is not None and quote < 5000
@@ -1402,6 +1480,8 @@ def find_scenario_issues(reply, state=None, incoming="", history=None, style_id=
         )
         if not signed:
             issues.append("commitment_mismatch")
+    if _contains_any(_SIGN_COMMITMENT, body) and not terms_ready:
+        issues.append("commitment_mismatch")
     if _contains_any(_PAID_CLAIM, body) and not _contains_any((_NEGATED_CLAIM,), body):
         paid = (statuses.get("payment_receipt") == "completed"
                 or bool(facts.get("payment_receipt"))
@@ -1464,22 +1544,21 @@ def find_scenario_issues(reply, state=None, incoming="", history=None, style_id=
     # Rule 1: when the customer asked a question, the reply must carry an answer
     # or a concrete next step instead of only pleasantries or unrelated text.
     if "?" in incoming_text or "？" in incoming_text:
+        incoming_words = _content_words(incoming_text)
+        explicit_answer = re.search(
+            r"\b(?:yes|no|available|unavailable|confirmed|declined|agreed|correct|right|sure|"
+            r"cannot|can't|won't|don't|do not|isn't|is not|not available|may contact|will contact|"
+            r"contact you|broker)\b", body, re.I)
+        on_topic = _answers_topic(incoming_text, body) or bool(explicit_answer)
         substantive = bool(re.search(r"[a-z0-9]", body, re.I)) and (
-            question_count > 0 or len(body.split()) >= 5
+            question_count > 0 or len(body.split()) >= 5 or on_topic
         )
         if not substantive:
             issues.append("missing_answer")
-        elif question_count == 0:
+        elif question_count == 0 and incoming_words and not on_topic:
             # Statement-only replies must at least touch the asked topic; replies
             # that ask the next focused question are judged by rules 2 and 6.
-            incoming_words = _content_words(incoming_text)
-            reply_words = _content_words(body)
-            explicit_answer = re.search(
-                r"\b(?:yes|no|available|unavailable|confirmed|declined|agreed|correct|right|sure|"
-                r"cannot|can't|won't|don't|do not|isn't|is not|not available|may contact|will contact|"
-                r"contact you|broker)\b", body, re.I)
-            if incoming_words and not (incoming_words & reply_words) and not explicit_answer:
-                issues.append("missing_answer")
+            issues.append("missing_answer")
 
     return list(dict.fromkeys(issues))
 
