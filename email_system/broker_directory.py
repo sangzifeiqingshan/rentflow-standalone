@@ -116,3 +116,26 @@ def source_rows_for(db, emails):
         item['data'] = {field: row[field] for field in FIELDS}
         result.setdefault(row['email'], []).append(item)
     return result
+
+
+def enable_business_contact_pool(db):
+    """Include imported business mailboxes regardless of source scope labels.
+
+    This is an explicit operator action. Stop rules and bound sender addresses
+    remain excluded; no mail jobs or automation switches are changed.
+    """
+    from .rental_contacts import list_contacts, event
+    pool = {r['email'] for r in db.execute('SELECT DISTINCT email FROM broker_directory_emails')}
+    senders = {r['email_address'].lower() for r in db.execute('SELECT email_address FROM mail_accounts')}
+    rows = [r for r in list_contacts(db) if r['email'] in pool]
+    targets = [r['email'] for r in rows if not r['active'] and not r['suppressed'] and r['email'] not in senders]
+    for offset in range(0, len(targets), 500):
+        batch = targets[offset:offset+500]
+        db.execute('UPDATE rental_contacts SET active=1,updated_at=CURRENT_TIMESTAMP WHERE active=0 AND email IN (' +
+                   ','.join('?' for _ in batch) + ')', batch)
+    if targets:
+        event(db, 'contact.business_pool_enabled', {'newly_enabled': len(targets),
+              'source_labels_are_reference_only': True}, actor='operator')
+    return {'business_contacts': len(pool), 'newly_enabled': len(targets),
+            'stopped_contacts_skipped': sum(bool(r['suppressed']) for r in rows),
+            'emails_sent': 0, 'automation_switches_changed': False}

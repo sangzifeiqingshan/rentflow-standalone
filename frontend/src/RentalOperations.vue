@@ -11,7 +11,7 @@ const props=defineProps<{page:string,data:any}>()
 const router=useRouter(),contactQuery=ref('')
 watch(()=>props.data.query,v=>contactQuery.value=v||'',{immediate:true})
 function searchContacts(page=1){router.push({path:'/rental-contacts',query:{q:contactQuery.value||undefined,page}})}
-const intakeLabels:Record<string,string>={source_eligible:'来源可用，租赁条件待确认',needs_scope_validation:'待自动核验业务范围',excluded_by_source:'来源已排除'}
+const intakeLabels:Record<string,string>={source_eligible:'来源标记：可用',needs_scope_validation:'来源标记：待核验（仅供参考）',excluded_by_source:'来源标记：排除（仅供参考，不等于停止联系）'}
 const brokerFieldLabels:Record<string,string>={broker_id:'来源编号',full_name:'姓名',company_name:'公司',job_title:'职位',office_name:'办公机构',office_address:'经纪人办公地址（非出租房源）',city:'城市',state:'州',postal_code:'邮编',country:'国家',scope_status:'来源范围标记',business_email:'业务邮箱',mobile_phone:'手机',office_phone:'办公室电话',direct_phone:'直线电话',unknown_phone:'其他电话',license_numbers:'执照号',profile_urls:'个人资料链接',source_codes:'数据来源',biography_excerpt:'简介',last_seen_at:'数据采集时间'}
 const emit=defineEmits<{submit:[path:string,data:FormData];action:[path:string,values:Record<string,any>]}>()
 const f=(name:string,label:string,type='text',value:any='',required=false):Field=>({name,label,type,value,required})

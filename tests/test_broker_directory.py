@@ -99,3 +99,21 @@ def test_search_native_fields_literal_wildcards_and_shared_email_cell(broker_db)
     assert len(directory(db,'Testville'))==2
     assert len(source_rows_for(db,['two@broker.test']))==1
     assert source_rows_for(db,[])=={}
+
+
+def test_enable_all_source_classes_without_overriding_stop_rules(broker_db):
+    from email_system.broker_directory import enable_business_contact_pool
+    db=broker_db
+    for index,email in enumerate(['one@broker.test','two@broker.test','stopped@broker.test']):
+        profile(db,email,[source(index+2,business_email=email)])
+    db.execute("UPDATE broker_contact_profiles SET intake_state='excluded_by_source' WHERE email='one@broker.test'")
+    db.execute("INSERT INTO rental_suppressions(scope,target,reason) VALUES('contact','stopped@broker.test','unsubscribe')")
+    synchronize_profiles(db)
+    result=enable_business_contact_pool(db)
+    assert result['newly_enabled']==2 and result['stopped_contacts_skipped']==1
+    states={r['email']:r['active']for r in db.execute('SELECT email,active FROM rental_contacts')}
+    assert states['one@broker.test']==states['two@broker.test']==1
+    assert states['stopped@broker.test']==0
+    assert db.execute('SELECT COUNT(*) n FROM mail_jobs').fetchone()['n']==0
+    assert db.execute("SELECT intake_state FROM broker_contact_profiles WHERE email='one@broker.test'").fetchone()['intake_state']=='excluded_by_source'
+    assert enable_business_contact_pool(db)['newly_enabled']==0

@@ -139,8 +139,7 @@ def import_business():
                 zone = zones.pop() if len(zones) == 1 else ''
                 label = ' / '.join(json.loads(profile['display_names_json']))
                 save_contact(db, email, label, zone, source='broker_import')
-                active = int(profile['intake_state'] == 'source_eligible')
-                db.execute('UPDATE rental_contacts SET active=? WHERE email=?', (active, email))
+                # Source scope labels are reference metadata, not a sending opt-out.
                 db.execute('''INSERT INTO broker_contact_profiles(email,intake_state,names_json,companies_json,
                     source_rows_json,source_hash) VALUES(?,?,?,?,?,?)''',
                     (email, profile['intake_state'], profile['display_names_json'], profile['companies_json'],

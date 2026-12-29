@@ -36,7 +36,7 @@ docker compose --env-file instance/production/runtime.env -f compose.live.yaml -
 
 ## 外联状态与业务边界
 
-首次导入后自动首封、自动回复和自动跟进均暂停，没有预先生成邮件任务。来源为eligible且身份一致的联系人保留为候选；review、冲突及excluded记录保持不启用。来源eligible不代表满足租赁条件，语法合法也不代表邮箱真实可投递。
+首次导入后自动首封、自动回复和自动跟进均暂停，没有预先生成邮件任务。按用户要求，全部正式业务邮箱纳入可联系池，eligible/review/excluded及身份冲突标记仅作为参考，不自动充当停用规则；明确停止联系及系统发件账号排除规则继续生效。来源eligible不代表满足租赁条件，语法合法也不代表邮箱真实可投递。
 
 准备结束后可在正式概览中开启自动发送及自动回复。按预设条件自动询租、议价和跟进，无须逐封人工参与；不要在尚未完成部署核验时开启。当前范围不自动假称已提交申请、签约、付款或租成。实际公司材料、可信邮件认证、投递核对及办理连接器的配置和限制见[AUTOMATIC_MAIL_OPERATIONS.md](AUTOMATIC_MAIL_OPERATIONS.md)。
 
