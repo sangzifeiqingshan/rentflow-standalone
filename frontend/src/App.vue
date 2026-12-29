@@ -40,7 +40,7 @@ function navigate(path:string){router.push(path);mobileOpen.value=false}
     <el-button class="desktop-menu-toggle" text :icon="collapsed?Expand:Fold" :aria-label="collapsed?'展开导航':'收起导航'" @click="collapsed=!collapsed"/>
     <el-button class="mobile-menu-toggle" text :icon="Expand" aria-label="打开导航" @click="collapsed=false;mobileOpen=!mobileOpen"/>
     <el-breadcrumb :separator-icon="ArrowRight"><el-breadcrumb-item>工作空间</el-breadcrumb-item><el-breadcrumb-item v-if="group">{{group.label}}</el-breadcrumb-item><el-breadcrumb-item>{{currentName}}</el-breadcrumb-item></el-breadcrumb>
-    <div class="topbar-user"><el-tag v-if="s.demo||s.operatingMode!=='live'" type="warning" effect="light" round>{{s.operatingMode==='recovery'?'恢复核对':'本地演练'}}</el-tag><span class="workspace-label">邮件管理平台</span><el-avatar :size="32">AD</el-avatar><span>管理员</span></div>
+    <div class="topbar-user"><el-tag v-if="s.demo||s.operatingMode!=='live'" type="warning" effect="light" round>{{s.operatingMode==='recovery'?'恢复核对':'本地演练'}}</el-tag><el-tag v-else type="success" effect="light" round>正式业务</el-tag><span class="workspace-label">邮件管理平台</span><el-avatar :size="32">AD</el-avatar><span>管理员</span></div>
    </div>
    <main class="workspace-main"><RouterView/></main>
   </div>

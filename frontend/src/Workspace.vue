@@ -15,6 +15,7 @@ import LocalSimulation from './LocalSimulation.vue'
 import AutonomousOperations from './AutonomousOperations.vue'
 import WorkspaceTabs from './WorkspaceTabs.vue'
 import PagePager from './PagePager.vue'
+import OverviewDetail from './OverviewDetail.vue'
 import {Refresh,Download,ArrowLeft,View,Search,ChatLineSquare,CircleCheck,Timer} from '@element-plus/icons-vue'
 const route=useRoute(),router=useRouter(),session=useSession()
 const page=ref(''),d=ref<Record<string,any>>({}),error=ref(''),messages=ref<any[]>([]),busy=ref(false),loading=ref(false)
@@ -60,12 +61,11 @@ const factDialog=ref(false),factCategory=ref<'questions'|'materials'|'informatio
 const factSections=[{key:'questions',label:'问题'},{key:'materials',label:'所需资料'},{key:'information',label:'可用信息'}] as const
 const factTitle=computed(()=>factSections.find(s=>s.key===factCategory.value)?.label||'')
 function openFacts(key:typeof factCategory.value){factCategory.value=key;factDialog.value=true}
-const title=computed(()=>({dashboard:'概览',login:'登录',setup:'初始化管理员',accounts:'发件邮箱',account_form:'邮箱配置',account_import:'批量导入邮箱',account_draft:'待配置邮箱',quick_send:'批量联系',jobs:'投递记录',auto_reply_logs:'投递记录',knowledge:'房源资料',reply_knowledge:'内部参考',backups:'运行与备份',inbox:'邮件原文',follow_up:'收件箱',follow_up_detail:'联系人进度与往来',reply_history:'邮件往来详情',landlord_knowledge:d.value.is_test?'测试中心':'联系人与档案',rental_contacts:'联系人与档案',rental_work:'自动租赁工作台',rental_trial:'测试中心',rental_ops:'运行与备份',rental_simulation:'测试中心',rental_lab:'测试中心',rental_applications:'自动租赁工作台'}[page.value]||'MailPilot'))
+const title=computed(()=>page.value==='overview_detail'?(d.value.label||'概览明细'):({dashboard:'概览',login:'登录',setup:'初始化管理员',accounts:'发件邮箱',account_form:'邮箱配置',account_import:'批量导入邮箱',account_draft:'待配置邮箱',quick_send:'批量联系',jobs:'投递记录',auto_reply_logs:'投递记录',knowledge:'房源资料',reply_knowledge:'内部参考',backups:'运行与备份',inbox:'邮件原文',follow_up:'收件箱',follow_up_detail:'联系人进度与往来',reply_history:'邮件往来详情',landlord_knowledge:d.value.is_test?'测试中心':'联系人与档案',rental_contacts:'联系人与档案',rental_work:'自动租赁工作台',rental_trial:'测试中心',rental_ops:'运行与备份',rental_simulation:'测试中心',rental_lab:'测试中心',rental_applications:'自动租赁工作台'}[page.value]||'MailPilot'))
 const informationLabel=(r:any)=>r.information_state==='yes'?'已获得':r.information_state==='unknown'?'待核对':'未获得'
 const replyPath=(r:any)=>`/inbox/follow-up/${r.account_id}/${encodeURIComponent(r.peer)}`
 const replyTable=computed(()=>(d.value.contacts||[]).map((r:any)=>({...r,_key:replyPath(r),questions_count:(r.questions||[]).length,materials_count:(r.materials||[]).length,information_label:informationLabel(r)})))
-const metricLabels:Record<string,string>={queued:'等待发送',sent:'发送成功',failed:'发送失败',cancelled:'已取消',sending:'发送中'}
-const description=computed(()=>({rental_simulation:'用虚拟房东检查连续邮件往来、故障恢复及自动申请推进。',landlord_knowledge:'按房东查询回复原文、办公室条件及出处；历史测试邮件使用隔离存储。',rental_contacts:'登记经纪人、固定发件身份和关联参与人。',rental_work:'按预设边界自动跟进、议价、处理材料并推进申请。',rental_trial:'逐轮人工审核拟回复，记录模拟申请和结果；不发真实邮件。',rental_ops:'检查本地数据库、队列、心跳与备份，恢复副本先暂停自动任务。',rental_lab:'不发邮件，逐轮验证办公室条件和回复决策。',rental_applications:'按预设条件自动议价、准备申请并跟踪真实回执。',dashboard:'集中查看邮件任务、业务状态与自动化运行情况。',quick_send:'创建发送任务，统一管理发件邮箱和收件范围。',jobs:'追踪每封邮件的投递进度与处理结果。',auto_reply_logs:'查看自动回复进度，管理会话与失败重试。',follow_up:'集中整理客户回信，查看问题、所需资料和可用信息。',follow_up_detail:'汇总同一客户的多封回信，保留每条信息的原文依据。',knowledge:'维护房源资料和客户邮箱索引。',reply_knowledge:'管理 AI 回复时使用的内部参考资料。',accounts:'管理发件账号、连接配置与绑定记录。',backups:'查看和下载已有的数据备份。',inbox:'查看客户邮件原文、附件与关联的我方发信。'}[page.value]||'管理邮件业务，保持工作有序。'))
+const description=computed(()=>page.value==='overview_detail'?'按真实业务数据查询，保留每条记录的状态和出处。':({rental_simulation:'用虚拟房东检查连续邮件往来、故障恢复及自动申请推进。',landlord_knowledge:'按房东查询回复原文、办公室条件及出处；历史测试邮件使用隔离存储。',rental_contacts:'登记经纪人、固定发件身份和关联参与人。',rental_work:'按预设边界自动跟进、议价、处理材料并推进申请。',rental_trial:'逐轮人工审核拟回复，记录模拟申请和结果；不发真实邮件。',rental_ops:'检查本地数据库、队列、心跳与备份，恢复副本先暂停自动任务。',rental_lab:'不发邮件，逐轮验证办公室条件和回复决策。',rental_applications:'按预设条件自动议价、准备申请并跟踪真实回执。',dashboard:'集中查看邮件任务、业务状态与自动化运行情况。',quick_send:'创建发送任务，统一管理发件邮箱和收件范围。',jobs:'追踪每封邮件的投递进度与处理结果。',auto_reply_logs:'查看自动回复进度，管理会话与失败重试。',follow_up:'集中整理客户回信，查看问题、所需资料和可用信息。',follow_up_detail:'汇总同一客户的多封回信，保留每条信息的原文依据。',knowledge:'维护房源资料和客户邮箱索引。',reply_knowledge:'管理 AI 回复时使用的内部参考资料。',accounts:'管理发件账号、连接配置与绑定记录。',backups:'查看和下载已有的数据备份。',inbox:'查看客户邮件原文、附件与关联的我方发信。'}[page.value]||'管理邮件业务，保持工作有序。'))
 const pages=computed(()=>d.value.pages||d.value.page_count||(page.value==='reply_knowledge'?Math.max(1,Math.ceil((d.value.total||0)/50)):1))
 const paginatedPages=['jobs','auto_reply_logs','follow_up','knowledge','reply_knowledge','accounts']
 const pageTotal=computed(()=>Number(d.value.total??d.value.record_count??d.value.result_count??0))
@@ -89,13 +89,14 @@ onBeforeUnmount(()=>{clearInterval(timer);controller?.abort()})
 <WorkspaceTabs/>
 <FormPanel v-if="page==='login'||page==='setup'" :key="page" :fields="page==='login'?[field('password','管理员密码','password','',true)]:[field('password','管理员密码（至少8位）','password','',true),field('confirm','确认密码','password','',true)]" :submit="page==='login'?'登录':'初始化'" @submit="submit(route.path,$event)"/>
 <template v-if="page==='dashboard'">
- <div class="stats"><article v-for="(v,k) in d.counts" :key="k"><strong>{{v}}</strong><span>{{metricLabels[String(k)]||k}}</span></article><article><strong>{{d.knowledge_count}}</strong><span>房源</span></article><article><strong>{{d.auto_reply_count}}</strong><span>回复成功</span></article></div>
+ <div class="overview-grid"><RouterLink v-for="card in d.overview_cards||[]" :key="card.key" :to="card.href" class="overview-card" :class="'overview-'+card.key"><span class="overview-card-heading">{{card.label}}<span aria-hidden="true">↗</span></span><strong>{{Number(card.count||0).toLocaleString()}}</strong><small>{{card.description}}</small><span class="overview-card-link">查看详情 →</span></RouterLink></div>
  <div class="panel"><p>定时发送：{{d.scheduled_enabled?'开启':'暂停'}} · 工作时间限制：{{d.work_hours_enabled?'开启':'关闭'}} · 自动回复：{{d.auto_reply_enabled?'开启':'暂停'}}</p><p>工作时间 {{d.work_hours_start}}:00–{{d.work_hours_end}}:00，按收件人时区执行。</p>
  <el-button @click="action('/scheduled-inquiries/toggle',{enabled:d.scheduled_enabled?'0':'1'},'确认更改自动发送开关？开启后后台可能创建发送任务。')">{{d.scheduled_enabled?'暂停':'开启'}}定时发送</el-button>
  <el-button @click="action('/auto-reply/toggle',{enabled:d.auto_reply_enabled?'0':'1'},'确认更改自动回复开关？')">{{d.auto_reply_enabled?'暂停':'开启'}}自动回复</el-button>
  <el-button @click="action('/work-hours/toggle',{enabled:d.work_hours_enabled?'0':'1'})">切换工作时间限制</el-button></div>
  <DataTable :rows="d.jobs||[]" :columns="cols('id:ID,recipients:收件人,subject:主题,status:状态,scheduled_at:计划时间（UTC）')"/>
 </template>
+<OverviewDetail v-if="page==='overview_detail'" :data="d"/>
 <LandlordKnowledge v-if="page==='landlord_knowledge'" :data="d" @submit="submit" @action="action" @navigate="(path,query)=>router.push({path,query})"/>
 <AutonomousOperations v-if="session.autonomous&&['rental_work','rental_applications'].includes(page)" :data="d" :page="page" @submit="submit"/>
 <LocalSimulation v-if="page==='rental_simulation'" :data="d" @submit="submit"/>
@@ -155,5 +156,5 @@ onBeforeUnmount(()=>{clearInterval(timer);controller?.abort()})
  </el-dialog>
 </template>
 <PagePager v-if="paginatedPages.includes(page) && page!=='accounts'" :page="d.page||1" :total="pageTotal" @change="goPage"/>
-<div v-else-if="!paginatedPages.includes(page) && page!=='landlord_knowledge' && pages>1" class="pagination"><el-pagination background :current-page="d.page||1" :page-count="pages" layout="prev, pager, next" @current-change="goPage"/><span>共 {{pages}} 页</span></div>
+<div v-else-if="!paginatedPages.includes(page) && !['landlord_knowledge','overview_detail','rental_contacts'].includes(page) && pages>1" class="pagination"><el-pagination background :current-page="d.page||1" :page-count="pages" layout="prev, pager, next" @current-change="goPage"/><span>共 {{pages}} 页</span></div>
 </section><footer>MailPilot 邮件管理平台<span>时间以 UTC 显示</span></footer></template>

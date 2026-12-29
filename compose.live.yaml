@@ -1,0 +1,72 @@
+# Independent business deployment. Never shares demo/P2 databases or queues.
+x-runtime: &runtime
+  image: rentflow-live:local
+  build: .
+  env_file: ./instance/production/runtime.env
+  restart: unless-stopped
+  volumes:
+    - ./instance/production/runtime:/app/instance
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: rentflow_live
+      POSTGRES_USER: rentflow_live
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Use --env-file instance/production/runtime.env}
+    ports: ["127.0.0.1:15440:5432"]
+    volumes: ["live_postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rentflow_live -d rentflow_live"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["127.0.0.1:16390:6379"]
+    volumes: ["live_redis:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  init:
+    <<: *runtime
+    user: root
+    command: ["chown", "-R", "10001:10001", "/app/instance"]
+    restart: "no"
+  api:
+    <<: *runtime
+    ports: ["127.0.0.1:${LIVE_HTTP_PORT:-8011}:8000"]
+    depends_on:
+      init: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready',timeout=5).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+  worker:
+    <<: *runtime
+    command: ["celery", "-A", "email_system.celery_app.celery", "worker", "--loglevel=INFO", "--concurrency=2"]
+    depends_on:
+      api: {condition: service_healthy}
+  beat:
+    <<: *runtime
+    command: ["celery", "-A", "email_system.celery_app.celery", "beat", "--loglevel=INFO", "--schedule=/app/instance/celerybeat-schedule"]
+    depends_on:
+      api: {condition: service_healthy}
+  monitor:
+    <<: *runtime
+    command: ["python", "tools/run_monitor.py"]
+    depends_on:
+      api: {condition: service_healthy}
+
+volumes:
+  live_postgres:
+  live_redis:

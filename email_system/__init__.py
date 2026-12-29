@@ -143,7 +143,7 @@ def create_app(test_config=None):
         IMAP_SECURITY=os.getenv("IMAP_SECURITY", "ssl"),
         START_WORKER=False,
         SESSION_COOKIE_HTTPONLY=True,
-        SESSION_COOKIE_NAME="session",
+        SESSION_COOKIE_NAME=os.getenv('SESSION_COOKIE_NAME','session'),
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.getenv(
             "SESSION_COOKIE_SECURE",

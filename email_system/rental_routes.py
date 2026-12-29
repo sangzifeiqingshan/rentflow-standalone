@@ -185,7 +185,21 @@ def mutate(callback,destination='/rental-work'):
 def rental_contacts_page():
     if request.args.get('tab')=='archive':return _landlord_page('live')
     db=get_db()
-    return render_page('rental_contacts.html',contacts=list_contacts(db),
+    from .overview import directory
+    query=request.args.get('q','').strip()[:200]
+    rows=directory(db,query)
+    total=len(rows);pages=max(1,(total+49)//50)
+    page=max(1,min(request.args.get('page',1,type=int),pages))
+    rows=rows[(page-1)*50:page*50]
+    if rows:
+        placeholders=','.join('?' for _ in rows)
+        profiles={r['email']:json.loads(r['source_rows_json']) for r in db.execute(
+            'SELECT email,source_rows_json FROM broker_contact_profiles WHERE email IN ('+placeholders+')',
+            [r['email'] for r in rows])}
+        for row in rows:
+            row['source_rows']=profiles.get(row['email'],[])
+            row['aliases']=[r['alias'] for r in db.execute('SELECT alias FROM rental_contact_links WHERE canonical=?',(row['email'],))]
+    return render_page('rental_contacts.html',contacts=rows,query=query,page=page,pages=pages,total=total,
         candidates=db.execute("SELECT id,account_id,message_id,sender,canonical,thread_key,subject,preview,status,note,created_at FROM rental_contact_candidates ORDER BY id DESC LIMIT 100").fetchall(),
         accounts=db.execute('SELECT id,label,email_address FROM mail_accounts ORDER BY id').fetchall(),
         suppressions=db.execute('SELECT * FROM rental_suppressions ORDER BY created_at DESC').fetchall())

@@ -308,6 +308,7 @@ def logout():
 def dashboard():
     """显示发送统计、发件邮箱和最近任务。"""
     database = get_db()
+    from .overview import cards
     counts = {
         row["status"]: row["count"]
         for row in database.execute(
@@ -329,12 +330,25 @@ def dashboard():
     scheduled_sender = next((account["email_address"] for account in accounts if account["id"] == scheduled_account), "")
     work_start, work_end = working_hours_config(current_runtime.config)
     return render_template("dashboard.html", counts=counts, accounts=accounts, jobs=jobs,
+                           overview_cards=cards(database),
                            knowledge_count=knowledge_count, auto_reply_enabled=auto_reply_enabled,
                            auto_reply_count=auto_reply_count,
                            work_hours_enabled=work_hours_enabled,
                            work_hours_start=work_start, work_hours_end=work_end,
                            scheduled_enabled=scheduled_enabled, scheduled_account=scheduled_account,
                            scheduled_sender=scheduled_sender)
+
+
+@router.get('/overview/{metric}')
+@http_endpoint
+@login_required
+def overview_detail(metric):
+    from .overview import details
+    try:
+        data=details(get_db(),metric,request.args.get('q',''),request.args.get('page',1,type=int))
+    except ValueError:
+        abort(404)
+    return render_template('overview_detail.html',**data)
 
 
 @router.post("/scheduled-inquiries/toggle")

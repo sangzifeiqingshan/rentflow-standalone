@@ -267,13 +267,25 @@ def approve_candidate(db, candidate_id):
 
 def list_contacts(db):
     emails = {r['email'].lower() for r in db.execute('SELECT DISTINCT email FROM knowledge_emails')}
-    emails |= {r['email'] for r in db.execute('SELECT email FROM rental_contacts')}
+    saved = {r['email']:dict(r) for r in db.execute('SELECT * FROM rental_contacts')}
+    emails |= set(saved)
+    links = {r['alias']:dict(r) for r in db.execute('SELECT * FROM rental_contact_links')}
+    aliases = {}
+    for row in [*links.values(), *db.execute('SELECT alias,canonical FROM rental_participant_links')]:
+        aliases.setdefault(row['canonical'],set()).add(row['alias'])
+    stopped = {r['target']:r['reason'] for r in db.execute("SELECT target,reason FROM rental_suppressions WHERE scope='contact'")}
+    from .rental_autonomy import enabled
+    autonomous=enabled()
     result = []
     for email in sorted(emails):
-        row = db.execute('SELECT * FROM rental_contacts WHERE email=?',(email,)).fetchone()
-        item = dict(row) if row else {'email':email,'label':'','timezone':'','owner_account_id':None,'active':1,'source':'knowledge'}
-        item['suppressed'] = suppression(db,email)
-        item['aliases'] = [r['alias'] for r in db.execute('SELECT alias FROM rental_contact_links WHERE canonical=?',(email,))]
-        item['aliases']=sorted(set(item['aliases'])|{r['alias'] for r in db.execute('SELECT alias FROM rental_participant_links WHERE canonical=?',(email,))})
+        item = dict(saved[email]) if email in saved else {'email':email,'label':'','timezone':'','owner_account_id':None,'active':1,'source':'knowledge'}
+        root,seen=email,set()
+        while root in links and root not in seen:
+            seen.add(root);link=links[root]
+            if autonomous and link['source']!='operator' and link['account_id'] and link['thread_key']:
+                break
+            root=link['canonical']
+        item['suppressed'] = stopped.get(root,'')
+        item['aliases']=sorted(aliases.get(email,set()))
         result.append(item)
     return result

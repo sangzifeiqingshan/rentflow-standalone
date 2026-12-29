@@ -1,11 +1,18 @@
 <script setup lang="ts">
-import {computed} from 'vue'
+import {computed,ref,watch} from 'vue'
+import {useRouter} from 'vue-router'
+import PagePager from './PagePager.vue'
 import FormPanel,{type Field} from './FormPanel.vue'
 import DataTable from './DataTable.vue'
 import RentalApplication from './RentalApplication.vue'
 import {endpoint,useSession} from './api'
 const session=useSession()
 const props=defineProps<{page:string,data:any}>()
+const router=useRouter(),contactQuery=ref('')
+watch(()=>props.data.query,v=>contactQuery.value=v||'',{immediate:true})
+function searchContacts(page=1){router.push({path:'/rental-contacts',query:{q:contactQuery.value||undefined,page}})}
+const intakeLabels:Record<string,string>={source_eligible:'来源可用，租赁条件待确认',needs_scope_validation:'待自动核验业务范围',excluded_by_source:'来源已排除'}
+const brokerFieldLabels:Record<string,string>={broker_id:'来源编号',full_name:'姓名',company_name:'公司',job_title:'职位',office_name:'办公机构',office_address:'经纪人办公地址（非出租房源）',city:'城市',state:'州',postal_code:'邮编',country:'国家',scope_status:'来源范围标记',business_email:'业务邮箱',mobile_phone:'手机',office_phone:'办公室电话',direct_phone:'直线电话',unknown_phone:'其他电话',license_numbers:'执照号',profile_urls:'个人资料链接',source_codes:'数据来源',biography_excerpt:'简介',last_seen_at:'数据采集时间'}
 const emit=defineEmits<{submit:[path:string,data:FormData];action:[path:string,values:Record<string,any>]}>()
 const f=(name:string,label:string,type='text',value:any='',required=false):Field=>({name,label,type,value,required})
 const hidden=(name:string,value:any):Field=>f(name,'','hidden',value)
@@ -25,9 +32,14 @@ const labFields=computed<Field[]>(()=>[hidden('session_id',props.data.result?.se
 </script>
 <template>
  <template v-if="page==='rental_contacts'">
+  <section class="panel"><h2>联系人目录 · {{data.total??0}} 个邮箱</h2><form style="display:flex;gap:12px;max-width:700px" @submit.prevent="searchContacts()"><el-input v-model="contactQuery" placeholder="搜索邮箱、姓名或公司" clearable aria-label="查找联系人"/><el-button native-type="submit" type="primary">查询</el-button></form></section>
   <el-alert title="先登记房东或经纪人邮箱即可，不要求先有地址。明确时区后，系统使用固定发件邮箱联系。" type="info" :closable="false"/>
   <FormPanel title="新增 / 更新联系人" :fields="[f('email','联系邮箱','email','',true),f('label','姓名 / 备注'),f('timezone','联系时区（留空按默认发送时区安排）','text','',!session.autonomous),select('account_id','固定发件邮箱',[{value:'',label:'自动分配一个固定邮箱'},...accounts])]" @submit="emit('submit','/rental-contacts/save',$event)"/>
-  <details v-for="c in data.contacts||[]" :key="c.email" class="panel"><summary>{{c.label||c.email}} · {{c.email}} · {{c.timezone||'时区待配置'}} <b v-if="c.suppressed">已停止联系</b></summary><p>关联邮箱：{{c.aliases?.join('、')||'无'}} · 固定发件账号 {{c.owner_account_id||'待分配'}}</p><FormPanel :fields="[hidden('email',c.email),f('label','姓名 / 备注','text',c.label),f('timezone','联系人时区','text',c.timezone),select('account_id','固定发件邮箱',[{value:'',label:'保留现有分配'},...accounts],c.owner_account_id||'')]" @submit="emit('submit','/rental-contacts/save',$event)"/></details>
+  <details v-for="c in data.contacts||[]" :key="c.email" class="panel"><summary>{{c.label||c.email}} · {{c.email}} · {{c.timezone||'时区待配置'}} <b v-if="c.suppressed">已停止联系</b> <el-tag v-if="!c.active" type="info">未启用外联</el-tag></summary><p>{{intakeLabels[c.intake_state]||''}}</p><p>关联邮箱：{{c.aliases?.join('、')||'无'}} · 固定发件账号 {{c.owner_account_id||'待分配'}}</p>
+   <details v-for="(source,i) in c.source_rows||[]" :key="i"><summary>来源 {{source.source_sheet}} 第 {{source.source_row}} 行 · {{source.data?.company_name}}</summary><dl class="broker-fields"><template v-for="(value,key) in source.data" :key="key"><dt>{{brokerFieldLabels[String(key)]||key}}</dt><dd>{{value??'—'}}</dd></template></dl></details>
+   <FormPanel :fields="[hidden('email',c.email),f('label','姓名 / 备注','text',c.label),f('timezone','联系人时区','text',c.timezone),select('account_id','固定发件邮箱',[{value:'',label:'保留现有分配'},...accounts],c.owner_account_id||'')]" @submit="emit('submit','/rental-contacts/save',$event)"/>
+  </details>
+  <PagePager :page="data.page||1" :total="data.total||0" @change="searchContacts"/>
   <h2>参与人身份与接续记录</h2><p>系统自动向原联系人确认新参与人，确认后自动处理保留的原信。关联仅在对应发件账号和会话内生效；已明确抄送的参与人可自动关联。</p>
   <article v-for="c in data.candidates||[]" :key="c.id" class="panel"><p><b>{{c.sender}}</b> → {{c.canonical}} · {{c.status}}</p><p>{{c.subject}}</p><pre>{{c.preview}}</pre><p>{{c.note}}</p><template v-if="c.status==='pending'&&!session.autonomous"><el-button @click="emit('action',`/rental-contacts/candidates/${c.id}/approve`,{})">确认关联并交后台处理</el-button><el-button @click="emit('action',`/rental-contacts/candidates/${c.id}/reject`,{})">忽略此参与人</el-button></template></article>
   <details class="panel"><summary>联系开关与停止记录（可选管理操作）</summary><FormPanel title="停止 / 恢复联系" :fields="[...(session.autonomous?[hidden('scope','contact'),select('target','联系人',(data.contacts||[]).map((c:any)=>({value:c.email,label:c.label?c.label+' · '+c.email:c.email})))]:[select('scope','生效范围',scopeOptions,'contact'),f('target','目标（联系邮箱 / 会话 key / 办公室 key）','text','',true)]),select('action','操作',[{value:'stop',label:'停止联系'},{value:'resume',label:'解除停止；保留显式暂停状态'}],'stop'),f('reason','处理依据','textarea','',true)]" @submit="emit('submit','/rental-contacts/suppression',$event)"/>

@@ -705,6 +705,15 @@ CREATE TABLE IF NOT EXISTS rental_contacts (
     source TEXT NOT NULL DEFAULT 'operator',
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS broker_contact_profiles (
+    email TEXT PRIMARY KEY,
+    intake_state TEXT NOT NULL,
+    names_json TEXT NOT NULL DEFAULT '[]',
+    companies_json TEXT NOT NULL DEFAULT '[]',
+    source_rows_json TEXT NOT NULL DEFAULT '[]',
+    source_hash TEXT NOT NULL,
+    imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS rental_contact_links (
     alias TEXT PRIMARY KEY,
     canonical TEXT NOT NULL,
