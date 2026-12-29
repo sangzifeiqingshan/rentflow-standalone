@@ -190,7 +190,7 @@ def inspect_unknown(db, account_id, sender, message, raw, message_id):
     if len(parents) != 1 or len({r['thread_key'] for r in rows})!=1:
         return None
     row = rows[0]; parent = canonical(db, row['peer'])
-    recipients = {email.lower() for item in rows for _, email in getaddresses([item['recipients'],item['cc'],item['bcc']])}
+    recipients = {email.lower() for item in rows for _, email in getaddresses([v for v in (item['recipients'],item['cc'],item['bcc']) if v and v.strip()]) if email}
     if sender.lower() in recipients:
         link_actor(db, sender, parent, account_id, row['thread_key'], 'explicit_outbound_recipient')
         return parent

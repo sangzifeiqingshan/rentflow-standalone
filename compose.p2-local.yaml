@@ -43,7 +43,7 @@ services:
     ports: ['127.0.0.1:${P2_API_PORT:-18020}:8000']
     volumes:
       - p2_instance:/app/instance
-      - ./artifacts/p2-testing:/p2-reports
+      - ./artifacts/p2-testing/reports:/p2-reports
     networks: [local_only]
     depends_on:
       init: {condition: service_completed_successfully}
@@ -58,8 +58,8 @@ services:
     image: rentflow-p2-runtime:local
     profiles: [application]
     user: root
-    command: [chown, -R, '10001:10001', /app/instance]
-    volumes: [p2_instance:/app/instance]
+    command: [chown, -R, '10001:10001', /app/instance, /p2-reports]
+    volumes: [p2_instance:/app/instance, './artifacts/p2-testing/reports:/p2-reports']
     networks: [local_only]
   worker:
     image: rentflow-p2-runtime:local

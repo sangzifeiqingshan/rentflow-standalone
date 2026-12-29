@@ -104,7 +104,8 @@ def guard_send(db, job):
         external=job['external_case_id']
         root='case:'+external[9:] if external.startswith('rentflow:') and not external.startswith('rentflow:followup:') else f"mail:{job['account_id']}:{job['external_thread_key']}"
     from email.utils import getaddresses
-    addresses={address.lower() for _,address in getaddresses([job['recipients'],job['cc'] or '',job['bcc'] or '']) if address}
+    groups=[value for value in (job['recipients'],job['cc'],job['bcc']) if value and value.strip()]
+    addresses={address.lower() for _,address in getaddresses(groups) if address}
     for email in addresses:
         guard_conversation(db,job['account_id'],job['external_thread_key'],email,root,office)
         if not job['external_thread_key']:

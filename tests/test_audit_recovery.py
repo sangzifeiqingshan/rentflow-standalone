@@ -200,3 +200,18 @@ def test_oversized_mail_is_quarantined_and_does_not_block_cursor(auto_app,monkey
         assert db.execute("SELECT COUNT(*) n FROM settings WHERE key LIKE 'mail_ingest_issue:%'").fetchone()['n']==1
         cursor=db.execute('SELECT value FROM settings WHERE key=?',(f'imap_cursor:{account["id"]}:{auto_reply._imap_host(runtime,account)}',)).fetchone()['value']
         assert cursor=='5:2'
+
+
+def test_empty_cc_bcc_never_hide_a_stopped_recipient_from_strict_parser(auto_app,monkeypatch):
+    import email.utils
+    from email_system.rental_contacts import suppress
+    from email_system.rental_dispatch import guard_send,SuppressedRentalContact
+    original=email.utils.getaddresses
+    def strict(groups):
+        assert all(value and value.strip() for value in groups),'Empty fields can invalidate the whole address list on Python 3.12'
+        return original(groups)
+    monkeypatch.setattr(email.utils,'getaddresses',strict)
+    with auto_app.state.runtime.context():
+        db=get_db();suppress(db,'contact','blocked@example.com','stop')
+        ident=db.execute("INSERT INTO mail_jobs(account_id,recipients,cc,bcc,subject,body,scheduled_at) VALUES(1,'Blocked <blocked@example.com>','','','s','b','2000-01-01') RETURNING id").fetchone()['id']
+        with pytest.raises(SuppressedRentalContact):guard_send(db,db.execute('SELECT * FROM mail_jobs WHERE id=?',(ident,)).fetchone())
