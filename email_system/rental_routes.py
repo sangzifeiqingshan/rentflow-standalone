@@ -192,12 +192,16 @@ def rental_contacts_page():
     page=max(1,min(request.args.get('page',1,type=int),pages))
     rows=rows[(page-1)*50:page*50]
     if rows:
-        placeholders=','.join('?' for _ in rows)
-        profiles={r['email']:json.loads(r['source_rows_json']) for r in db.execute(
-            'SELECT email,source_rows_json FROM broker_contact_profiles WHERE email IN ('+placeholders+')',
-            [r['email'] for r in rows])}
+        from .broker_directory import source_rows_for
+        typed_profiles=source_rows_for(db,[r['email'] for r in rows])
+        missing=[r['email'] for r in rows if r['email'] not in typed_profiles]
+        profiles={}
+        if missing:
+            placeholders=','.join('?' for _ in missing)
+            profiles={r['email']:json.loads(r['source_rows_json']) for r in db.execute(
+                'SELECT email,source_rows_json FROM broker_contact_profiles WHERE email IN ('+placeholders+')',missing)}
         for row in rows:
-            row['source_rows']=profiles.get(row['email'],[])
+            row['source_rows']=typed_profiles.get(row['email']) or profiles.get(row['email'],[])
             row['aliases']=[r['alias'] for r in db.execute('SELECT alias FROM rental_contact_links WHERE canonical=?',(row['email'],))]
     return render_page('rental_contacts.html',contacts=rows,query=query,page=page,pages=pages,total=total,
         candidates=db.execute("SELECT id,account_id,message_id,sender,canonical,thread_key,subject,preview,status,note,created_at FROM rental_contact_candidates ORDER BY id DESC LIMIT 100").fetchall(),

@@ -102,6 +102,7 @@ def import_business():
         source.row_factory = sqlite3.Row
         profiles = [dict(r) for r in source.execute('SELECT * FROM broker_contacts')]
         raw = defaultdict(list)
+        source_files = {r['source_hash']:r['source_file'] for r in source.execute('SELECT source_hash,source_file FROM broker_import_batches')}
         for r in source.execute('''SELECT e.email,r.source_hash,r.source_sheet,r.source_row,r.raw_json
                 FROM broker_row_emails e JOIN broker_source_rows r USING(source_hash,source_sheet,source_row)
                 WHERE e.exclusion_reason='' '''):
@@ -144,6 +145,8 @@ def import_business():
                     source_rows_json,source_hash) VALUES(?,?,?,?,?,?)''',
                     (email, profile['intake_state'], profile['display_names_json'], profile['companies_json'],
                      json.dumps(rows, ensure_ascii=False), rows[0]['source_hash']))
+            from email_system.broker_directory import synchronize_profiles
+            synchronize_profiles(db, source_files)
             for row in stops:
                 if row['target'] not in raw:
                     continue

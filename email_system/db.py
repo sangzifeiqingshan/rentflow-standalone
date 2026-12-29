@@ -714,6 +714,48 @@ CREATE TABLE IF NOT EXISTS broker_contact_profiles (
     source_hash TEXT NOT NULL,
     imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS broker_directory_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    broker_id TEXT NOT NULL DEFAULT '',
+    full_name TEXT NOT NULL DEFAULT '',
+    company_name TEXT NOT NULL DEFAULT '',
+    job_title TEXT NOT NULL DEFAULT '',
+    office_name TEXT NOT NULL DEFAULT '',
+    office_address TEXT NOT NULL DEFAULT '',
+    city TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT '',
+    postal_code TEXT NOT NULL DEFAULT '',
+    country TEXT NOT NULL DEFAULT '',
+    scope_status TEXT NOT NULL DEFAULT '',
+    business_email TEXT NOT NULL DEFAULT '',
+    mobile_phone TEXT NOT NULL DEFAULT '',
+    office_phone TEXT NOT NULL DEFAULT '',
+    direct_phone TEXT NOT NULL DEFAULT '',
+    unknown_phone TEXT NOT NULL DEFAULT '',
+    license_numbers TEXT NOT NULL DEFAULT '',
+    profile_urls TEXT NOT NULL DEFAULT '',
+    source_codes TEXT NOT NULL DEFAULT '',
+    biography_excerpt TEXT NOT NULL DEFAULT '',
+    last_seen_at TEXT NOT NULL DEFAULT '',
+    source_hash TEXT NOT NULL,
+    source_file TEXT NOT NULL DEFAULT '',
+    source_sheet TEXT NOT NULL,
+    source_row INTEGER NOT NULL CHECK(source_row>0),
+    content_hash TEXT NOT NULL,
+    imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(source_hash,source_sheet,source_row)
+);
+CREATE TABLE IF NOT EXISTS broker_directory_emails (
+    record_id INTEGER NOT NULL REFERENCES broker_directory_records(id) ON DELETE CASCADE,
+    email TEXT NOT NULL REFERENCES broker_contact_profiles(email) ON DELETE CASCADE,
+    PRIMARY KEY(record_id,email)
+);
+CREATE INDEX IF NOT EXISTS idx_broker_directory_email ON broker_directory_emails(email);
+CREATE INDEX IF NOT EXISTS idx_broker_directory_name ON broker_directory_records(full_name);
+CREATE INDEX IF NOT EXISTS idx_broker_directory_company ON broker_directory_records(company_name);
+CREATE INDEX IF NOT EXISTS idx_broker_directory_city_state ON broker_directory_records(city,state);
+CREATE INDEX IF NOT EXISTS idx_broker_directory_scope ON broker_directory_records(scope_status);
+CREATE INDEX IF NOT EXISTS idx_broker_directory_source_id ON broker_directory_records(source_hash,broker_id);
 CREATE TABLE IF NOT EXISTS rental_contact_links (
     alias TEXT PRIMARY KEY,
     canonical TEXT NOT NULL,

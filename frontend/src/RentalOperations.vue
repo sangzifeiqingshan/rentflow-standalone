@@ -32,11 +32,11 @@ const labFields=computed<Field[]>(()=>[hidden('session_id',props.data.result?.se
 </script>
 <template>
  <template v-if="page==='rental_contacts'">
-  <section class="panel"><h2>联系人目录 · {{data.total??0}} 个邮箱</h2><form style="display:flex;gap:12px;max-width:700px" @submit.prevent="searchContacts()"><el-input v-model="contactQuery" placeholder="搜索邮箱、姓名或公司" clearable aria-label="查找联系人"/><el-button native-type="submit" type="primary">查询</el-button></form></section>
+  <section class="panel"><h2>联系人目录 · {{data.total??0}} 个邮箱</h2><form style="display:flex;gap:12px;max-width:700px" @submit.prevent="searchContacts()"><el-input v-model="contactQuery" placeholder="搜索邮箱、姓名、公司、城市、电话或执照号" clearable aria-label="查找联系人"/><el-button native-type="submit" type="primary">查询</el-button></form></section>
   <el-alert title="先登记房东或经纪人邮箱即可，不要求先有地址。明确时区后，系统使用固定发件邮箱联系。" type="info" :closable="false"/>
   <FormPanel title="新增 / 更新联系人" :fields="[f('email','联系邮箱','email','',true),f('label','姓名 / 备注'),f('timezone','联系时区（留空按默认发送时区安排）','text','',!session.autonomous),select('account_id','固定发件邮箱',[{value:'',label:'自动分配一个固定邮箱'},...accounts])]" @submit="emit('submit','/rental-contacts/save',$event)"/>
   <details v-for="c in data.contacts||[]" :key="c.email" class="panel"><summary>{{c.label||c.email}} · {{c.email}} · {{c.timezone||'时区待配置'}} <b v-if="c.suppressed">已停止联系</b> <el-tag v-if="!c.active" type="info">未启用外联</el-tag></summary><p>{{intakeLabels[c.intake_state]||''}}</p><p>关联邮箱：{{c.aliases?.join('、')||'无'}} · 固定发件账号 {{c.owner_account_id||'待分配'}}</p>
-   <details v-for="(source,i) in c.source_rows||[]" :key="i"><summary>来源 {{source.source_sheet}} 第 {{source.source_row}} 行 · {{source.data?.company_name}}</summary><dl class="broker-fields"><template v-for="(value,key) in source.data" :key="key"><dt>{{brokerFieldLabels[String(key)]||key}}</dt><dd>{{value??'—'}}</dd></template></dl></details>
+   <details v-for="(source,i) in c.source_rows||[]" :key="i"><summary>{{source.source_file||'来源'}} · {{source.source_sheet}} 第 {{source.source_row}} 行 · {{source.data?.company_name}}</summary><dl class="broker-fields"><template v-for="(value,key) in source.data" :key="key"><dt>{{brokerFieldLabels[String(key)]||key}}</dt><dd>{{value||'—'}}</dd></template></dl></details>
    <FormPanel :fields="[hidden('email',c.email),f('label','姓名 / 备注','text',c.label),f('timezone','联系人时区','text',c.timezone),select('account_id','固定发件邮箱',[{value:'',label:'保留现有分配'},...accounts],c.owner_account_id||'')]" @submit="emit('submit','/rental-contacts/save',$event)"/>
   </details>
   <PagePager :page="data.page||1" :total="data.total||0" @change="searchContacts"/>

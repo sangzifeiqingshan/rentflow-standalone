@@ -52,7 +52,18 @@ def contacted(db):
 
 def directory(db, query='', state=''):
     query = query.strip().casefold()
-    return [r for r in contacts(db) if (not query or query in ' '.join(
+    from .broker_directory import search_emails
+    from .rental_contacts import normalize
+    exact_email = ''
+    try:
+        if query: exact_email = normalize(query)
+    except ValueError:
+        pass
+    rows = contacts(db)
+    if exact_email:
+        return [r for r in rows if r['email'] == exact_email and (not state or r['intake_state'] == state)]
+    source_matches = search_emails(db,query) if query else set()
+    return [r for r in rows if (not query or r['email'] in source_matches or query in ' '.join(
         [r['email'], r['label'] or '', *r['names'], *r['companies']]).casefold())
         and (not state or r['intake_state'] == state)]
 
