@@ -21,10 +21,11 @@ watch(()=>props.data.query,v=>query.value=v||'',{immediate:true})
 watch(()=>props.data.metric,()=>selected.value=null)
 const contact=computed(()=>['pending','contacted'].includes(props.data.metric))
 const columns=computed(()=>{
+ if(props.data.columns)return props.data.columns
  const fields=contact.value?'email:联系邮箱,names:姓名,companies:公司,label:备注,timezone:时区,sent_count:成功发信数,last_sent_at:最近发信（UTC）':props.data.metric==='replies'?'id:ID,review_label:邮件判定,business_category_label:业务分类,sender:联系人,account_email:我方邮箱,subject:主题,processing_label:自动处理进度,received_at:收件时间（UTC）':'id:ID,recipients:收件人,account_email:发件邮箱,subject:主题,status:状态,attempts:尝试次数,sent_at:成功时间（UTC）,error_message:说明'
  return fields.split(',').map(v=>{const [key,label]=v.split(':');return {key,label}})
 })
-function search(page=1){router.push({path:props.data.metric==='replies'?route.path:'/overview/'+props.data.metric,query:{q:query.value||undefined,view:props.data.view,page}})}
+function search(page=1){router.push({path:props.data.metric==='replies'?route.path:'/overview/'+props.data.metric,query:{...route.query,q:query.value||undefined,view:props.data.view,date:props.data.date||undefined,page}})}
 </script>
 <template>
  <div class="back-link"><RouterLink to="/">← 返回概览</RouterLink></div>
@@ -33,12 +34,13 @@ function search(page=1){router.push({path:props.data.metric==='replies'?route.pa
  </div>
  <p v-if="data.metric==='replies'"><el-button text type="primary" @click="choose('pending')">待整理业务邮件 {{data.review_counts?.pending||0}} 封（暂不算无效）</el-button> · <RouterLink to="/inbox/follow-up?view=contacts">按联系人查看往来与流程</RouterLink></p>
  <p v-if="data.metric==='replies'&&data.business_category_counts" class="muted">业务分类：<template v-for="(label,key) in data.business_category_labels" :key="key"><span>{{label}} {{data.business_category_counts[key]||0}} 封 · </span></template>可用信息数为有业务正文的来信数，不是合格房源数。</p>
- <section class="panel"><h2>{{data.label}} <span class="overview-total">{{data.total??0}}</span></h2><p>{{data.definition}}</p>
+ <section class="panel"><h2>{{data.label}} <span class="overview-total">{{data.total??0}} {{data.unit||''}}</span></h2><p v-if="data.date">加州日期：{{data.date}} · America/Los_Angeles</p><p>{{data.definition}}</p>
   <RouterLink v-if="data.metric==='records'" to="/overview/cancelled">查看已取消历史任务（不会发送）</RouterLink>
   <form class="overview-search" @submit.prevent="search()"><el-input v-model="query" placeholder="搜索邮箱、发件人或主题" clearable aria-label="搜索明细"/><el-button native-type="submit" type="primary">查询</el-button></form>
  </section>
- <DataTable :rows="(data.rows||[]).map((r:any)=>({...r,_key:r.email||r.id}))" :columns="columns"><template #actions="{row}">
-  <RouterLink v-if="contact" :to="{path:'/rental-contacts',query:{q:row.email}}">联系人资料</RouterLink>
+ <DataTable :rows="(data.rows||[]).map((r:any)=>({...r,_key:r.email||String(r.source_type||'')+r.id}))" :columns="columns"><template #actions="{row}">
+  <RouterLink v-if="row.detail_href" :to="row.detail_href">查看详情</RouterLink>
+  <RouterLink v-else-if="contact" :to="{path:'/rental-contacts',query:{q:row.email}}">联系人资料</RouterLink>
  <RouterLink v-else-if="data.metric==='replies'" :to="'/inbox/replies/'+row.id">查看详情</RouterLink><el-button v-else text type="primary" @click="openDetail(row)">查看详情</el-button>
  </template></DataTable>
  <PagePager :page="data.page||1" :total="data.total||0" @change="search"/>

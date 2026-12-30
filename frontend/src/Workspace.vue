@@ -16,6 +16,7 @@ import AutonomousOperations from './AutonomousOperations.vue'
 import WorkspaceTabs from './WorkspaceTabs.vue'
 import PagePager from './PagePager.vue'
 import OverviewDetail from './OverviewDetail.vue'
+import DashboardOverview from './DashboardOverview.vue'
 import OperationLogs from './OperationLogs.vue'
 import CompanyKnowledge from './CompanyKnowledge.vue'
 import ReplyDetail from './ReplyDetail.vue'
@@ -92,16 +93,7 @@ onBeforeUnmount(()=>{clearInterval(timer);controller?.abort()})
 <section class="page-content" :class="['page-'+page,{pending:busy}]">
 <WorkspaceTabs/>
 <FormPanel v-if="page==='login'||page==='setup'" :key="page" :fields="page==='login'?[field('password','管理员密码','password','',true)]:[field('password','管理员密码（至少8位）','password','',true),field('confirm','确认密码','password','',true)]" :submit="page==='login'?'登录':'初始化'" @submit="submit(route.path,$event)"/>
-<template v-if="page==='dashboard'">
- <div class="overview-grid"><RouterLink v-for="card in d.overview_cards||[]" :key="card.key" :to="card.href" class="overview-card" :class="'overview-'+card.key"><span class="overview-card-heading">{{card.label}}<span aria-hidden="true">↗</span></span><strong>{{Number(card.count||0).toLocaleString()}}</strong><small>{{card.description}}</small><span class="overview-card-link">查看详情 →</span></RouterLink></div>
- <div v-if="d.daily_outreach?.enabled" class="panel"><h2>今日首询（加州 {{d.daily_outreach.local_day}}）</h2><p>已提交服务器 {{d.daily_outreach.sent}} / {{d.daily_outreach.total_limit}} 封 · 在途预留 {{d.daily_outreach.reserved}} · 待确认 {{d.daily_outreach.uncertain}}</p><p>同一收件邮箱每天最多一封；每个发件账号每天最多 {{d.daily_outreach.per_account_limit}} 封主动联系，正常自动回复另计。<RouterLink to="/operation-logs">查看发送与暂停日志 →</RouterLink></p></div>
- <div v-if="d.launch_campaign" class="panel"><h2>交叉发送任务总额度 · {{d.launch_campaign.max_openings}} 封</h2><p>计划起始日 {{d.launch_campaign.local_date}} · 此处为跨日累计任务额度，不是今日发送量</p><p>本轮总额 {{d.launch_campaign.reserved}} / {{d.launch_campaign.max_openings}} · 实际待发 {{d.launch_campaign.queued}} · 发送成功 {{d.launch_campaign.sent}} · 失败 {{d.launch_campaign.failed}} · 投递待核对 {{d.launch_campaign.unknown}}</p><p>状态：{{({scheduled:'等待加州工作时段',running:'执行中',paused:'异常自动暂停',expired:'本轮工作日已结束'} as Record<string,string>)[d.launch_campaign.status]||d.launch_campaign.status}}</p><p v-if="d.launch_campaign.pause_reason" class="error">{{d.launch_campaign.pause_reason}}</p><small>重试沿用原额度；后续自动回复单独统计。工作时段内执行，正常协商回复另计。</small></div>
- <div class="panel"><p>定时发送：{{d.scheduled_enabled?'开启':'暂停'}} · 自动回复：{{d.auto_reply_enabled?'开启':'暂停'}}</p><p>固定发送时间：美国加州周一至周五08:00–18:00，自动处理夏令时。每个收件邮箱每个加州自然日最多一封主动首询，后续日期继续交叉发送，不再无回复催发；新来信在工作时段尽快回复，时段外等待下一个加州工作日08:00。</p>
- <el-button @click="action('/scheduled-inquiries/toggle',{enabled:d.scheduled_enabled?'0':'1'},'确认更改自动发送开关？开启后后台可能创建发送任务。')">{{d.scheduled_enabled?'暂停':'开启'}}定时发送</el-button>
- <el-button @click="action('/auto-reply/toggle',{enabled:d.auto_reply_enabled?'0':'1'},'确认更改自动回复开关？')">{{d.auto_reply_enabled?'暂停':'开启'}}自动回复</el-button>
-</div>
- <DataTable :rows="d.jobs||[]" :columns="cols('id:ID,recipients:收件人,subject:主题,status:状态,scheduled_at:计划时间（UTC）')"/>
-</template>
+<DashboardOverview v-if="page==='dashboard'" :data="{...d,busy}" @action="action"/>
 <OperationLogs v-if="page==='operation_logs'" :data="d"/>
 <ReplyDetail v-if="page==='reply_detail'" :data="d" @action="action"/>
 <CallRequests v-if="page==='call_requests'" :data="d" @submit="submit"/>
