@@ -286,13 +286,16 @@ def _rentflow_reply(app, db, account_id, thread_key, message_id, question):
         (account_id, thread_key),
     ).fetchone()
     prior = db.execute(
-        """SELECT question,reply_body FROM auto_reply_messages WHERE account_id=? AND thread_key=?
-           AND status='replied' ORDER BY id DESC LIMIT 20""", (account_id, thread_key),
+        """SELECT question,reply_body,status FROM auto_reply_messages WHERE account_id=? AND thread_key=?
+           AND status IN ('replied','uncertain') ORDER BY id DESC LIMIT 20""", (account_id, thread_key),
     ).fetchall()
-    history = [{"speaker": "assistant", "text": (original["body"] or original["subject"])[:12000]}] if original else []
+    history = [{"speaker": "assistant", "text": (original["body"] or original["subject"])[:12000], "delivered": True}] if original else []
     for turn in reversed(prior):
-        history.extend(({"speaker": "customer", "text": turn["question"]},
-                        {"speaker": "assistant", "text": turn["reply_body"]}))
+        # Unknown delivery stays traceable as context but is never marked delivered.
+        delivered = turn["status"] == "replied"
+        history.append({"speaker": "customer", "text": turn["question"], "delivered": True})
+        if turn["reply_body"]:
+            history.append({"speaker": "assistant", "text": turn["reply_body"], "delivered": delivered})
     conversation = f"mail:{account_id}:{thread_key}"
     record = property_from_snapshot(original["knowledge_snapshot"]) if original else {}
     property_id = str(record.get("code") or record.get("id") or conversation)

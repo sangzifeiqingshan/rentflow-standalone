@@ -115,7 +115,14 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
         raise RuntimeError('请配置 LLM_API_KEY 后使用租赁条件识别；不会自动发信或付款')
     # Mail adapters supply only successfully submitted replies. A generated draft
     # saved before an SMTP failure must never establish the meaning of "Yes".
+    # Replies whose delivery is unknown stay visible as context but are never
+    # treated as delivered history for bare-answer targeting.
     actual_history = history[-24:]
+    delivered_assistant = [item for item in actual_history
+                           if item.get('speaker') == 'assistant' and item.get('delivered', True)]
+    prior_assistant = [{'text': str(item.get('text', ''))[:4000],
+                        'delivered': bool(item.get('delivered', True))}
+                       for item in actual_history if item.get('speaker') == 'assistant'][-6:]
     from .mail_content import current_business_text
     sources = {'current': current_business_text(content[:50000])}
     for index, item in enumerate(actual_history):
@@ -131,8 +138,7 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
         resources=json.loads(resource_row['result_json'])
         for index,source in enumerate(resources.get('sources',[])[:8]):
             sources[f'link_{index}']=source['text'][:24000]
-    last_question = next((item.get('text', '') for item in reversed(actual_history)
-                          if item.get('speaker') == 'assistant'), '')
+    last_question = next((item.get('text', '') for item in reversed(delivered_assistant)), '')
     saved_draft = next((item.get('text', '') for item in reversed(state.get('history', []))
                         if item.get('speaker') == 'assistant'), '')
     if last_question and last_question!=saved_draft:
@@ -141,15 +147,17 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
             office_id=returned['conversation_key'].split('#office:',1)[1] if '#office:' in returned['conversation_key'] else 'base'
             state['last_question_targets']=[{'office_id':office_id,'field':f} for f in json.loads(returned['payload_json'])['fields']]
             saved_draft=last_question
-    if not last_question or last_question != saved_draft:
+    question_confirmed = bool(last_question and last_question == saved_draft)
+    if not question_confirmed:
         state['last_asked_fields'] = []
         state['last_negotiation_fields'] = []
+        state['last_question_targets'] = []
     from .rental_preferences import reply_preferences
     scoped_preferences=reply_preferences(db,conversation_key,pin=True)
     db.commit()
     client = OpenAICompatibleClient(app.config['LLM_BASE_URL'], app.config['LLM_API_KEY'],
         app.config['LLM_MODEL'], timeout=app.config['LLM_TIMEOUT'], connect_retries=app.config['LLM_RETRIES'])
-    messages=extraction_messages(state, sources, last_question)
+    messages=extraction_messages(state, sources, last_question, prior_assistant=prior_assistant)
     messages[0]['content'] += DIALOGUE_EXTENSION
     from .rental_materials import EXTRACTION_EXTENSION
     messages[0]['content'] += EXTRACTION_EXTENSION
@@ -160,7 +168,7 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
     protected={r['conversation_key'].split('#office:',1)[1] if '#office:' in r['conversation_key'] else 'base' for r in controlled}
     protected|={k.split('#office:',1)[1] if '#office:' in k else 'base' for k in office_stops}
     state, office_results, output = process_turn(state,raw,sources,str(message_key),property_id,last_question,
-                                                bool(last_question and last_question==saved_draft),protected,
+                                                question_confirmed,protected,
                                                 preferences=scoped_preferences)
     application_documents=[]
     from .rental_autonomy import enabled as autonomous

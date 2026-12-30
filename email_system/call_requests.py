@@ -20,7 +20,12 @@ CREATE TABLE IF NOT EXISTS rental_call_requests (
 def requested(body):
     from .mail_content import current_business_text
     text=current_business_text(body)
-    return bool(re.search(r'(?i)(?:please|could you|can you|would you|give me|give us).{0,35}(?:\bcall\b|\bphone\b)|(?:call|phone) (?:me|us|tomorrow)|(?:contact|name).{0,18}(?:number|phone)|give.{0,15}a call|电话|通话',text))
+    return bool(re.search(
+        r'(?i)(?:(?:please|could you|can you|would you|give me|give us|let\'s)\b[^.\n]{0,40}(?:\bcall\b|\bphone\b)'
+        r'|\bcall (?:me|us)\b|\bphone (?:me|us)\b'
+        r'|(?:reach|contact) me (?:by phone|at \+?\d)'
+        r'|my (?:phone|cell|mobile|number) is'
+        r'|电话联系|给我(?:打)?电话|通话)', text))
 
 
 def capture(db,account_id,message_id,thread_key,recipient,body):
