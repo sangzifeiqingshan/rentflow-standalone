@@ -213,6 +213,7 @@ CREATE TABLE IF NOT EXISTS mail_jobs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_due ON mail_jobs(status, scheduled_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_account_due ON mail_jobs(account_id,status,scheduled_at);
 CREATE TABLE IF NOT EXISTS rental_launch_campaigns (
     id TEXT PRIMARY KEY,
     local_date TEXT NOT NULL,
@@ -236,7 +237,7 @@ CREATE TABLE IF NOT EXISTS rental_launch_openings (
     last_status TEXT NOT NULL DEFAULT 'queued',
     last_error TEXT NOT NULL DEFAULT '',
     last_attempt INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY(campaign_id,recipient)
+    PRIMARY KEY(campaign_id,recipient,account_id)
 );
 CREATE INDEX IF NOT EXISTS idx_launch_job ON rental_launch_openings(job_id);
 CREATE TABLE IF NOT EXISTS rental_launch_events (
@@ -366,9 +367,22 @@ CREATE TABLE IF NOT EXISTS outreach_deliveries (
     job_id BIGINT NOT NULL,
     recipient TEXT NOT NULL,
     state TEXT NOT NULL,
+    sender_identity TEXT NOT NULL DEFAULT '',
     PRIMARY KEY(job_id, recipient)
 );
 CREATE INDEX IF NOT EXISTS idx_outreach_recipient ON outreach_deliveries(recipient,state);
+
+CREATE TABLE IF NOT EXISTS outreach_daily_limits (
+    local_day TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    job_id BIGINT NOT NULL,
+    account_id BIGINT NOT NULL,
+    state TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(local_day,recipient)
+);
+CREATE INDEX IF NOT EXISTS idx_outreach_daily_account ON outreach_daily_limits(local_day,account_id,state);
+CREATE INDEX IF NOT EXISTS idx_jobs_recipient_status ON mail_jobs(LOWER(recipients),status);
 
 CREATE TABLE IF NOT EXISTS knowledge_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -488,6 +502,14 @@ CREATE TABLE IF NOT EXISTS auto_reply_threads (
 );
 
 CREATE INDEX IF NOT EXISTS idx_auto_reply_thread ON auto_reply_messages(account_id, thread_key);
+
+CREATE TABLE IF NOT EXISTS reply_detail_cache (
+    reply_id BIGINT PRIMARY KEY REFERENCES auto_reply_messages(id) ON DELETE CASCADE,
+    body TEXT NOT NULL,
+    message_uid BIGINT,
+    uid_validity BIGINT,
+    fetched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 
 CREATE TABLE IF NOT EXISTS external_inbound (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -887,6 +909,7 @@ CREATE TABLE IF NOT EXISTS rental_tasks (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_rental_tasks_due ON rental_tasks(status,due_at);
+CREATE INDEX IF NOT EXISTS idx_rental_tasks_job ON rental_tasks(job_id);
 CREATE TABLE IF NOT EXISTS rental_materials (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     case_id INTEGER NOT NULL REFERENCES rental_application_cases(id),
@@ -921,6 +944,78 @@ CREATE TABLE IF NOT EXISTS rental_lab_sessions (
 
 from .landlord_knowledge import ARCHIVE_SCHEMA
 SCHEMA += ARCHIVE_SCHEMA
+
+
+def _primary_key_columns(database, table, postgres):
+    if postgres:
+        rows = database.execute(
+            """SELECT kcu.column_name AS name
+               FROM information_schema.table_constraints tc
+               JOIN information_schema.key_column_usage kcu
+                 ON kcu.constraint_name=tc.constraint_name AND kcu.table_schema=tc.table_schema
+               WHERE tc.table_schema=current_schema() AND tc.table_name=?
+                 AND tc.constraint_type='PRIMARY KEY'
+               ORDER BY kcu.ordinal_position""", (table,),
+        ).fetchall()
+        return [row["name"] for row in rows]
+    rows = database.execute(f"PRAGMA table_info({table})").fetchall()
+    return [row["name"] for row in sorted((row for row in rows if row["pk"]), key=lambda row: row["pk"])]
+
+
+def _migrate_cross_send_schema(database, columns_for, postgres):
+    """Idempotently allow 10 distinct senders per recipient and track sender identity."""
+    delivery_columns = columns_for("outreach_deliveries")
+    if "sender_identity" not in delivery_columns:
+        database.execute("ALTER TABLE outreach_deliveries ADD COLUMN sender_identity TEXT NOT NULL DEFAULT ''")
+    database.execute(
+        "CREATE INDEX IF NOT EXISTS idx_outreach_recipient_sender ON outreach_deliveries(recipient,sender_identity,state)")
+    database.execute("CREATE INDEX IF NOT EXISTS idx_jobs_account_due ON mail_jobs(account_id,status,scheduled_at)")
+    database.execute("CREATE INDEX IF NOT EXISTS idx_rental_tasks_job ON rental_tasks(job_id)")
+    database.execute(
+        """UPDATE outreach_deliveries
+           SET sender_identity = COALESCE(
+               (SELECT LOWER(a.email_address) FROM mail_jobs j JOIN mail_accounts a ON a.id=j.account_id
+                WHERE j.id=outreach_deliveries.job_id),
+               (SELECT 'account:' || CAST(j.account_id AS TEXT) FROM mail_jobs j
+                WHERE j.id=outreach_deliveries.job_id),
+               '')
+           WHERE sender_identity=''"""
+    )
+    target = ["campaign_id", "recipient", "account_id"]
+    if _primary_key_columns(database, "rental_launch_openings", postgres) == target:
+        return
+    if postgres:
+        constraint = database.execute(
+            """SELECT tc.constraint_name AS name
+               FROM information_schema.table_constraints tc
+               WHERE tc.table_schema=current_schema() AND tc.table_name='rental_launch_openings'
+                 AND tc.constraint_type='PRIMARY KEY' LIMIT 1"""
+        ).fetchone()
+        if constraint:
+            database.execute(f'ALTER TABLE rental_launch_openings DROP CONSTRAINT "{constraint["name"]}"')
+        database.execute("ALTER TABLE rental_launch_openings ADD PRIMARY KEY (campaign_id,recipient,account_id)")
+        return
+    database.execute(
+        """CREATE TABLE rental_launch_openings_new (
+            campaign_id TEXT NOT NULL REFERENCES rental_launch_campaigns(id),
+            recipient TEXT NOT NULL,
+            account_id INTEGER NOT NULL,
+            job_id INTEGER UNIQUE REFERENCES mail_jobs(id) ON DELETE SET NULL,
+            last_status TEXT NOT NULL DEFAULT 'queued',
+            last_error TEXT NOT NULL DEFAULT '',
+            last_attempt INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(campaign_id,recipient,account_id)
+        )"""
+    )
+    database.execute(
+        """INSERT INTO rental_launch_openings_new
+           (campaign_id,recipient,account_id,job_id,last_status,last_error,last_attempt)
+           SELECT campaign_id,recipient,account_id,job_id,last_status,last_error,last_attempt
+           FROM rental_launch_openings"""
+    )
+    database.execute("DROP TABLE rental_launch_openings")
+    database.execute("ALTER TABLE rental_launch_openings_new RENAME TO rental_launch_openings")
+    database.execute("CREATE INDEX IF NOT EXISTS idx_launch_job ON rental_launch_openings(job_id)")
 
 
 def get_db():
@@ -973,6 +1068,7 @@ def init_db():
     else:
         def columns_for(table):
             return {row["name"] for row in database.execute(f"PRAGMA table_info({table})")}
+    _migrate_cross_send_schema(database, columns_for, _is_postgres(current_runtime))
     for table, fields in {
         "auto_reply_poll_state": ("last_error_at",),
         "mail_jobs": ("outbound_id", "failed_at", "external_case_id", "external_thread_key", "reply_to_id", "references_header", "delivery_stage"),

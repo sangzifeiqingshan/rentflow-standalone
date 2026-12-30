@@ -310,6 +310,7 @@ def dashboard():
     database = get_db()
     from .overview import cards
     from .launch_campaign import summary as campaign_summary
+    from .daily_outreach import summary as daily_summary
     counts = {
         row["status"]: row["count"]
         for row in database.execute(
@@ -319,7 +320,7 @@ def dashboard():
     accounts = database.execute("SELECT * FROM mail_accounts ORDER BY id DESC").fetchall()
     jobs = database.execute(
         """SELECT j.*, a.label AS account_label FROM mail_jobs j
-           JOIN mail_accounts a ON a.id=j.account_id ORDER BY j.id DESC LIMIT 12"""
+           JOIN mail_accounts a ON a.id=j.account_id WHERE j.status<>'cancelled' ORDER BY j.id DESC LIMIT 12"""
     ).fetchall()
     knowledge_count = database.execute("SELECT COUNT(*) AS count FROM knowledge_records").fetchone()["count"]
     auto_reply_count = database.execute("SELECT COUNT(*) AS count FROM auto_reply_messages WHERE status='replied'").fetchone()["count"]
@@ -332,13 +333,34 @@ def dashboard():
     work_start, work_end = working_hours_config(current_runtime.config)
     return render_template("dashboard.html", counts=counts, accounts=accounts, jobs=jobs,
                            overview_cards=cards(database),
-                           launch_campaign=campaign_summary(database),send_timezone=current_runtime.config.get('RENTAL_SEND_TIMEZONE',''),
+                           launch_campaign=campaign_summary(database),daily_outreach=daily_summary(database),send_timezone=current_runtime.config.get('RENTAL_SEND_TIMEZONE',''),
                            knowledge_count=knowledge_count, auto_reply_enabled=auto_reply_enabled,
                            auto_reply_count=auto_reply_count,
                            work_hours_enabled=work_hours_enabled,
                            work_hours_start=work_start, work_hours_end=work_end,
                            scheduled_enabled=scheduled_enabled, scheduled_account=scheduled_account,
                            scheduled_sender=scheduled_sender)
+
+
+@router.get('/operation-logs')
+@http_endpoint
+@login_required
+def operation_logs_page():
+    from .operation_logs import page
+    from .daily_outreach import summary
+    from .launch_campaign import current
+    db=get_db()
+    return render_template('operation_logs.html',**page(db,request.args.get('page',1,type=int),request.args.get('category','all')),daily=summary(db),campaign=current(db))
+
+
+@router.get('/overview/replies/{reply_id:int}/detail')
+@http_endpoint
+@login_required
+def overview_reply_detail(reply_id):
+    from .reply_details import read_detail
+    try:result=read_detail(current_runtime._get_current_object(),reply_id)
+    except LookupError:abort(404)
+    return jsonify(result),200,{'Cache-Control':'no-store'}
 
 
 @router.get('/overview/{metric}')
@@ -396,6 +418,10 @@ def scheduled_inquiries_toggle():
 @login_required
 def work_hours_toggle():
     """保存前端"按收件人工作时间发送"开关状态。"""
+    from .contact_timezone import fixed_california_hours
+    if fixed_california_hours(current_runtime.config):
+        flash('发送时间固定为加州工作日08:00–18:00，不支持关闭。','info')
+        return redirect(url_for('main.dashboard'))
     enabled = "1" if request.form.get("enabled") == "1" else "0"
     database = get_db()
     database.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('work_hours_send_enabled', ?)", (enabled,))
@@ -619,7 +645,7 @@ def inbox_export_start():
 def inbox_follow_up():
     """Show extraction results only for account/contact pairs with received replies."""
     database = get_db()
-    contacts = [contact for contact in follow_up_contacts(database) if contact["state"] == "replied"]
+    contacts = [contact for contact in follow_up_contacts(database, received_only=True) if contact["state"] == "replied"]
     counts = {state: sum(c["state"] == state for c in contacts) for state in ("replied", "waiting", "unsent")}
     counts["useful"] = sum(c["information_state"] == "yes" for c in contacts)
     chosen = request.args.get("account_id", type=int)
@@ -685,7 +711,7 @@ def rental_application_claim(case_id):
 def inbox_follow_up_detail(account_id, peer):
     """Read the stored contact dashboard without polling or model calls."""
     database = get_db()
-    contact = next((c for c in follow_up_contacts(database)
+    contact = next((c for c in follow_up_contacts(database, received_only=True)
                     if c['account_id'] == account_id and c['peer'] == peer.casefold()
                     and c['state'] == 'replied'), None)
     if contact is None:

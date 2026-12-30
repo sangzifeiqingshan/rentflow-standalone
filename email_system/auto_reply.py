@@ -35,6 +35,20 @@ class RentFlowHandoff(Exception):
     """Pause automatic delivery when RentFlow hands the conversation over."""
 
 
+class ReplyOutsideHours(Exception):
+    def __init__(self,due):self.due=due
+
+
+def reply_window_due(app,now=None):
+    from .contact_timezone import fixed_california_hours,working_hours_config,is_within_working_hours,next_working_window
+    fixed=fixed_california_hours(app.config)
+    zone='America/Los_Angeles' if fixed else app.config.get('RENTAL_SEND_TIMEZONE','')
+    if not zone or not (fixed or app.config.get('MAIL_WORK_HOURS_ENABLED')):return None
+    start,end=working_hours_config(app.config);instant=now or datetime.now(timezone.utc)
+    if not is_within_working_hours(zone,instant,start,end,weekdays_only=True):
+        return next_working_window(zone,instant,start,end,weekdays_only=True)
+
+
 RESUMED_REPLY = "会话已恢复，继续处理未回复邮件"
 
 
@@ -537,14 +551,10 @@ def _handle_message(app, account, raw, message_id):
                    WHERE account_id=? AND message_id=?""", args,
             )
             return int(saved_inbound)
-        unified_zone=app.config.get('RENTAL_SEND_TIMEZONE','')
-        if unified_zone and app.config.get('MAIL_WORK_HOURS_ENABLED'):
-            from .contact_timezone import next_working_window,is_within_working_hours,working_hours_config
-            start,end=working_hours_config(app.config);instant=datetime.now(timezone.utc)
-            if not is_within_working_hours(unified_zone,instant,start,end,weekdays_only=True):
-                due=next_working_window(unified_zone,instant,start,end,weekdays_only=True)
-                db.execute("UPDATE auto_reply_messages SET status='retrying',error_message='等待统一加州工作时段',next_retry_at=? WHERE account_id=? AND message_id=?",(due.strftime('%Y-%m-%d %H:%M:%S'),*args))
-                return int(saved_inbound)
+        due=reply_window_due(app)
+        if due:
+            db.execute("UPDATE auto_reply_messages SET status='retrying',error_message='等待下一个加州工作时段',next_retry_at=? WHERE account_id=? AND message_id=?",(due.strftime('%Y-%m-%d %H:%M:%S'),*args))
+            return int(saved_inbound)
         owner = "reply-" + message_id + ':' + secrets.token_hex(12)
         destination = recipient_key(sender)
         if not reserve(db, aid, owner, destination, is_reply=True):
@@ -644,6 +654,8 @@ def _handle_message(app, account, raw, message_id):
                 from .rental_dispatch import guard_conversation
                 guard_conversation(db,aid,key,sender,root_key)
             db.commit()
+            due=reply_window_due(app)
+            if due:raise ReplyOutsideHours(due)
             claim=db.execute("""UPDATE auto_reply_messages SET delivery_stage='submitting' WHERE account_id=? AND message_id=? AND status='processing'
                 AND EXISTS (SELECT 1 FROM send_limits WHERE account_id=? AND owner=?)""",(*args,aid,owner))
             db.commit()
@@ -674,6 +686,9 @@ def _handle_message(app, account, raw, message_id):
             next_at = (datetime.now(timezone.utc) + timedelta(seconds=30)).strftime("%Y-%m-%d %H:%M:%S")
         else:
             db.commit()
+    except ReplyOutsideHours as exc:
+        db.rollback()
+        status,error,next_at='retrying','等待下一个加州工作时段',exc.due.strftime('%Y-%m-%d %H:%M:%S')
     except RentFlowHandoff as exc:
         status, error = "handoff", str(exc)[:400]
     except DeliveryUncertain as exc:

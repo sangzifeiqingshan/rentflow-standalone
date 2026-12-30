@@ -188,8 +188,14 @@ def timezone_preview(estimate):
     return "地址时区未识别"
 
 
+def fixed_california_hours(config):
+    """The live bounded deployment has no operator time-window bypass."""
+    return bool(config.get('RENTAL_LAUNCH_REQUIRED')) and not config.get('MAIL_TEST_MODE',False)
+
+
 def working_hours_config(config):
     """Read the working-hour window from app config (local wall-clock time)."""
+    if fixed_california_hours(config):return 8,18
     start = config.get("MAIL_WORK_START_HOUR", 8)
     end = config.get("MAIL_WORK_END_HOUR", 18)
     try:

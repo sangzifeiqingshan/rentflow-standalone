@@ -9,7 +9,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import make_msgid
-from .limits import finish, recipient_key, reserve
+from .limits import account_blocked, finish, recipient_key, reserve
 
 from .contact_timezone import (estimate_contact_timezone, is_within_working_hours, next_working_window,
                                working_hours_config)
@@ -52,6 +52,8 @@ def utc_now_text():
 def merge_work_clock(job, now=None):
     """True when the recipient's local time (from the listing address) is inside working hours."""
     config = current_work_config()
+    from .contact_timezone import fixed_california_hours
+    fixed=fixed_california_hours(config)
     automatic = ("scheduled_inquiry" in job.keys() and bool(job["scheduled_inquiry"])) or ("external_case_id" in job.keys() and job["external_case_id"].startswith("rentflow:followup:"))
     if not automatic and not work_hours_enabled(config):
         return True
@@ -59,12 +61,14 @@ def merge_work_clock(job, now=None):
     if not zone:
         return not automatic
     start, end = working_hours_config(config)
-    return (not automatic or start < end) and is_within_working_hours(zone, now, start, end, weekdays_only=automatic)
+    return (not automatic or start < end) and is_within_working_hours(zone, now, start, end, weekdays_only=automatic or fixed)
 
 
 def work_hours_enabled(config=None):
     """数据库设置优先（前端开关），没有设置时回落到环境变量配置。"""
     from .runtime import current_runtime
+    from .contact_timezone import fixed_california_hours
+    if fixed_california_hours(config if config is not None else current_work_config()):return True
 
     try:
         database = get_db()
@@ -88,6 +92,8 @@ def current_work_config():
 
 def job_timezone(job):
     """读取任务快照里的收件人时区（按房源地址估算）。"""
+    from .contact_timezone import fixed_california_hours
+    if fixed_california_hours(current_work_config()):return 'America/Los_Angeles'
     override=current_work_config().get('RENTAL_SEND_TIMEZONE','')
     if override:return override
     try:
@@ -141,15 +147,18 @@ def claim_one_job(database):
                 # 1) 先领自己名下的任务（沿用原有按账号的顺序与限额）
                 for candidate in candidates:
                     account_id = candidate["account_id"]
+                    blocked, reply_only = account_blocked(database, account_id)
+                    if blocked:
+                        continue
+                    reply_filter = "AND external_thread_key<>''" if reply_only else ""
                     rows = database.execute(
                         f"""SELECT * FROM mail_jobs WHERE account_id=?
                         AND status='queued' AND scheduled_at<=? AND {_ACTIVE_JOB} AND account_pool=0
+                        {reply_filter}
                         ORDER BY scheduled_at,id""",
                         (account_id, now),
                     )
                     for row in rows:
-                        if not outreach_eligible(database, row):
-                            continue
                         if not merge_work_clock(row, clock):
                             if row["scheduled_inquiry"] and (zone := job_timezone(row)):
                                 start, end = working_hours_config(current_work_config())
@@ -157,6 +166,8 @@ def claim_one_job(database):
                                 if when > clock:
                                     database.execute("UPDATE mail_jobs SET scheduled_at=? WHERE id=?",
                                                      (when.strftime("%Y-%m-%d %H:%M:%S"), row["id"]))
+                            continue
+                        if not outreach_eligible(database, row):
                             continue
                         if reserve(database, account_id, f"job-{row['id']}",
                                    recipient_key(row["recipients"], row["cc"], row["bcc"]),
@@ -354,6 +365,10 @@ def process_one(app):
                 job=dict(job,body=strip_human_handoff_promises(job['body']))
             # 在 SMTP 提交前先持久化 Message-ID；若进程在提交后崩溃，
             # 运维可据此核对投递结果，且超时任务不会被误判为可安全重发。
+            from .contact_timezone import fixed_california_hours
+            if fixed_california_hours(app.config) and not merge_work_clock(job):
+                from .launch_campaign import CampaignHold
+                raise CampaignHold('等待下一个加州工作时段')
             claim = database.execute(
                     "UPDATE mail_jobs SET outbound_id=?,subject=?,body=?,delivery_stage='submitting' WHERE id=? AND status='sending' AND started_at=?",
                 (job["outbound_id"], job["subject"], job["body"], job["id"],job['started_at']),

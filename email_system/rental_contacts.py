@@ -85,17 +85,17 @@ def owner_for(db, email, account_ids):
     if not account_ids:
         raise ValueError('没有可用发件邮箱')
     row = db.execute('SELECT owner_account_id FROM rental_contacts WHERE email=?', (email,)).fetchone()
-    if row and row['owner_account_id']:
-        if row['owner_account_id'] not in account_ids:
-            raise ValueError('该联系人的固定发件邮箱当前不可用')
+    if row and row['owner_account_id'] in account_ids:
         return row['owner_account_id']
     previous=db.execute("SELECT account_id FROM mail_jobs WHERE LOWER(recipients)=? AND status IN ('queued','sending','sent') ORDER BY id LIMIT 1",(email,)).fetchone()
-    if previous and previous['account_id'] not in account_ids:
-        raise ValueError('请使用该联系人历史往来的发件邮箱')
-    account = previous['account_id'] if previous else account_ids[int(hashlib.sha256(email.encode()).hexdigest()[:8], 16) % len(account_ids)]
-    db.execute("INSERT INTO rental_contacts(email,owner_account_id,source) VALUES(?,?,'existing_contact') "
-               'ON CONFLICT(email) DO UPDATE SET owner_account_id=excluded.owner_account_id,updated_at=CURRENT_TIMESTAMP',
-               (email, account))
+    if previous and previous['account_id'] in account_ids:
+        account=previous['account_id']
+    else:
+        account = account_ids[int(hashlib.sha256(email.encode()).hexdigest()[:8], 16) % len(account_ids)]
+    if not row or not row['owner_account_id']:
+        db.execute("INSERT INTO rental_contacts(email,owner_account_id,source) VALUES(?,?,'existing_contact') "
+                   'ON CONFLICT(email) DO UPDATE SET owner_account_id=excluded.owner_account_id,updated_at=CURRENT_TIMESTAMP',
+                   (email, account))
     return account
 
 

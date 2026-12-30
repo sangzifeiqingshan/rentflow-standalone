@@ -48,6 +48,7 @@ def prepare():
         'RENTAL_PROGRESSIVE_DISCOVERY':'true',
         'RENTAL_SEND_TIMEZONE':'America/Los_Angeles',
         'RENTAL_LAUNCH_REQUIRED':'true',
+        'OUTREACH_DAILY_LIMIT_ENABLED':'true','OUTREACH_DAILY_TOTAL':'2400','OUTREACH_DAILY_PER_ACCOUNT':'60',
         'SECRET_KEY': secrets.token_hex(32), 'CREDENTIAL_KEY': Fernet.generate_key().decode(),
         'INTEGRATION_API_KEY': secrets.token_urlsafe(32),
         'SESSION_COOKIE_NAME': 'rentflow_live_session', 'SESSION_COOKIE_SECURE': 'false',

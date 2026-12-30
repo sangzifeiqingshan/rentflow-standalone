@@ -8,6 +8,11 @@ from email import policy
 from email.parser import BytesParser
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
+from collections import OrderedDict
+from concurrent.futures import Future
+from copy import deepcopy
+import threading
+import time
 
 from .auto_reply import open_imap_connection
 from .security import decrypt_secret
@@ -145,7 +150,7 @@ def _read_detail(client, uid, include_attachment_data=False):
 @contextmanager
 def _open_inbox(app, account):
     """Authenticate and open INBOX in read-only mode, closing on every exit."""
-    client = open_imap_connection(app, account)
+    client = open_imap_connection(app, account, timeout=8, allow_fallback=False)
     try:
         client.login(account["username"], decrypt_secret(account["encrypted_password"]))
         if client.select("INBOX", readonly=True)[0] != "OK":
@@ -204,6 +209,29 @@ def read_new_headers(app, account, after=0, validity=0):
 
 
 def read_inbox(app, account, before=None, uid=None, validity=None):
+    """Brief, bounded UI cache; concurrent opens share one read-only request."""
+    registry=app.extensions.setdefault('inbox_read_cache',{'lock':threading.Lock(),'items':OrderedDict()})
+    key=tuple(str(account[k]) if k in account.keys() else ''for k in
+        ('id','email_address','imap_host','imap_port','imap_security','username','encrypted_password'))+(before,uid,validity)
+    now=time.monotonic()
+    with registry['lock']:
+        entry=registry['items'].get(key)
+        owner=not entry or (entry[1].done() and now-entry[0]>=20)
+        if owner:
+            future=Future();registry['items'][key]=(now,future)
+            while len(registry['items'])>64:registry['items'].popitem(last=False)
+        else:future=entry[1]
+    if owner:
+        try:future.set_result(_read_inbox_uncached(app,account,before,uid,validity))
+        except Exception as exc:
+            future.set_exception(exc)
+            with registry['lock']:
+                if registry['items'].get(key,(None,None))[1] is future:registry['items'].pop(key,None)
+            raise
+    return deepcopy(future.result(timeout=30))
+
+
+def _read_inbox_uncached(app, account, before=None, uid=None, validity=None):
     """Read a page of INBOX and, when requested, one UID from the same mailbox."""
     with _open_inbox(app, account) as (client, current_validity):
         criteria = ("UID", f"1:{before - 1}") if before and before > 1 else ("ALL",)

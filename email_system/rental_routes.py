@@ -350,6 +350,9 @@ def rental_preferences_save():
 @http_endpoint
 @login_required
 def rental_followup_switch():
+    from .contact_timezone import fixed_california_hours
+    if fixed_california_hours(current_runtime.config):
+        return mutate(lambda db:db.execute("INSERT INTO settings(key,value) VALUES('rental_followup_enabled','0') ON CONFLICT(key) DO UPDATE SET value='0'"))
     return mutate(lambda db:db.execute("INSERT INTO settings(key,value) VALUES('rental_followup_enabled',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",('1' if request.form.get('enabled')=='1' else '0',)))
 
 

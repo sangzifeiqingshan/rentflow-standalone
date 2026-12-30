@@ -97,10 +97,10 @@ def current(db):
     return dict(row)
 
 
-def configure(db,local_date,total=200,per_account=10,zone='America/Los_Angeles',start=8,end=18):
+def configure(db,local_date,total=200,per_account=10,zone='America/Los_Angeles',start=8,end=18,days=1):
     day=date.fromisoformat(local_date);tz=ZoneInfo(zone)
-    if total<1 or per_account<1 or not 0<=start<end<=23:raise ValueError('首轮额度或工作时段无效')
-    starts=stamp(datetime.combine(day,time(start),tz));ends=stamp(datetime.combine(day,time(end),tz))
+    if days<1 or total<1 or per_account<1 or not 0<=start<end<=23:raise ValueError('首轮额度或工作时段无效')
+    starts=stamp(datetime.combine(day,time(start),tz));ends=stamp(datetime.combine(day+timedelta(days=days-1),time(end),tz))
     ident='opening-'+local_date
     old=db.execute('SELECT * FROM rental_launch_campaigns WHERE id=?',(ident,)).fetchone()
     values=(local_date,zone,starts,ends,total,per_account)
@@ -111,6 +111,30 @@ def configure(db,local_date,total=200,per_account=10,zone='America/Los_Angeles',
         db.execute('INSERT INTO rental_launch_campaigns(id,local_date,timezone,starts_at,ends_at,max_openings,max_per_account) VALUES(?,?,?,?,?,?,?)',(ident,*values))
     db.execute("INSERT INTO settings(key,value) VALUES('rental_launch_campaign',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(ident,))
     return ident
+
+
+def extend(db,campaign_id,total=None,per_account=None,ends_at=None):
+    """Raise an existing campaign's durable caps or end time without touching queued work."""
+    campaign=db.execute('SELECT * FROM rental_launch_campaigns WHERE id=?',(campaign_id,)).fetchone()
+    if not campaign:raise ValueError('首轮活动配置缺失')
+    campaign=dict(campaign)
+    if campaign['status']=='expired':raise ValueError('已结束的活动不能直接延长')
+    updates=[];values=[]
+    if total is not None:
+        if int(total)<1:raise ValueError('首轮额度无效')
+        updates.append('max_openings=?');values.append(int(total))
+    if per_account is not None:
+        if int(per_account)<1:raise ValueError('单账号额度无效')
+        updates.append('max_per_account=?');values.append(int(per_account))
+    if ends_at is not None:
+        ends_at=str(ends_at)
+        try:datetime.strptime(ends_at,'%Y-%m-%d %H:%M:%S')
+        except ValueError:raise ValueError('活动结束时间格式无效') from None
+        if ends_at<=campaign['starts_at']:raise ValueError('活动结束时间必须晚于开始时间')
+        updates.append('ends_at=?');values.append(ends_at)
+    if updates:
+        db.execute('UPDATE rental_launch_campaigns SET '+','.join(updates)+' WHERE id=?',(*values,campaign['id']))
+    return dict(db.execute('SELECT * FROM rental_launch_campaigns WHERE id=?',(campaign['id'],)).fetchone())
 
 
 def expire(db,campaign,now=None):
@@ -128,9 +152,12 @@ def capacity(db,campaign,accounts):
     return remaining,[aid for aid in accounts if counts.get(aid,0)<campaign['max_per_account']]
 
 
-def link(db,campaign,job_id,email,account):
-    remaining,allowed=capacity(db,campaign,[account])
-    if remaining<=0 or account not in allowed:raise ValueError('本轮首封额度已用完')
+def link(db,campaign,job_id,email,account,remaining=None,account_count=None):
+    if remaining is None or account_count is None:
+        remaining,allowed=capacity(db,campaign,[account])
+        if remaining<=0 or account not in allowed:raise ValueError('本轮首封额度已用完')
+    elif remaining<=0 or account_count>=campaign['max_per_account']:
+        raise ValueError('本轮首封额度已用完')
     db.execute('INSERT INTO rental_launch_openings(campaign_id,recipient,account_id,job_id) VALUES(?,?,?,?)',(campaign['id'],email,account,job_id))
 
 
@@ -156,6 +183,9 @@ def guard(db,job,now=None):
 
 def pause(db,campaign,reason,transient=False,now=None):
     resume=stamp((now or datetime.now(timezone.utc))+timedelta(minutes=30)) if transient else ''
+    if campaign['status']!='paused' or campaign['pause_reason']!=reason:
+        from .daily_outreach import event
+        event(db,'launch.paused',{'reason':reason,'resume_after':resume})
     db.execute("UPDATE rental_launch_campaigns SET status='paused',pause_reason=?,resume_after=? WHERE id=?",(reason,resume,campaign['id']))
 
 
@@ -173,8 +203,9 @@ def observe(db,job,error=None,now=None):
     # retain their original bounded 10/20/30-second retry round.
     result='sent'if status=='sent'else'failed'if status in ('failed','unknown')or error is not None else''
     if not result:return
+    from .operation_logs import redact
     db.execute('INSERT INTO rental_launch_events(campaign_id,job_id,attempt,result,detail) VALUES(?,?,?,?,?) ON CONFLICT(campaign_id,job_id,attempt) DO NOTHING',
-               (campaign['id'],job['id'],row['attempts'],result,type(error).__name__ if error else ''))
+               (campaign['id'],job['id'],row['attempts'],result,redact(type(error).__name__+': '+str(error)) if error else ''))
     if status=='unknown':
         pause(db,campaign,'出现SMTP提交结果未知；暂停新外联，等待可信投递核对',now=now);return
     if isinstance(error,smtplib.SMTPAuthenticationError) or '535' in str(error) or '认证失败' in str(error):
@@ -206,6 +237,8 @@ def maybe_resume(app,db,campaign,now=None):
     baseline=db.execute('SELECT COALESCE(MAX(id),0) n FROM rental_launch_events WHERE campaign_id=?',(campaign['id'],)).fetchone()['n']
     reply_baseline=db.execute('SELECT COALESCE(MAX(id),0) n FROM auto_reply_messages').fetchone()['n']
     db.execute("UPDATE rental_launch_campaigns SET status='running',pause_reason='',resume_after='',failure_baseline_id=?,reply_failure_baseline_id=? WHERE id=?",(baseline,reply_baseline,campaign['id']))
+    from .daily_outreach import event
+    event(db,'launch.resumed',{'reason':'冷却结束，连接探测通过后自动恢复'})
 
 
 def check_reply_health(db,campaign,now=None):
@@ -223,7 +256,7 @@ def check_reply_health(db,campaign,now=None):
 def summary(db):
     campaign=current(db)
     if not campaign:return None
-    totals={r['last_status']:r['n']for r in db.execute('SELECT last_status,COUNT(*) n FROM rental_launch_openings WHERE campaign_id=? GROUP BY last_status',(campaign['id'],))}
+    totals={r['actual_status']:r['n']for r in db.execute("SELECT CASE WHEN j.delivery_stage='unknown' THEN 'unknown' ELSE COALESCE(j.status,o.last_status) END actual_status,COUNT(*) n FROM rental_launch_openings o LEFT JOIN mail_jobs j ON j.id=o.job_id WHERE o.campaign_id=? GROUP BY CASE WHEN j.delivery_stage='unknown' THEN 'unknown' ELSE COALESCE(j.status,o.last_status) END",(campaign['id'],))}
     return {**campaign,'reserved':sum(totals.values()),'sent':totals.get('sent',0),
-            'failed':totals.get('failed',0),'unknown':totals.get('unknown',0),
+            'queued':totals.get('queued',0),'failed':totals.get('failed',0),'unknown':totals.get('unknown',0),
             'per_account':[dict(r)for r in db.execute('SELECT account_id,COUNT(*) n FROM rental_launch_openings WHERE campaign_id=? GROUP BY account_id ORDER BY account_id',(campaign['id'],))]}

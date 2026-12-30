@@ -123,7 +123,7 @@ def test_restart_and_legacy_ledger_keep_the_assigned_sender(app):
     assert _enqueue(app) == 0
 
 
-def test_full_matrix_respects_two_email_cap_per_recipient(app, monkeypatch):
+def test_full_matrix_respects_ten_sender_cap_per_recipient(app, monkeypatch):
     from email_system import worker, limits
 
     assert _enqueue(app) == 12
@@ -149,13 +149,13 @@ def test_full_matrix_respects_two_email_cap_per_recipient(app, monkeypatch):
             break
         processed += 1
         clock += timedelta(minutes=21)
-    assert processed == 8
-    assert len(sent) == len(set(sent)) == 8
+    assert processed == 12
+    assert len(sent) == len(set(sent)) == 12
     assert not worker.process_one(app)
     with app.context():
         db = get_db()
-        assert db.execute("SELECT COUNT(*) AS n FROM mail_jobs WHERE status='sent'").fetchone()["n"] == 8
-        assert db.execute("SELECT COUNT(*) AS n FROM mail_jobs WHERE status='cancelled'").fetchone()["n"] == 4
+        assert db.execute("SELECT COUNT(*) AS n FROM mail_jobs WHERE status='sent'").fetchone()["n"] == 12
+        assert db.execute("SELECT COUNT(*) AS n FROM mail_jobs WHERE status='cancelled'").fetchone()["n"] == 0
         per_recipient = db.execute(
             "SELECT recipients, COUNT(*) AS n FROM mail_jobs WHERE status='sent' GROUP BY recipients").fetchall()
-        assert {row["n"] for row in per_recipient} == {2}
+        assert {row["n"] for row in per_recipient} == {3}

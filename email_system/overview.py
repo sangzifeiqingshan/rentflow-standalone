@@ -3,13 +3,19 @@ from email.utils import getaddresses
 import json
 
 METRICS = {
-    'pending': ('待发送邮箱', '允许联系、未停止联系且尚无成功主动发信记录的去重邮箱'),
+    'pending': ('待发送邮箱', '实际发送队列中等待发送的去重收件邮箱，不是全部联系人'),
     'contacted': ('已发送邮箱', '主动发信成功记录中按收件地址去重；不含抄送和密送'),
-    'records': ('发送记录', '主动发信及跟进任务；同一任务重试不重复计数'),
+    'records': ('发送记录', '有效发送任务，包含待发和已发；不含已取消历史任务'),
     'sent': ('发送成功', '状态为发送成功的任务，表示服务器接收，不代表进箱或已读'),
     'failed': ('发送失败', '已确认失败的任务；投递结果待核对另在发送记录查看'),
-    'replies': ('回复记录', '每封来信的自动处理记录，含待处理、已回复、失败及忽略'),
+    'replies': ('回复记录', '邮件处理记录，包含退信、自动邮件和业务来信；记录数不等于真人回信数'),
+    'cancelled': ('已取消历史任务', '仅保留审计，不会发送，也不占用待发数量'),
 }
+
+
+def queued_recipients(db):
+    return {address.lower() for row in db.execute("SELECT DISTINCT recipients FROM mail_jobs WHERE status='queued'")
+            for _,address in getaddresses([row['recipients']]) if address}
 
 
 def contacts(db):
@@ -71,12 +77,12 @@ def directory(db, query='', state=''):
 def cards(db):
     sent_to = contacted(db)
     counts = {r['status']: r['n'] for r in db.execute('SELECT status,COUNT(*) AS n FROM mail_jobs GROUP BY status')}
-    values = {'pending': sum(bool(r['active']) and not r['suppressed'] and r['email'] not in sent_to for r in contacts(db)),
-              'contacted': len(sent_to), 'records': sum(counts.values()),
+    values = {'pending': len(queued_recipients(db)),
+              'contacted': len(sent_to), 'records': sum(n for status,n in counts.items() if status!='cancelled'),
               'sent': counts.get('sent', 0), 'failed': db.execute("SELECT COUNT(*) AS n FROM mail_jobs WHERE status='failed' AND COALESCE(delivery_stage,'')<>'unknown'").fetchone()['n'],
               'replies': db.execute('SELECT COUNT(*) AS n FROM auto_reply_messages').fetchone()['n']}
     return [{'key': k, 'label': label, 'description': description, 'count': values[k], 'href': '/overview/' + k}
-            for k, (label, description) in METRICS.items()]
+            for k, (label, description) in METRICS.items() if k!='cancelled']
 
 
 def details(db, metric, query='', page=1):
@@ -87,7 +93,11 @@ def details(db, metric, query='', page=1):
         sent_to = contacted(db)
         known = directory(db, query)
         if metric == 'pending':
-            rows = [r for r in known if r['active'] and not r['suppressed'] and r['email'] not in sent_to]
+            queued=queued_recipients(db);by_email={r['email']:r for r in contacts(db)}
+            rows=[by_email.get(email,{'email':email}) for email in sorted(queued)]
+            if query:
+                matches={r['email'] for r in known}
+                rows=[r for r in rows if r['email'] in matches or query.casefold() in r['email'].casefold()]
         else:
             by_email = {r['email']: r for r in contacts(db)}
             rows = [{**by_email.get(email, {}), **item} for email, item in sorted(sent_to.items())]
@@ -98,7 +108,8 @@ def details(db, metric, query='', page=1):
     else:
         where, params = [], []
         replies = metric == 'replies'
-        if metric in {'sent', 'failed'}:
+        if metric=='records':where.append("m.status<>'cancelled'")
+        if metric in {'sent', 'failed','cancelled'}:
             where.append('m.status=?'); params.append(metric)
         if metric == 'failed':
             where.append("COALESCE(m.delivery_stage,'')<>'unknown'")
@@ -117,5 +128,8 @@ def details(db, metric, query='', page=1):
                   if replies else 'm.id,m.recipients,m.subject,m.body,m.status,m.attempts,m.error_message,m.scheduled_at,m.sent_at,m.delivery_stage')
         rows = [dict(r) for r in db.execute('SELECT ' + fields + ',a.email_address AS account_email' + base +
                      ' ORDER BY m.id DESC LIMIT 50 OFFSET ?', (*params, (page-1)*50)).fetchall()]
+        if replies:
+            from .reply_details import message_kind
+            for row in rows:row['message_kind']=message_kind(row)
     return dict(metric=metric, label=METRICS[metric][0], definition=METRICS[metric][1],
                 rows=rows, total=total, page=page, pages=pages, query=query)

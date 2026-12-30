@@ -20,6 +20,24 @@ def decision(action="ask", text="Could you confirm the available floor area?"):
             "reply": text, "updates": [], "confidence": 1, "reason": "offline"}
 
 
+def test_reply_crossing_closing_time_waits_without_smtp_and_resumes_once(system,monkeypatch):
+    from datetime import datetime,timezone
+    app,account,sent,model=system
+    due=datetime(2027,1,5,16,tzinfo=timezone.utc)
+    monkeypatch.setattr(auto_reply,'reply_window_due',Mock(side_effect=[None,due]))
+    receive(app,account,1491)
+    assert not sent
+    with app.context():
+        db=get_db();row=db.execute('SELECT * FROM auto_reply_messages').fetchone()
+        assert row['status']=='retrying' and row['next_retry_at']=='2027-01-05 16:00:00'
+        assert row['delivery_stage']!='submitting'
+        db.execute("UPDATE auto_reply_messages SET next_retry_at=''");db.commit()
+        monkeypatch.setattr(auto_reply,'reply_window_due',lambda *args:None)
+        auto_reply._retry_due_messages(app,account)
+        auto_reply._retry_due_messages(app,account)
+    assert len(sent)==1
+
+
 def retry_client(app):
     client = app.test_client()
     with client.session_transaction() as session:
@@ -603,8 +621,8 @@ def test_empty_body_and_full_campaign_quota_do_not_suppress_reply(system):
     app, account, sent, _ = system
     with app.context():
         db = get_db()
-        for index in range(2):
-            db.execute("INSERT INTO outreach_deliveries VALUES(?,'agent@example.com','sent')", (-index - 1,))
+        for index in range(10):
+            db.execute("INSERT INTO outreach_deliveries(job_id,recipient,state) VALUES(?,'agent@example.com','sent')", (-index - 1,))
         db.commit()
     receive(app, account, 50, body="")
     assert len(sent) == 1

@@ -38,6 +38,22 @@ def recipient_deadline(row, destination, timestamp):
     return deadline if _recipient_window()[1] and last_key and last_key != destination else 0
 
 
+def account_blocked(db, account_id):
+    """Fast pre-check using the same clock/limits as reserve() to avoid scanning rows."""
+    now = datetime.now(timezone.utc).timestamp()
+    row = db.execute(
+        "SELECT available_at,recipient_available_at,last_recipient_key FROM send_limits WHERE account_id=?",
+        (account_id,),
+    ).fetchone()
+    if not row:
+        return False, False
+    if row["available_at"] > now:
+        return True, False
+    recipient_window = max(0, current_runtime.config.get("MAIL_RECIPIENT_INTERVAL_MAX_SECONDS", 1200)) > 0
+    reply_only = bool(recipient_window and row["recipient_available_at"] > now and row["last_recipient_key"])
+    return False, reply_only
+
+
 def reserve(db, account_id, owner, destination, serialize_recipient=False, is_reply=False):
     """在领取事务内预留一个名额，进程崩溃后保守计费。"""
     now = datetime.now(timezone.utc)

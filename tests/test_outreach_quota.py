@@ -38,29 +38,39 @@ def _claim(app):
         return dict(row) if row else None
 
 
-def test_concurrent_workers_reserve_at_most_two_lifetime_slots(app):
+def test_concurrent_workers_reserve_at_most_ten_lifetime_slots(app):
     with ThreadPoolExecutor(max_workers=8) as executor:
         jobs = list(executor.map(lambda _: _claim(app), range(21)))
-    assert sum(job is not None for job in jobs) == 2
+    assert sum(job is not None for job in jobs) == 10
     with app.context():
         db = get_db()
-        assert used(db, "CUSTOMER@example.com") == 2
-        assert db.execute("SELECT COUNT(*) AS n FROM mail_jobs WHERE status='cancelled'").fetchone()["n"] == 19
+        assert used(db, "CUSTOMER@example.com") == 10
+        assert db.execute("SELECT COUNT(*) AS n FROM mail_jobs WHERE status='cancelled'").fetchone()["n"] == 11
         assert db.execute("SELECT COUNT(*) AS n FROM mail_jobs WHERE status='sent'").fetchone()["n"] == 0
 
 
 def test_success_survives_record_deletion_and_failed_attempt_refunds_slot(app):
     first = _claim(app)
+    with app.context():
+        db=get_db();finish_outreach(db,first);finish(db,first['account_id'],f"job-{first['id']}",False);db.commit()
+        assert used(db, "customer@example.com") == 0
     second = _claim(app)
     with app.context():
         db = get_db()
-        finish_outreach(db, first, success=True)
-        finish_outreach(db, second)
-        finish(db, second["account_id"], f"job-{second['id']}", False)
-        db.execute("DELETE FROM mail_jobs WHERE id=?", (first["id"],))
+        assert db.execute('SELECT state FROM outreach_deliveries WHERE job_id=?',(first['id'],)).fetchone()['state']=='released'
+        finish_outreach(db,second,success=True)
+        db.execute("DELETE FROM mail_jobs WHERE id=?", (second["id"],))
         db.commit()
         assert used(db, "customer@example.com") == 1
-        assert db.execute("SELECT state FROM outreach_deliveries WHERE job_id=?", (second["id"],)).fetchone()["state"] == "released"
+    for _ in range(9):
+        job = _claim(app)
+        assert job is not None
+        with app.context():
+            db = get_db(); finish_outreach(db, job, success=True); db.commit()
+    with app.context():
+        db = get_db()
+        assert used(db, "customer@example.com") == 10
+    assert _claim(app) is None
 
 
 def test_uncertain_delivery_retains_slot_and_replies_are_excluded(app):

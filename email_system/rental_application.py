@@ -61,7 +61,7 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
                      (conversation_key, str(message_key))).fetchone()
     if row:
         owned=db.execute("SELECT 1 FROM rental_application_cases WHERE (root_key=? OR conversation_key=?) AND last_message_key=? AND (status='application_in_progress' OR outcome IN ('leased','lost'))",(conversation_key,conversation_key,str(message_key))).fetchone()
-        superseded=db.execute("SELECT 1 FROM rentflow_turns WHERE conversation_key=? AND version>? AND message_key LIKE 'operator:%'",(conversation_key,row['version'])).fetchone()
+        superseded=db.execute("SELECT 1 FROM rentflow_turns WHERE conversation_key=? AND version>? AND message_key LIKE ?",(conversation_key,row['version'],'operator:%')).fetchone()
         db.commit()
         if owned:return {'action':'handoff','reply':'','handoff':True,'completed':False,'reason':'该邮件的申请已由人工接手，旧草稿不再自动发送','workflow_version':VERSION}
         if superseded:return {'action':'none','reply':'','handoff':False,'completed':False,'reason':'人工已明确退回补问，旧草稿已被替代','workflow_version':VERSION}

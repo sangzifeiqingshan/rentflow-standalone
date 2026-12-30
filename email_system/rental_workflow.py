@@ -137,6 +137,8 @@ def after_sent(app,db,account_id,thread_key,recipient,job_id=None):
             from .rental_fulfillment import record_documents_delivered
             record_documents_delivered(db,account_id,thread_key,case['last_message_key'],json.loads(application['payload_json']).get('application_documents',[]))
         db.execute("UPDATE rental_tasks SET status='sent',updated_at=CURRENT_TIMESTAMP WHERE job_id=? AND status='queued'",(job_id,))
+    from .contact_timezone import fixed_california_hours
+    if fixed_california_hours(app.config):return
     if not thread or thread['state'] in {'paused','handoff'} or suppression(db,recipient,root):return
     latest=db.execute('SELECT result_json FROM rentflow_turns WHERE conversation_key=? ORDER BY version DESC LIMIT 1',(root,)).fetchone()
     from .rental_autonomy import enabled as autonomous
@@ -180,6 +182,9 @@ def guard_task(db,job):
         if not current or current['profile_hash']!=previous['profile_hash'] or current['source_message_key']!=previous['source_message_key']:
             raise SuppressedRentalContact('申请条件或资料已更新，取消旧申请信息任务')
     if row['kind'] in {'no_reply','promise_followup'}:
+        from .contact_timezone import fixed_california_hours
+        from .runtime import current_runtime
+        if fixed_california_hours(current_runtime.config):raise SuppressedRentalContact('仅一次主动首询，禁止未回复催发')
         switch=db.execute("SELECT value FROM settings WHERE key='rental_followup_enabled'").fetchone()
         from .runtime import current_runtime
         if not (switch['value']=='1' if switch else current_runtime.config.get('RENTAL_FOLLOWUP_ENABLED',False)):raise SuppressedRentalContact('自动跟进已暂停')
@@ -189,6 +194,8 @@ def guard_task(db,job):
 
 def queue_task(app,db,row,now=None):
     now=now or now_utc()
+    from .contact_timezone import fixed_california_hours
+    if fixed_california_hours(app.config) and row['kind'] in {'no_reply','promise_followup'}:return False
     if row['kind'] not in {'no_reply','promise_followup','return_question','auto_application','auto_documents','participant_confirmation'}:raise ValueError('该事项不属于自动邮件任务')
     thread=db.execute('SELECT * FROM auto_reply_threads WHERE account_id=? AND thread_key=?',(row['account_id'],row['thread_key'])).fetchone()
     if not thread or thread['state'] in {'paused','handoff'} or suppression(db,row['recipient'],row['root_key']):return False
@@ -263,7 +270,8 @@ def tick(app):
             from .rental_autonomy import schedule_applications
             schedule_applications(app,db)
             setting=db.execute("SELECT value FROM settings WHERE key='rental_followup_enabled'").fetchone()
-            enabled_followup=setting['value']=='1' if setting else app.config.get('RENTAL_FOLLOWUP_ENABLED',False)
+            from .contact_timezone import fixed_california_hours
+            enabled_followup=not fixed_california_hours(app.config) and (setting['value']=='1' if setting else app.config.get('RENTAL_FOLLOWUP_ENABLED',False))
             if enabled_followup:
                 from .rental_promises import due
                 due(app,db)

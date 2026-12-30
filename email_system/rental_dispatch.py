@@ -13,6 +13,9 @@ class SuppressedRentalContact(PermanentDeliveryError):
 
 
 def contact_zone(db, email, record, config):
+    from .contact_timezone import fixed_california_hours
+    if fixed_california_hours(config):
+        return {'status':'configured','timezone':'America/Los_Angeles','candidates':['America/Los_Angeles'],'source':'fixed_sending_policy'}
     from .contact_timezone import estimate_contact_timezone
     override=str(config.get('RENTAL_SEND_TIMEZONE')or'').strip()
     if override:
@@ -46,6 +49,8 @@ def schedule_openings(app, now=None):
     from .knowledge import lookup
     from .contact_timezone import next_working_window, working_hours_config
     from .rentflow_agent.service import opening_for_mail
+    from .outreach_quota import LIMIT as RECIPIENT_LIMIT
+    import random
     now=now or datetime.now(timezone.utc)
     with app.context():
         db=get_db();enabled,_=inquiry_settings(db);db.commit()
@@ -75,47 +80,102 @@ def schedule_openings(app, now=None):
                 if remaining<=0 or not available:db.commit();return 0
                 if launch.stamp(now)>=campaign['starts_at'] and campaign['status']=='scheduled':
                     db.execute("UPDATE rental_launch_campaigns SET status='running' WHERE id=?",(campaign['id'],))
-            for contact in contacts:
-                email=contact['email'];key='opening:'+email
-                if not contact['active'] or suppression(db,email):
-                    continue
-                task=db.execute('SELECT * FROM rental_tasks WHERE task_key=?',(key,)).fetchone()
-                if task and task['status'] not in {'blocked'}:
-                    continue
-                previous=db.execute("SELECT id,account_id FROM mail_jobs WHERE LOWER(recipients)=? AND external_thread_key='' "
-                    "AND NOT(status='cancelled' AND error_message=? AND attempts=0 AND outbound_id='' AND delivery_stage='') ORDER BY id LIMIT 1",(email,launch.QUARANTINE_NOTE)).fetchone()
-                if previous:
-                    db.execute("INSERT INTO rental_contacts(email,owner_account_id,source) VALUES(?,?,'history') ON CONFLICT(email) DO NOTHING",(email,previous['account_id']))
-                    continue
-                available=accounts
-                if campaign:
-                    remaining,available=launch.capacity(db,campaign,accounts)
-                    if remaining<=0 or not available:break
-                    if contact.get('owner_account_id') and contact['owner_account_id']not in available:continue
-                account=owner_for(db,email,available)
-                record=lookup(db,[email])[email][0]
-                estimate=contact_zone(db,email,record,app.config)
-                if not estimate.get('timezone'):
-                    db.execute("INSERT INTO rental_tasks(task_key,account_id,recipient,kind,status,due_at,note) VALUES(?,?,?,'opening','blocked',?,?) "
-                        "ON CONFLICT(task_key) DO UPDATE SET note=excluded.note,updated_at=CURRENT_TIMESTAMP",
-                        (key,account,email,now.strftime('%Y-%m-%d %H:%M:%S'),'请配置联系人时区或明确的默认时区；未静默跳过，也未猜测时区'))
-                    continue
-                scheduled=next_working_window(estimate['timezone'],now,start,end,weekdays_only=True)
-                if campaign:
+                counts={row['account_id']:row['n'] for row in db.execute(
+                    'SELECT account_id,COUNT(*) n FROM rental_launch_openings WHERE campaign_id=? GROUP BY account_id',
+                    (campaign['id'],))}
+                total_openings=sum(counts.values())
+                used_by_recipient={}
+                for row in db.execute('SELECT recipient,account_id FROM rental_launch_openings WHERE campaign_id=?',(campaign['id'],)):
+                    used_by_recipient.setdefault(row['recipient'],set()).add(row['account_id'])
+                batch_limit=max(1,min(200,int(app.config['MAX_CAMPAIGN_RECIPIENTS'])))
+                for contact in contacts:
+                    if created>=batch_limit:break
+                    email=contact['email']
+                    if not contact['active'] or suppression(db,email):
+                        continue
+                    used_accounts=set(used_by_recipient.get(email,()))
+                    if len(used_accounts)>=RECIPIENT_LIMIT:
+                        continue
+                    if total_openings>=campaign['max_openings']:
+                        break
+                    if not used_accounts:
+                        previous=db.execute("SELECT id,account_id FROM mail_jobs WHERE LOWER(recipients)=? AND external_thread_key='' "
+                            "AND NOT(status='cancelled' AND error_message=? AND attempts=0 AND outbound_id='' AND delivery_stage='') ORDER BY id LIMIT 1",(email,launch.QUARANTINE_NOTE)).fetchone()
+                        if previous:
+                            db.execute("INSERT INTO rental_contacts(email,owner_account_id,source) VALUES(?,?,'history') ON CONFLICT(email) DO NOTHING",(email,previous['account_id']))
+                            continue
+                    record=lookup(db,[email])[email][0]
+                    estimate=contact_zone(db,email,record,app.config)
+                    if not estimate.get('timezone'):
+                        if not used_accounts:
+                            db.execute("INSERT INTO rental_tasks(task_key,account_id,recipient,kind,status,due_at,note) VALUES(?,?,?,'opening','blocked',?,?) "
+                                "ON CONFLICT(task_key) DO UPDATE SET note=excluded.note,updated_at=CURRENT_TIMESTAMP",
+                                ('opening:'+email,accounts[0],email,now.strftime('%Y-%m-%d %H:%M:%S'),
+                                 '请配置联系人时区或明确的默认时区；未静默跳过，也未猜测时区'))
+                        continue
+                    scheduled=next_working_window(estimate['timezone'],now,start,end,weekdays_only=True)
                     scheduled=max(scheduled,datetime.strptime(campaign['starts_at'],'%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc))
-                    if launch.stamp(scheduled)>=campaign['ends_at']:continue
-                snapshot=json.dumps({'email':email,'records':[record],'personalize_opening':True,
-                    'recipient_timezone':estimate,'contact_only':not bool(record.get('address'))},ensure_ascii=False)
-                subject,body=opening_for_mail(snapshot)
-                job=db.execute("INSERT INTO mail_jobs(account_id,recipients,subject,body,scheduled_at,knowledge_snapshot,knowledge_required,scheduled_inquiry,account_pool) VALUES(?,?,?,?,?,?,0,1,0) RETURNING id",
-                    (account,email,subject,body,scheduled.strftime('%Y-%m-%d %H:%M:%S'),snapshot)).fetchone()['id']
-                if campaign:launch.link(db,campaign,job,email,account)
-                db.execute("INSERT INTO rental_tasks(task_key,account_id,recipient,kind,status,due_at,job_id) VALUES(?,?,?,'opening','queued',?,?) "
-                    "ON CONFLICT(task_key) DO UPDATE SET status='queued',job_id=excluded.job_id,due_at=excluded.due_at,note='',updated_at=CURRENT_TIMESTAMP",
-                    (key,account,email,scheduled.strftime('%Y-%m-%d %H:%M:%S'),job))
-                created+=1
-                if created>=min(100,int(app.config['MAX_CAMPAIGN_RECIPIENTS'])):
-                    break
+                    if launch.stamp(scheduled)>=campaign['ends_at']:
+                        continue
+                    snapshot=json.dumps({'email':email,'records':[record],'personalize_opening':True,
+                        'recipient_timezone':estimate,'contact_only':not bool(record.get('address'))},ensure_ascii=False)
+                    subject,body=opening_for_mail(snapshot)
+                    first_slot=not used_accounts
+                    while len(used_accounts)<RECIPIENT_LIMIT and created<batch_limit:
+                        if total_openings>=campaign['max_openings']:break
+                        candidates=[aid for aid in accounts if aid not in used_accounts and counts.get(aid,0)<campaign['max_per_account']]
+                        if not candidates:break
+                        lowest=min(counts.get(aid,0) for aid in candidates)
+                        account=random.choice([aid for aid in candidates if counts.get(aid,0)==lowest])
+                        remaining_now=campaign['max_openings']-total_openings
+                        account_count=counts.get(account,0)
+                        job=db.execute("INSERT INTO mail_jobs(account_id,recipients,subject,body,scheduled_at,knowledge_snapshot,knowledge_required,scheduled_inquiry,account_pool) VALUES(?,?,?,?,?,?,0,1,0) RETURNING id",
+                            (account,email,subject,body,scheduled.strftime('%Y-%m-%d %H:%M:%S'),snapshot)).fetchone()['id']
+                        launch.link(db,campaign,job,email,account,remaining=remaining_now,account_count=account_count)
+                        counts[account]=account_count+1;total_openings+=1
+                        used_accounts.add(account);used_by_recipient.setdefault(email,set()).add(account)
+                        key=('opening:'+email) if first_slot else f'opening:{email}:{account}'
+                        db.execute("INSERT INTO rental_tasks(task_key,account_id,recipient,kind,status,due_at,job_id) VALUES(?,?,?,'opening','queued',?,?) "
+                            "ON CONFLICT(task_key) DO UPDATE SET status='queued',job_id=excluded.job_id,due_at=excluded.due_at,note='',updated_at=CURRENT_TIMESTAMP",
+                            (key,account,email,scheduled.strftime('%Y-%m-%d %H:%M:%S'),job))
+                        if first_slot:
+                            db.execute("UPDATE rental_contacts SET owner_account_id=? WHERE email=? AND owner_account_id IS NULL",(account,email))
+                            first_slot=False
+                        created+=1
+                    if created>=batch_limit:break
+            else:
+                for contact in contacts:
+                    email=contact['email'];key='opening:'+email
+                    if not contact['active'] or suppression(db,email):
+                        continue
+                    task=db.execute('SELECT * FROM rental_tasks WHERE task_key=?',(key,)).fetchone()
+                    if task and task['status'] not in {'blocked'}:
+                        continue
+                    previous=db.execute("SELECT id,account_id FROM mail_jobs WHERE LOWER(recipients)=? AND external_thread_key='' "
+                        "AND NOT(status='cancelled' AND error_message=? AND attempts=0 AND outbound_id='' AND delivery_stage='') ORDER BY id LIMIT 1",(email,launch.QUARANTINE_NOTE)).fetchone()
+                    if previous:
+                        db.execute("INSERT INTO rental_contacts(email,owner_account_id,source) VALUES(?,?,'history') ON CONFLICT(email) DO NOTHING",(email,previous['account_id']))
+                        continue
+                    account=owner_for(db,email,accounts)
+                    record=lookup(db,[email])[email][0]
+                    estimate=contact_zone(db,email,record,app.config)
+                    if not estimate.get('timezone'):
+                        db.execute("INSERT INTO rental_tasks(task_key,account_id,recipient,kind,status,due_at,note) VALUES(?,?,?,'opening','blocked',?,?) "
+                            "ON CONFLICT(task_key) DO UPDATE SET note=excluded.note,updated_at=CURRENT_TIMESTAMP",
+                            (key,account,email,now.strftime('%Y-%m-%d %H:%M:%S'),'请配置联系人时区或明确的默认时区；未静默跳过，也未猜测时区'))
+                        continue
+                    scheduled=next_working_window(estimate['timezone'],now,start,end,weekdays_only=True)
+                    snapshot=json.dumps({'email':email,'records':[record],'personalize_opening':True,
+                        'recipient_timezone':estimate,'contact_only':not bool(record.get('address'))},ensure_ascii=False)
+                    subject,body=opening_for_mail(snapshot)
+                    job=db.execute("INSERT INTO mail_jobs(account_id,recipients,subject,body,scheduled_at,knowledge_snapshot,knowledge_required,scheduled_inquiry,account_pool) VALUES(?,?,?,?,?,?,0,1,0) RETURNING id",
+                        (account,email,subject,body,scheduled.strftime('%Y-%m-%d %H:%M:%S'),snapshot)).fetchone()['id']
+                    db.execute("INSERT INTO rental_tasks(task_key,account_id,recipient,kind,status,due_at,job_id) VALUES(?,?,?,'opening','queued',?,?) "
+                        "ON CONFLICT(task_key) DO UPDATE SET status='queued',job_id=excluded.job_id,due_at=excluded.due_at,note='',updated_at=CURRENT_TIMESTAMP",
+                        (key,account,email,scheduled.strftime('%Y-%m-%d %H:%M:%S'),job))
+                    created+=1
+                    if created>=min(100,int(app.config['MAX_CAMPAIGN_RECIPIENTS'])):
+                        break
             db.commit()
         except Exception:
             db.rollback();raise
@@ -142,10 +202,6 @@ def guard_send(db, job):
     addresses={address.lower() for _,address in getaddresses(groups) if address}
     for email in addresses:
         guard_conversation(db,job['account_id'],job['external_thread_key'],email,root,office)
-        if not job['external_thread_key']:
-            owner=db.execute('SELECT owner_account_id FROM rental_contacts WHERE email=?',(canonical(db,email),)).fetchone()
-            if owner and owner['owner_account_id'] and owner['owner_account_id']!=job['account_id']:
-                raise SuppressedRentalContact('该联系人已有其他固定发件身份，已阻止重复询价')
 
 
 def guard_conversation(db,account_id,thread_key,email,root='',office=''):

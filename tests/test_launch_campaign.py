@@ -31,13 +31,17 @@ def launch_app():
 
 def test_repeated_scheduler_hard_cap_balanced_senders_and_california_time(launch_app):
     app=launch_app
-    assert [schedule_openings(app,BEFORE)for _ in range(4)]==[100,100,0,0]
+    assert [schedule_openings(app,BEFORE)for _ in range(4)]==[200,0,0,0]
     with app.context():
         db=get_db();report=launch.summary(db)
         assert report['reserved']==200 and len(report['per_account'])==20
         assert all(r['n']==10 for r in report['per_account'])
         rows=db.execute('SELECT * FROM mail_jobs').fetchall()
-        assert len({r['recipients']for r in rows})==200
+        assert len(rows)==200 and len({r['recipients']for r in rows})==20
+        by_recipient={}
+        for row in db.execute('SELECT recipient,account_id FROM rental_launch_openings').fetchall():
+            by_recipient.setdefault(row['recipient'],set()).add(row['account_id'])
+        assert len(by_recipient)==20 and all(len(accounts)==10 for accounts in by_recipient.values())
         assert all(r['scheduled_at']=='2026-12-29 16:00:00'for r in rows)
         assert all(json.loads(r['knowledge_snapshot'])['recipient_timezone']['timezone']=='America/Los_Angeles'for r in rows)
         assert contact_zone(db,'broker000@broker.test',{},app.config)['timezone']=='America/Los_Angeles'

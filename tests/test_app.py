@@ -834,7 +834,7 @@ def test_inbox_reads_selected_account_without_changing_mail(app, monkeypatch):
         def logout(self):
             return "BYE", []
 
-    monkeypatch.setattr("email_system.inbox.open_imap_connection", lambda _app, account: FakeInbox(account))
+    monkeypatch.setattr("email_system.inbox.open_imap_connection", lambda _app, account, **kwargs: FakeInbox(account))
     client = app.test_client()
     assert client.get("/inbox").status_code == 302
     setup_and_login(client)
@@ -1124,8 +1124,10 @@ def test_web_send_entries_use_rentflow_without_a_message_template(app, monkeypat
         assert "total monthly rent" in second and "space on offer" in second
         assert "total monthly rent" not in first and "What unit" not in second
         assert "100 Example Avenue" not in first and "200 Sample Road" not in second
-        assert all(process_one(app) for _ in jobs)
-        assert [job["body"] for job in delivered] == [job["body"] for job in jobs]
+        while process_one(app):pass
+        assert len(delivered)==2
+        assert len({job['recipients'] for job in delivered})==2
+        assert all(job['body'] in [row['body']for row in jobs]for job in delivered)
 
 
 def test_worker_refreshes_latest_knowledge_before_sending(app, monkeypatch):

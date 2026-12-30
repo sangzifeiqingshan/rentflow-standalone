@@ -14,7 +14,7 @@ const groups=[
  {id:'reply',label:'租赁业务',icon:ChatDotRound,items:[['/inbox/follow-up','收件箱'],['/rental-work','自动租赁工作台'],['/rental-contacts','联系人与档案']]},
  {id:'send',label:'发信管理',icon:Promotion,items:[['/accounts','发件邮箱'],['/quick-send','批量联系'],['/jobs','投递记录']]},
  {id:'knowledge',label:'参考资料',icon:Collection,items:[['/knowledge','房源资料'],['/reply-knowledge','内部参考']]},
- {id:'tools',label:'测试与运维',icon:FolderOpened,items:[['/rental-simulation','测试中心'],['/rental-ops','运行与备份']]}
+ {id:'tools',label:'测试与运维',icon:FolderOpened,items:[['/rental-simulation','测试中心'],['/rental-ops','运行与备份'],['/operation-logs','运行日志']]}
 ]
 const aliases:Record<string,string>={'/rental-applications':'/rental-work','/landlord-knowledge':'/rental-contacts','/landlord-test-knowledge':'/rental-simulation','/rental-lab':'/rental-simulation','/rental-trial':'/rental-simulation','/backups':'/rental-ops','/auto-reply/logs':'/jobs'}
 const active=computed(()=>route.path.startsWith('/inbox')?'/inbox/follow-up':aliases[route.path]||groups.flatMap(g=>g.items).find(([path])=>route.path===path||route.path.startsWith(path+'/'))?.[0]||route.path)

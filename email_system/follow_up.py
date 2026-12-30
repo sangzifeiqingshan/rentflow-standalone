@@ -49,7 +49,7 @@ def contact_rental_progress(database, account_id, peer, conversation_key=None):
     }
 
 
-def follow_up_contacts(database):
+def follow_up_contacts(database, received_only=False):
     """Group messages by the bound account and registered correspondent."""
     registered = {r["email"].strip().casefold() for r in database.execute(
         "SELECT DISTINCT email FROM knowledge_emails"
@@ -57,8 +57,19 @@ def follow_up_contacts(database):
     from .rental_requirements import enabled
     normalize_peer = lambda email: email
     if enabled():
-        from .rental_contacts import canonical, list_contacts
-        normalize_peer = lambda email: canonical(database, email)
+        from .rental_contacts import list_contacts
+        from .rental_autonomy import enabled as autonomous_enabled
+        from functools import lru_cache
+        autonomous=autonomous_enabled()
+        links={r['alias']:dict(r) for r in database.execute('SELECT * FROM rental_contact_links')}
+        @lru_cache(maxsize=16384)
+        def normalize_peer(email):
+            email=str(email or '').strip().lower();seen=set()
+            while email in links and email not in seen:
+                seen.add(email);row=links[email]
+                if autonomous and row['source']!='operator' and row['account_id'] and row['thread_key']:break
+                email=row['canonical']
+            return email
         registered = {normalize_peer(email) for email in registered}
         registered |= {row['email'] for row in list_contacts(database) if row['active']}
     accounts = {r["id"]: dict(r) for r in database.execute(
@@ -73,18 +84,6 @@ def follow_up_contacts(database):
             "sent": [], "replies": [], "questions": [], "materials": [], "information": [],
             "latest_sent": "", "latest_reply": "", "unprocessed": False, "warnings": [],
         })
-
-    for row in database.execute(
-        """SELECT id,account_id,recipients,subject,body,status,created_at,sent_at,scheduled_at,account_pool
-           FROM mail_jobs ORDER BY id DESC"""
-    ):
-        if row["account_id"] not in accounts:
-            continue
-        peers = {normalize_peer(email.casefold()) for _, email in getaddresses([row["recipients"]])}
-        for peer in peers & registered:
-            group = group_for(row["account_id"], peer)
-            group["sent"].append(dict(row))
-            group["latest_sent"] = max(group["latest_sent"], row["sent_at"] or "")
 
     # Later synchronization replaces earlier extraction for the same IMAP message.
     latest = {}
@@ -128,6 +127,24 @@ def follow_up_contacts(database):
                 if not any(f["text"] == fact["text"] for f in group[field]):
                     group[field].append(enriched)
         group["warnings"].extend(item.get("attachment_warnings", []))
+    received_pairs=set(groups)
+    if received_only and not received_pairs:return []
+    account_ids=sorted({key[0]for key in received_pairs}) if received_only else []
+    sent_filter=('WHERE account_id IN ('+','.join('?'for _ in account_ids)+')') if received_only else ''
+    sent_args=tuple(account_ids)
+    for row in database.execute(
+        f"""SELECT id,account_id,recipients,subject,body,status,created_at,sent_at,scheduled_at,account_pool
+           FROM mail_jobs {sent_filter} ORDER BY id DESC""",sent_args
+    ):
+        if row["account_id"] not in accounts:
+            continue
+        peers = {normalize_peer(email.casefold()) for _, email in getaddresses([row["recipients"]])}
+        for peer in peers & registered:
+            if received_only and (row["account_id"],peer) not in received_pairs:continue
+            group = group_for(row["account_id"], peer)
+            group["sent"].append(dict(row))
+            group["latest_sent"] = max(group["latest_sent"], row["sent_at"] or "")
+
     for group in groups.values():
         group["reply_count"] = len(group["replies"])
         group["state"] = "replied" if group["replies"] else "waiting" if group["latest_sent"] else "unsent"
