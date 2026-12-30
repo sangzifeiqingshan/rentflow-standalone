@@ -311,6 +311,7 @@ def dashboard():
     from .overview import cards
     from .launch_campaign import summary as campaign_summary
     from .daily_outreach import summary as daily_summary
+    from .overview_dashboard import dashboard as dashboard_summary
     counts = {
         row["status"]: row["count"]
         for row in database.execute(
@@ -331,9 +332,12 @@ def dashboard():
     scheduled_enabled, scheduled_account = inquiry_settings(database)
     scheduled_sender = next((account["email_address"] for account in accounts if account["id"] == scheduled_account), "")
     work_start, work_end = working_hours_config(current_runtime.config)
+    campaign = campaign_summary(database)
+    overview = dashboard_summary(database, scheduled_enabled=scheduled_enabled,
+                                 auto_reply_enabled=auto_reply_enabled, campaign=campaign)
     return render_template("dashboard.html", counts=counts, accounts=accounts, jobs=jobs,
-                           overview_cards=cards(database),
-                           launch_campaign=campaign_summary(database),daily_outreach=daily_summary(database),send_timezone=current_runtime.config.get('RENTAL_SEND_TIMEZONE',''),
+                           overview_cards=cards(database), overview=overview,
+                           launch_campaign=campaign,daily_outreach=daily_summary(database),send_timezone=current_runtime.config.get('RENTAL_SEND_TIMEZONE',''),
                            knowledge_count=knowledge_count, auto_reply_enabled=auto_reply_enabled,
                            auto_reply_count=auto_reply_count,
                            work_hours_enabled=work_hours_enabled,
@@ -368,8 +372,12 @@ def overview_reply_detail(reply_id):
 @login_required
 def overview_detail(metric):
     from .overview import details
+    from .overview_dashboard import METRICS as dashboard_metrics, details as dashboard_details
     try:
-        data=details(get_db(),metric,request.args.get('q',''),request.args.get('page',1,type=int),reply_view=request.args.get('view','useful'))
+        if metric in dashboard_metrics:
+            data=dashboard_details(get_db(),metric,request.args.get('q',''),request.args.get('page',1,type=int),day=request.args.get('date') or None)
+        else:
+            data=details(get_db(),metric,request.args.get('q',''),request.args.get('page',1,type=int),reply_view=request.args.get('view','useful'))
     except ValueError:
         abort(404)
     return render_template('overview_detail.html',**data)
