@@ -68,3 +68,28 @@ def test_logs_redact_secrets_and_keep_history(system):
   assert 'very-private-key'not in redact('Bearer very-private-key')
   d=get_db();daily.event(d,'launch.paused',{'reason':'temporary DNS failure'})
   result=page(d);assert result['total']==1 and 'DNS'in result['rows'][0]['detail']
+
+@pytest.mark.parametrize('harder_pause',[False,True])
+def test_independent_monitor_recovery_preserves_newer_hard_pause(system,monkeypatch,harder_pause):
+ from email_system import launch_campaign as launch
+ app,time=system
+ with app.context():
+  d=get_db();launch.configure(d,'2026-12-29');launch.pause(d,launch.current(d),'temporary network',True,time[0]);d.commit()
+  def probe(*args,**kwargs):
+   assert not d.in_transaction
+   if harder_pause:
+    launch.pause(d,launch.current(d),'unknown delivery',False,time[0]);d.commit()
+   return True
+  monkeypatch.setattr('email_system.mailer.test_account',probe)
+  result=launch.recover_from_monitor(app,time[0]+timedelta(minutes=31))
+  assert result is (not harder_pause)
+  assert launch.current(d)['status']==('paused'if harder_pause else'running')
+
+def test_paused_dispatch_does_not_scan_thousands_of_unattempted_jobs(system,monkeypatch):
+ from email_system import launch_campaign as launch,celery_app
+ app,time=system
+ with app.context():
+  d=get_db();launch.configure(d,'2026-12-29');launch.pause(d,launch.current(d),'network',True,time[0]);job(d,1);d.commit()
+ monkeypatch.setattr(celery_app,'runtime',app)
+ monkeypatch.setattr(celery_app,'process_one',lambda *a:pytest.fail('paused queue must not enter full claim scans'))
+ assert celery_app.dispatch_due_jobs.run()==0

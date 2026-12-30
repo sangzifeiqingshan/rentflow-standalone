@@ -241,6 +241,42 @@ def maybe_resume(app,db,campaign,now=None):
     event(db,'launch.resumed',{'reason':'冷却结束，连接探测通过后自动恢复'})
 
 
+def recover_from_monitor(app,now=None):
+    """Probe outside a write transaction, then compare-and-set the same pause.
+
+    This path does not depend on the Celery mailbox-poll queue being responsive.
+    A newer/harder pause always wins over an old successful probe.
+    """
+    from .db import get_db,begin_write
+    db=get_db();campaign=current(db)
+    if not campaign or campaign['status']!='paused' or not campaign['resume_after'] or stamp(now)<campaign['resume_after']:db.commit();return False
+    account=db.execute('SELECT * FROM mail_accounts ORDER BY id LIMIT 1').fetchone();db.commit()
+    passed=False;detail=''
+    try:
+        from .mailer import test_account
+        if not account or not test_account(account,timeout=10):raise RuntimeError('SMTP探测未通过')
+        if campaign['pause_reason'].startswith('自动回复'):
+            from .rentflow_agent.llm_client import OpenAICompatibleClient
+            if OpenAICompatibleClient(timeout=30,connect_retries=0).complete([{'role':'user','content':'Return only JSON: {"ready":true}'}]).get('ready')is not True:raise RuntimeError('模型探测未通过')
+        passed=True
+    except Exception as exc:detail=type(exc).__name__
+    begin_write(db)
+    latest=current(db)
+    if not latest or any(latest[k]!=campaign[k]for k in ('status','pause_reason','resume_after')):
+        db.rollback();return False
+    from .daily_outreach import event
+    if passed:
+        baseline=db.execute('SELECT COALESCE(MAX(id),0) n FROM rental_launch_events WHERE campaign_id=?',(campaign['id'],)).fetchone()['n']
+        replies=db.execute('SELECT COALESCE(MAX(id),0) n FROM auto_reply_messages').fetchone()['n']
+        db.execute("UPDATE rental_launch_campaigns SET status='running',pause_reason='',resume_after='',failure_baseline_id=?,reply_failure_baseline_id=? WHERE id=?",(baseline,replies,campaign['id']))
+        event(db,'launch.resumed',{'reason':'独立监控冷却探测通过，恢复新外联'})
+    else:
+        due=stamp((now or datetime.now(timezone.utc))+timedelta(minutes=30))
+        db.execute('UPDATE rental_launch_campaigns SET resume_after=? WHERE id=?',(due,campaign['id']))
+        event(db,'launch.probe_failed',{'reason':'独立监控探测未通过：'+detail,'resume_after':due})
+    db.commit();return passed
+
+
 def check_reply_health(db,campaign,now=None):
     if db.execute("SELECT 1 FROM rental_launch_openings o JOIN mail_jobs j ON j.id=o.job_id WHERE o.campaign_id=? AND j.delivery_stage='unknown' LIMIT 1",(campaign['id'],)).fetchone():
         pause(db,campaign,'首封出现投递结果未知，暂停新外联等待可信核对',now=now);return

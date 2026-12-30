@@ -38,6 +38,20 @@ def test_reply_crossing_closing_time_waits_without_smtp_and_resumes_once(system,
     assert len(sent)==1
 
 
+def test_reply_state_uses_native_boolean_for_postgresql_case(system,monkeypatch):
+    app,account,sent,model=system;checked=[]
+    class Spy:
+        def __init__(self,db):self.db=db
+        def __getattr__(self,key):return getattr(self.db,key)
+        def execute(self,sql,params=()):
+            if 'manual_handoff=CASE WHEN ?'in sql:
+                assert isinstance(params[1],bool);checked.append(True)
+            return self.db.execute(sql,params)
+    monkeypatch.setattr(auto_reply,'get_db',lambda:Spy(get_db()))
+    receive(app,account,1492)
+    assert checked and len(sent)==1
+
+
 def retry_client(app):
     client = app.test_client()
     with client.session_transaction() as session:

@@ -20,6 +20,8 @@ from .inbox_sync import scan_mailboxes, extract_one_reply
 
 runtime = create_app({"START_WORKER": False, "QUEUE_BACKEND": "celery"})
 celery = Celery("mailpilot", broker=runtime.config["REDIS_URL"], backend=runtime.config["REDIS_URL"])
+if runtime.config.get('OUTREACH_DAILY_LIMIT_ENABLED'):
+    celery.conf.task_routes={'email_system.celery_app.dispatch_due_jobs':{'queue':'mail_send'}}
 celery.conf.update(
     timezone=runtime.config["APP_TIMEZONE"],
     beat_schedule={
@@ -46,10 +48,12 @@ celery.conf.update(
         "dispatch-due-mail-jobs": {
             "task": "email_system.celery_app.dispatch_due_jobs",
             "schedule": 3.0,
+            "options": {"expires": 3},
         },
         "poll-auto-replies": {
             "task": "email_system.celery_app.poll_auto_replies",
             "schedule": runtime.config["AUTO_REPLY_POLL_INTERVAL_SECONDS"],
+            "options": {"expires": runtime.config["AUTO_REPLY_POLL_INTERVAL_SECONDS"]},
         },
         "dispatch-webhook-events": {
             "task": "email_system.celery_app.dispatch_webhook_events",
@@ -117,10 +121,27 @@ def start_rentflow_feishu(**_kwargs):
     start_finance_listener(runtime)
 
 
-@celery.task(name="email_system.celery_app.dispatch_due_jobs")
-def dispatch_due_jobs():
+@celery.task(name="email_system.celery_app.dispatch_due_jobs",bind=True)
+def dispatch_due_jobs(self):
     """并发处理到期邮件；SQLite 原子领取机制防止重复发送。"""
     processed = 0
+    if (runtime.config.get('OUTREACH_DAILY_LIMIT_ENABLED') and not self.request.called_directly
+            and self.request.delivery_info.get('routing_key')!='mail_send'):
+        # Old broker ticks are disposable: durable mail jobs stay in PostgreSQL.
+        return 0
+    # A paused campaign with 40k queued rows must not consume the worker pool
+    # repeatedly scanning an ineligible queue while recovery waits behind it.
+    with runtime.context():
+        database=get_db()
+        from .launch_campaign import current
+        campaign=current(database)
+        if campaign and campaign['status']=='paused':
+            retry=bool(campaign['resume_after'])
+            due=database.execute("SELECT 1 FROM mail_jobs WHERE status='queued' AND scheduled_at<=? AND (external_thread_key<>'' OR (?=1 AND attempts BETWEEN 1 AND 3)) LIMIT 1",(datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),int(retry))).fetchone()
+            if not due:
+                database.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('dispatch_heartbeat',?)",(datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),))
+                database.commit();return 0
+        database.commit()
     concurrency = max(1, int(runtime.config.get("MAIL_SEND_CONCURRENCY", 4)))
     with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="celery-mail-send") as executor:
         while True:

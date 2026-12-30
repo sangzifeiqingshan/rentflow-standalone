@@ -63,6 +63,11 @@ services:
     command: ["celery", "-A", "email_system.celery_app.celery", "beat", "--loglevel=INFO", "--schedule=/app/instance/celerybeat-schedule"]
     depends_on:
       api: {condition: service_healthy}
+  sender:
+    <<: *runtime
+    command: ["celery", "-A", "email_system.celery_app.celery", "worker", "--loglevel=INFO", "--concurrency=1", "-Q", "mail_send", "-n", "sender@%h"]
+    depends_on:
+      api: {condition: service_healthy}
   monitor:
     <<: *runtime
     command: ["python", "tools/run_monitor.py"]

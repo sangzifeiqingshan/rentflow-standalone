@@ -75,6 +75,9 @@ def snapshot():
 def check_alerts(app, previous):
     """相同异常只推送一次，恢复后发送解除通知。"""
     with app.context():
+        if app.config.get('OUTREACH_DAILY_LIMIT_ENABLED'):
+            from .launch_campaign import recover_from_monitor
+            recover_from_monitor(app)
         current = tuple(snapshot()["alerts"])
         if current != previous:
             text = "MailPilot 告警：" + "，".join(current) if current else "MailPilot 监控已恢复"

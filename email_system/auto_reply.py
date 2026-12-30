@@ -775,7 +775,7 @@ def _handle_message(app, account, raw, message_id):
             WHERE account_id=? AND thread_key=? AND pending_id=?""",
             (
                 next_state,
-                int(bool(decision.get('human_control'))),
+                bool(decision.get('human_control')),
                 outbound if success else parent,
                 int(success),
                 stamp if success else None,
@@ -1079,6 +1079,9 @@ def _poll_one_account(app, account):
                 "UPDATE auto_reply_poll_state SET last_error_at=CURRENT_TIMESTAMP WHERE account_id=?",
                 (account["id"],),
             )
+            from .daily_outreach import event
+            from .operation_logs import redact
+            event(database,'mailbox.poll_failed',{'reason':redact(type(exc).__name__+': '+str(exc)),'account_id':account['id']})
             database.commit()
             return 0
 

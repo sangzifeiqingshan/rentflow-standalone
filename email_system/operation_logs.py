@@ -15,7 +15,7 @@ def page(db,page=1,category='all'):
     choices={
       'sending':"SELECT 'send:'||CAST(e.id AS TEXT) log_id,e.created_at,CASE WHEN e.result='failed' THEN '警告' ELSE '信息' END level,'首询投递' category,e.job_id,j.recipients recipient,e.result action,e.detail detail FROM rental_launch_events e LEFT JOIN mail_jobs j ON j.id=e.job_id",
       'reply':"SELECT 'reply:'||CAST(id AS TEXT) log_id,COALESCE(NULLIF(replied_at,''),received_at) created_at,CASE WHEN status IN ('failed','uncertain') THEN '警告' ELSE '信息' END level,'自动回复' category,NULL job_id,sender recipient,status action,error_message detail FROM auto_reply_messages",
-      'system':"SELECT 'audit:'||CAST(id AS TEXT) log_id,created_at,'信息' level,'系统调度' category,NULL job_id,'' recipient,kind action,payload_json detail FROM rental_events WHERE SUBSTR(kind,1,6)='launch' OR SUBSTR(kind,1,15)='outreach_daily.' OR kind='scheduled_inquiry_toggle'"
+      'system':"SELECT 'audit:'||CAST(id AS TEXT) log_id,created_at,'信息' level,'系统调度' category,NULL job_id,'' recipient,kind action,payload_json detail FROM rental_events WHERE SUBSTR(kind,1,6)='launch' OR SUBSTR(kind,1,15)='outreach_daily.' OR SUBSTR(kind,1,8)='mailbox.' OR kind='scheduled_inquiry_toggle'"
     }
     if category not in ('all',*choices):category='all'
     sql=' UNION ALL '.join(choices.values()if category=='all'else[choices[category]])

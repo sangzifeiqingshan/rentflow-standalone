@@ -30,19 +30,22 @@ def event(db,kind,payload):
 
 def eligible(db,job,recipients,now=None):
     if not enabled():return True
-    now,day=clock(now);reason=''
+    now,day=clock(now);reason='';scope='recipient'
     slots=[db.execute('SELECT * FROM outreach_daily_limits WHERE local_day=? AND recipient=?',(day,email)).fetchone()for email in recipients]
     if any(row and row['state']!='released' and row['job_id']!=job['id']for row in slots):reason='该收件邮箱在加州当日已有首询或投递待确认，顺延下一工作日'
     owned=sum(bool(row and row['job_id']==job['id'] and row['state']!='released')for row in slots)
     if not reason and owned<len(recipients):
         total=db.execute('SELECT COUNT(*) n FROM outreach_daily_limits WHERE local_day=? AND '+ACTIVE,(day,)).fetchone()['n']
         account=db.execute('SELECT COUNT(*) n FROM outreach_daily_limits WHERE local_day=? AND account_id=? AND '+ACTIVE,(day,job['account_id'])).fetchone()['n']
-        if total+len(recipients)-owned>current_runtime.config['OUTREACH_DAILY_TOTAL']:reason='加州当日首询总额度已用完'
-        elif account+len(recipients)-owned>current_runtime.config['OUTREACH_DAILY_PER_ACCOUNT']:reason='该发件账号加州当日首询额度已用完'
+        if total+len(recipients)-owned>current_runtime.config['OUTREACH_DAILY_TOTAL']:reason='加州当日首询总额度已用完';scope='all'
+        elif account+len(recipients)-owned>current_runtime.config['OUTREACH_DAILY_PER_ACCOUNT']:reason='该发件账号加州当日首询额度已用完';scope='account'
     if not reason:return True
     due=next_day(now)
-    changed=db.execute("UPDATE mail_jobs SET scheduled_at=?,error_message=? WHERE id=? AND status='queued' AND scheduled_at<?",(due,reason,job['id'],due))
-    if changed.rowcount:event(db,'outreach_daily.deferred',{'job_id':job['id'],'reason':reason,'local_day':day,'next_at':due})
+    where="status='queued' AND scheduled_at<? AND external_thread_key='' AND (campaign_send=1 OR scheduled_inquiry=1)";args=[due,reason,due]
+    if scope=='account':where+=' AND account_id=?';args.append(job['account_id'])
+    elif scope=='recipient':where+=' AND LOWER(recipients)=?';args.append(job['recipients'].lower())
+    changed=db.execute('UPDATE mail_jobs SET scheduled_at=?,error_message=? WHERE '+where,tuple(args))
+    if changed.rowcount:event(db,'outreach_daily.deferred',{'job_id':job['id'],'reason':reason,'local_day':day,'next_at':due,'queued_count':changed.rowcount})
     return False
 
 
@@ -54,7 +57,7 @@ def reserve(db,job,recipients,now=None):
         row=db.execute('SELECT job_id FROM outreach_daily_limits WHERE local_day=? AND recipient=?',(day,email)).fetchone()
         if row['job_id']!=job['id']:raise RuntimeError('每日收件人名额竞争，已阻止重复提交')
         # Future senders stay queued; no duplicate task is discarded.
-        db.execute("UPDATE mail_jobs SET scheduled_at=? WHERE status='queued' AND id<>? AND LOWER(recipients)=? AND external_thread_key='' AND scheduled_at<?",(next_day(now),job['id'],email,next_day(now)))
+        db.execute("UPDATE mail_jobs SET scheduled_at=? WHERE status='queued' AND id<>? AND LOWER(recipients)=? AND external_thread_key='' AND (campaign_send=1 OR scheduled_inquiry=1) AND scheduled_at<?",(next_day(now),job['id'],email,next_day(now)))
 
 
 def finish(db,job,success=False,uncertain=False):
