@@ -4,7 +4,9 @@ import hashlib
 import re
 
 from .rental_evidence import conditional_bills, rent_total_uncertain
+from .rental_identity import answer as identity_answer, suppresses_questions
 from .rental_location_policy import active_field, current_location_policy
+from .rental_quotes import merge_quotes, normalize_quotes
 
 from .rental_requirements import (
     VERSION, LABELS, QUESTIONS, RequirementsError, apply_extraction, plan, reply_for, upgrade_state, preface_answers,
@@ -35,15 +37,26 @@ def _citation(item,sources):
     return sid,quote
 
 
+def _norm_text(value):
+    return re.sub(r'[^\w]','',str(value or '').casefold())
+
+
 def _scoped_reference(item,sources):
     sid,quote=_citation(item,sources)
+    if sid!='current' and not sid.startswith(('attachment_','link_')):
+        raise RequirementsError('办公室引用必须来自本轮正文、附件或已读房源资料')
     reference=item.get('reference','')
-    if sid!='current' or not isinstance(reference,str) or not reference.strip() or len(reference)>300 or reference not in quote:
+    if not isinstance(reference,str) or not reference.strip() or len(reference)>300 or _norm_text(reference) not in _norm_text(quote):
         raise RequirementsError('办公室引用必须来自本轮明确的地址、房号或原话')
-    normalized=re.sub(r'[^\w]','',reference.casefold())
-    if any(re.sub(r'[^\w]','',marker.casefold()) not in normalized for marker in REFERENCE.findall(quote)):
+    normalized=_norm_text(reference)
+    if sid=='current' and any(_norm_text(marker) not in normalized for marker in REFERENCE.findall(quote)):
         raise RequirementsError('同一段包含不同办公室，需拆分条件原话')
-    return reference.strip(),quote
+    return reference.strip(),quote,sid
+
+
+def _aggregate_yes(text):
+    return bool(re.match(r'\s*(?:all\s+(?:yes|correct|right|good)|yes\s+to\s+all|everything\s+(?:yes|correct))\b',
+                         str(text or ''), re.I))
 
 
 def safe_extract(state,raw,sources,message_key,last_question=''):
@@ -59,6 +72,10 @@ def safe_extract(state,raw,sources,message_key,last_question=''):
     issues=[{'field':'','code':'invalid_intent'}] if intent_issue else [];ambiguities=[]
     updates=raw.get('updates',[])
     if not isinstance(updates,list):updates=[];issues.append({'field':'','code':'invalid_updates'})
+    if _aggregate_yes(sources.get('current','')) and len(updates)>1:
+        # "All yes" cannot confirm several conditions in one message.
+        issues.append({'field':'','code':'aggregate_yes_multiple'})
+        updates=[]
     for update in updates[:len(LABELS)]:
         try:
             single={'intent':intent,'updates':[update],'questions':shell['questions']}
@@ -161,7 +178,18 @@ def _adapt_plan(child,metadata):
     if detail=='no_options':
         decision={**decision,'status':'waiting_options','next_fields':[],'review_reasons':[]}
     if decision['status']=='not_suitable':decision['continue_contact']=True
-    if decision['status']=='collecting' and not decision.get('negotiation_fields') and not decision.get('clarification') and not decision.get('conflict') and not decision.get('manual_reask'):
+    identity=child.get('identity_gate')
+    if identity and decision['status'] not in {'withdrawn'} and suppresses_questions(identity,child):
+        decision={**decision,'next_fields':[],'identity_suppressed':True,
+                  'identity_invite': not bool(identity.get('pending'))}
+    if (child.get('quotes') and decision['status']=='collecting'
+            and not decision.get('identity_suppressed') and not decision.get('clarification')
+            and not decision.get('conflict') and not decision.get('manual_reask')
+            and not decision.get('negotiation_fields')
+            and {'monthly_rent','rental_available'} & set(decision['missing'])):
+        decision={**decision,'quote_followup':True,
+                  'next_fields':['monthly_rent'] if 'monthly_rent' in decision['missing'] else ['rental_available']}
+    if decision['status']=='collecting' and not decision.get('negotiation_fields') and not decision.get('clarification') and not decision.get('conflict') and not decision.get('manual_reask') and not decision.get('quote_followup') and not decision.get('identity_suppressed'):
         # Resolve eligibility and rental structure before optional service detail.
         priority=['rental_available','commercial_address','shared_office','independent_office',
                   'monthly_rent','independent_water_bill','independent_electricity_bill',
@@ -216,6 +244,15 @@ _SCOPE_VARIANTS = {
     ),
 }
 
+_LISTING_VARIANTS = {
+    'formal': ('Could you share the specific available independent offices, including the address or suite, size and total monthly rent?',
+               'Please share the specific available independent offices, with the address or suite, size and total monthly rent.'),
+    'neutral': ('Could you share the specific available independent offices, including the address or suite, size and total monthly rent?',
+                'Please share the specific available independent offices, with the address or suite, size and total monthly rent.'),
+    'casual': ('Could you share the specific independent offices that are available, with the address or suite, size and total monthly rent?',
+               'Please share the specific independent offices available, with the address or suite, size and total monthly rent.'),
+}
+
 _CLARIFY_GENERIC_VARIANTS = {
     'formal': (
         'Could you clarify the point in your message so we can record it accurately?',
@@ -243,20 +280,32 @@ def _scope_question(style_id):
 @current_location_policy
 def _render(child,decision):
     style_id=state_style(child);greeting=reply_greeting(style_id)
-    from .rental_autonomy import enabled as autonomous
+    from .mail_content import short_confusion
+    from .rental_autonomy import enabled as autonomous_mode
     current=child.get('current_business_text','').strip()
-    if autonomous() and re.fullmatch(r'what[?!.\s]*',current,re.I):
-        return preface_answers(child,greeting+'\n\nDo you have any suitable offices you could share?')
     if decision['status']=='waiting_options':
-        if autonomous():
-            return (greeting+'\n\nThank you for letting us know. We do not have a fixed floor-area requirement. '
-                'Do you have another independent office within USD 5,000 per month, or a colleague who could help?')
+        if autonomous_mode():
+            return (greeting+'\n\nThank you for letting us know. We understand you do not have a suitable office of that size available at the moment. '
+                'We do not have a fixed floor-area requirement, so please keep us in mind if another independent office within USD 5,000 per month becomes available, or let us know if a colleague could help.')
         if style_id==DEFAULT_STYLE:
             text=('Thanks for letting us know. Please keep us in mind if a suitable independent commercial office '
                   'becomes available. We will respect your preferred timing for any further contact.')
         else:
             text=_formality_variant(style_id,'waiting_options',_WAITING_OPTIONS_VARIANTS)
         return f'{greeting}\n\n{text}'
+    if short_confusion(current) and decision['status'] not in {'withdrawn'}:
+        text=('We are looking for an independent office to rent, not a shared or coworking space, with total monthly rent '
+              'up to USD 5,000 and a flexible lease length. Are you the person who handles suitable offices for rent, '
+              'or could you point us to the right contact?')
+        return f'{greeting}\n\n{text}'
+    gate=child.get('identity_gate')
+    if gate and decision.get('identity_suppressed'):
+        parts=list(gate.get('answers') or [])
+        if decision.get('identity_invite'):
+            parts.append('Please share the available properties and their terms.'
+                         if gate.get('kind')=='precondition' else
+                         'Please share the specific available offices and their terms.')
+        return f'{greeting}\n\n' + ' '.join(dict.fromkeys(parts))
     if decision.get('continue_contact'):
         from .rental_requirements import progressive_discovery
         if progressive_discovery():
@@ -283,6 +332,22 @@ def _render(child,decision):
             text=('This particular office does not meet our requirements. Do you have or know of another available '
                   'independent commercial office within our budget?')
         return f'{greeting}\n\n{text}'
+    from .rental_requirements import _policy_answers
+    listing_fields={'rental_available','shared_office','independent_office','monthly_rent'}
+    if (not child.get('facts') and not child.get('quotes') and decision['status']=='collecting'
+            and not decision.get('clarification') and not decision.get('conflict')
+            and not decision.get('manual_reask') and not decision.get('negotiation_fields')
+            and not decision.get('quote_followup') and not decision.get('identity_suppressed')
+            and child.get('questions')
+            and set(decision.get('next_fields',[])) <= listing_fields):
+        answers=_policy_answers(child)
+        if not any('?' in item for item in answers):
+            if style_id==DEFAULT_STYLE:
+                invitation='Could you share the specific available independent offices, including the address or suite, size and total monthly rent?'
+            else:
+                invitation=_formality_variant(style_id,'listing_request',_LISTING_VARIANTS)
+            return preface_answers(child,f'{greeting}\n\n{invitation}')
+        return preface_answers(child,greeting+'\n\n').rstrip()
     body=reply_for(child,decision)
     if decision.get('clarification'):
         fields=[f for f in decision.get('next_fields',[]) if f in QUESTIONS]
@@ -314,6 +379,8 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
         raw=normalize_dialogue(raw,sources['current'])
         from .call_requests import requested
         if requested(sources['current']) and not control and raw.get('intent')=='human':raw['intent']='business'
+        if not control and raw.get('intent')=='human' and identity_answer(sources['current'],preferences):
+            raw['intent']='business'
     if control:
         raw={'intent':'stop_contact' if control=='stop' else 'human','updates':[],'questions':[]}
     state=_prepare(previous,property_id);contexts=state['office_contexts'];active=state.get('active_office','base')
@@ -330,18 +397,29 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
     if detail=='no_options' and not no_current_options(sources.get('current','')):metadata['conversation_intent']=''
     current=sources.get('current','');groups=[];scope_problem=False
     office_items=raw.get('offices')
+    top_questions=[q for q in raw.get('questions',[]) if isinstance(q,str) and q and q in current] if isinstance(raw.get('questions'),list) else []
     if isinstance(office_items,list) and office_items:
         for item in office_items[:8]:
             try:
-                ref,quote=_scoped_reference(item,sources)
+                ref,quote,sid=_scoped_reference(item,sources)
                 extraction=item.get('extraction',{})
                 if not isinstance(extraction,dict):raise RequirementsError('办公室事实格式错误')
-                groups.append((reference_key(ref),ref,extraction,{'current':quote}))
+                if top_questions:
+                    extraction={**extraction,'questions':list(dict.fromkeys([*(extraction.get('questions') or []),*top_questions]))}
+                if sid=='current':
+                    group_sources={'current':quote}
+                else:
+                    group_sources={**({'current':current} if current else {}),sid:sources[sid]}
+                groups.append((reference_key(ref),ref,extraction,group_sources))
             except RequirementsError:scope_problem=True
     elif isinstance(raw.get('office_reference'),dict):
         try:
-            ref,quote=_scoped_reference(raw['office_reference'],sources)
-            groups=[(reference_key(ref),ref,{k:v for k,v in raw.items() if k in BASE_KEYS},{'current':quote})]
+            ref,quote,sid=_scoped_reference(raw['office_reference'],sources)
+            if sid=='current':
+                group_sources={'current':quote}
+            else:
+                group_sources={**({'current':current} if current else {}),sid:sources[sid]}
+            groups=[(reference_key(ref),ref,{k:v for k,v in raw.items() if k in BASE_KEYS},group_sources)]
         except RequirementsError:scope_problem=True
     else:
         known_ref=contexts[active]['reference'] or contexts[active].get('property_id','')
@@ -379,6 +457,9 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
         office=contexts[office_id];child=copy.deepcopy(office['state'])
         child['reply_preferences']=dict(preferences or {})
         child['current_business_text']=sources['current']
+        child['current_message_key']=str(message_key)
+        child['office_reference']=ref
+        child['identity_gate']=identity_answer(sources['current'],preferences) or None
         # Bare acknowledgements can only answer a single actually submitted target.
         allowed=actual_question_confirmed and (not previous_targets or (len(previous_targets)==1 and previous_targets[0]['office_id']==office_id))
         if not allowed:
@@ -399,6 +480,10 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
             if field in child.get('facts',{}):child.setdefault('conditional_previous',{})[field]=child['facts'].pop(field)
         extraction=copy.deepcopy(extraction)
         if isinstance(extraction.get('updates'),list):extraction['updates']=[u for u in extraction['updates'] if not (isinstance(u,dict) and u.get('field') in conditional)]
+        raw_quotes=extraction.get('quotes') if isinstance(extraction.get('quotes'),list) else (
+            raw.get('quotes') if len(groups)==1 and isinstance(raw.get('quotes'),list) else [])
+        if raw_quotes:
+            merge_quotes(child,normalize_quotes(raw_quotes,sources,message_key))
         child.pop('recent_changes',None)
         child=safe_extract(child,extraction,scoped_sources,message_key,last_question)
         from .rental_autonomy import enabled as autonomous
@@ -445,7 +530,8 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
 
 
 DIALOGUE_EXTENSION='''
-Optional multi-office output: offices=[{"reference":"verbatim address/suite","source_id":"current","evidence":"contiguous paragraph for THIS office including its reference","extraction":{intent,updates,questions,ambiguities,compensation_refusals}}]. Each update's current evidence must occur inside that office paragraph. Never copy facts between offices. For a single explicitly identified office you may use office_reference={reference,source_id,evidence} with the ordinary top-level extraction. When changing offices always supply its explicit reference. If multiple offices are offered, scope each set separately, never put mixed facts in top-level updates.
+Optional multi-office output: offices=[{"reference":"verbatim address/suite","source_id":"current|attachment_N|link_N","evidence":"contiguous paragraph for THIS office including its reference","extraction":{intent,updates,questions,ambiguities,compensation_refusals}}]. Each update's evidence must occur inside that office paragraph/source. Never copy facts between offices. For a single explicitly identified office you may use office_reference={reference,source_id,evidence} with the ordinary top-level extraction. When changing offices always supply its explicit reference. If multiple offices are offered, scope each set separately, never put mixed facts in top-level updates. Brochure attachments (source_id attachment_N) can define separate offices when each office has its own reference in the quoted attachment text.
+Optional quotes=[...] records per-property/per-suite rate quotes and areas from the current mail, attachments or read listing pages; see the extraction rules. A per-square-foot or base-only quote is not a confirmed total monthly rent.
 Optional commitments/conditions/opportunities are lists of {field,kind,source_id,evidence,description,condition,reference}. Evidence must be verbatim current mail; description and condition must themselves be verbatim parts of it. Do not invent dates. conditions mark requirements available only AFTER a prerequisite, not already satisfied. opportunities kind is viewing/application_offer. conversation_intent may be viewing/application_offer/no_options. No available office is not the same as stop all contact.
 Optional stop_scope={scope:"contact|conversation|office",source_id,evidence} must reflect the actual scope requested. Do not infer global unsubscribe from one unsuitable room.
 For an unclear currency/unit or unsupported claim, omit that uncertain update and keep other grounded facts; do not guess USD from a bare $.

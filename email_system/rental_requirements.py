@@ -7,7 +7,11 @@ import zlib
 from decimal import Decimal
 
 from .rental_evidence import rent_total_uncertain
+from .rental_identity import (
+    answer as identity_answer, classify as classify_identity, suppresses_questions as identity_suppresses,
+)
 from .rental_location_policy import active_field, current_location_policy
+from .rental_quotes import quote_followup_question, quote_notes
 from .rentflow_agent.styles import (
     DEFAULT_STYLE, canonical_style_id, get_style, reply_greeting, style_formality, style_variant,
 )
@@ -78,6 +82,15 @@ VIDEO_SCOPES = {
 PRICE_NUMBER = re.compile(r'\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?')
 BARE_YES = {'yes', 'ok', 'okay', 'sure', '可以', '是', '好的', '没问题'}
 BARE_ANSWERS = BARE_YES | {'no', 'nope', '不', '不行', '不可以', '不能'}
+
+
+def _bare_answer(evidence):
+    text = str(evidence or '').strip(' .!。！,，').lower()
+    if text in BARE_ANSWERS:
+        return True
+    return bool(re.fullmatch(r'(?:all\s+|everything\s+|all of (?:them|it)\s+)?(?:yes|yeah|yep|yup|correct|right|affirmative|'
+                             r'that(?:\'s| is) (?:fine|correct|right)|sounds good|是|对|好的|可以|都行|全部(?:是|可以)?)',
+                             text, re.I))
 
 
 def upgrade_state(state):
@@ -417,12 +430,16 @@ def apply_extraction(state, raw, sources, message_key, last_question=''):
         if type(update['correction']) is not bool:
             raise RequirementsError('correction 必须是布尔值')
         targeted = sid == 'current' and state.get('last_asked_fields') == [field]
-        if evidence.strip(' .!。！').lower() in BARE_ANSWERS and not targeted:
+        if _bare_answer(evidence) and not targeted:
             ambiguities.append(field)
             continue
         if field in BOOL_FIELDS:
             if type(item) is not bool:
                 raise RequirementsError('条件确认必须是布尔值，未知时不要更新')
+            if (field == 'rental_available' and item is False
+                    and re.search(r'that small|this small|that size|this size|那么小|面积太小', evidence, re.I)):
+                # No office in that size range is not proof that a specific premises is unavailable.
+                continue
             from .rental_evidence import boolean_contradiction
             if boolean_contradiction(field,item,evidence):
                 raise RequirementsError('正向确认与原文明确否定冲突，需自动澄清')
@@ -793,6 +810,10 @@ def _reply_body(state, decision):
         if courtesy:
             return f'{greeting}\n\n{courtesy}'
         return f'{greeting}\n\nThank you for your message.'
+    if decision.get('quote_followup') and not decision.get('clarification'):
+        quote_question = quote_followup_question(state)
+        if quote_question:
+            return f'{greeting}\n\n{quote_question}'
     questions = []
     for field in decision['next_fields']:
         styled = ''
@@ -829,6 +850,16 @@ def _policy_answers(state):
     style_id = state_style(state)
     from .rental_autonomy import enabled as autonomous
     automatic = autonomous()
+    current_text = state.get('current_business_text', '')
+    identity_text = current_text or '\n'.join(
+        question for question in state.get('questions', []) if isinstance(question, str))
+    identity = identity_answer(identity_text, preferences) if identity_text else None
+    if identity:
+        for item in identity['answers']:
+            if item not in answers:
+                answers.append(item)
+    from .call_requests import requested as call_requested
+    wants_call = automatic and call_requested(current_text)
 
     def pick(key, formal, neutral, casual):
         return _formality_variant(style_id, key, {
@@ -895,6 +926,10 @@ def _policy_answers(state):
         viewing = viewing_prefix + viewing_suffix
 
     for question in state.get('questions', []):
+        if classify_identity(question).get('topics'):
+            # Already answered above from configured company/profile values or
+            # explicitly listed as pending confirmation.
+            continue
         from .company_library import company_answers
         known_company_answers = company_answers(preferences, question)
         for answer in known_company_answers:
@@ -972,22 +1007,40 @@ def _policy_answers(state):
                 answers.append('We are asking whether you have an independent office available to rent, with total monthly rent up to USD 5,000. Our lease length is flexible.')
                 continue
             if re.search(r'why not|not normal',question,re.I):
-                profile=preferences.get('company_profile',{})
-                answer=('I understand why you need the tenant details. '+
-                    ('The tenant company is '+profile['legal_name']+'. ' if profile.get('legal_name') else '')+
-                    ('Our business activity is '+profile['business_activity']+'.' if profile.get('business_activity') else 'The tenant identity needs to be confirmed before we can provide company-specific information.'))
+                profile=preferences.get('company_profile') or {}
+                legal=profile.get('legal_name') or preferences.get('tenant_legal_name','')
+                business=profile.get('business_activity') or preferences.get('tenant_business_activity','')
+                if legal or business:
+                    answer=('I understand why you need the tenant details. '+
+                        ('The tenant company is '+legal+'. ' if legal else '')+
+                        ('Our business activity is '+business+'.' if business else 'The tenant identity needs to be confirmed before we can provide company-specific information.'))
+                else:
+                    answer=('I understand why you need the tenant details. The tenant company identity and business details are still pending confirmation on our side; I cannot provide them yet and will not invent them.')
                 if answer not in answers:answers.append(answer)
                 continue
-            answer = pick('policy_unknown',
-                          'For preferences we have not yet confirmed, could you share the available options so we can evaluate them alongside the rental conditions?',
-                          'For preferences we have not yet confirmed, could you share the available options so we can evaluate them alongside the rental conditions?',
-                          "For anything we haven't confirmed yet, could you share the available options so we can weigh them against the rental conditions?")
+            if re.search(r'please advise|let me know when you have a moment|discuss the requirements',question,re.I) or re.search(r'sent me your email|regarding your inquiry|forwarded',current_text,re.I):
+                if re.search(r'please advise',current_text,re.I) and not re.search(r'discuss the requirements',current_text,re.I):
+                    answer=pick('policy_referral',
+                        'Thank you for forwarding this. Could the person handling leasing share any available independent offices? We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.',
+                        'Thanks for forwarding this. Could the person handling leasing share any available independent offices? We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.',
+                        'Thanks for passing this on. Could whoever handles leasing share any available independent offices? We need an independent office with total monthly rent up to USD 5,000 and flexible lease length.')
+                else:
+                    answer=pick('policy_referral_requirements',
+                        'Thank you for reaching out. We are looking for an independent office, not shared or coworking space, with total monthly rent up to USD 5,000 and flexible lease length. Could you share a specific available office with its address, size and total monthly rent?',
+                        'Thanks for reaching out. We are looking for an independent office, not shared or coworking space, with total monthly rent up to USD 5,000 and flexible lease length. Could you share a specific available office with its address, size and total monthly rent?',
+                        "Thanks for getting in touch. We're looking for an independent office, not shared or coworking space, with total monthly rent up to USD 5,000 and a flexible lease length. Could you share a specific available office with its address, size and total monthly rent?")
+                if answer not in answers:answers.append(answer)
+                continue
+            if wants_call and re.search(r'\b(?:call|phone|available|availability|when)\b',question,re.I):
+                continue
+            answer = pick('policy_general_inquiry',
+                          'Our inquiry concerns renting an independent office, with total monthly rent up to USD 5,000 and flexible lease length. Could you share the available independent offices and their terms?',
+                          'Our inquiry concerns renting an independent office, with total monthly rent up to USD 5,000 and flexible lease length. Could you share the available independent offices and their terms?',
+                          'We are looking to rent an independent office, with total monthly rent up to USD 5,000 and a flexible lease length. Could you share the available independent offices and their terms?')
             if answer not in answers:
                 answers.append(answer)
-    if automatic:
-        from .call_requests import requested
-        if requested(state.get('current_business_text','')):
-            answers.append('Your request for a call has been noted for our team to follow up. We can continue discussing the available offices and terms by email in the meantime; no call time has been booked yet.')
+    if wants_call:
+        answers.append('Your request for a call has been noted; we cannot schedule or confirm phone calls here and no call time has been booked. We can continue by email. We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.')
     return list(dict.fromkeys(answers))
 
 
@@ -997,6 +1050,32 @@ def reply_for(state, decision):
     return preface_answers(state,body)
 
 
+_FACT_ACKNOWLEDGEMENTS = {
+    'independent_office': (True, 'Thank you for confirming the space is a separate, independent office.'),
+    'shared_office': (False, 'Thank you for confirming the space is a dedicated office rather than shared or coworking space.'),
+    'rental_available': (True, 'Thank you for confirming the office is available.'),
+    'independent_water_bill': (True, 'Thank you for confirming a separate water bill can be provided for the premises.'),
+    'independent_electricity_bill': (True, 'Thank you for confirming a separate electricity bill can be provided for the premises.'),
+}
+
+
+def _fact_acknowledgements(state):
+    current_key = str(state.get('current_message_key') or '')
+    if not current_key:
+        return []
+    updated = {field for field, item in state.get('facts', {}).items()
+               if isinstance(item, dict) and item.get('message_key') == current_key}
+    notes = []
+    for field, (expected, message) in _FACT_ACKNOWLEDGEMENTS.items():
+        item = state.get('facts', {}).get(field)
+        if not (isinstance(item, dict) and item.get('message_key') == current_key and item.get('value') is expected):
+            continue
+        if field == 'shared_office' and 'independent_office' in updated:
+            continue
+        notes.append(message)
+    return notes[:2]
+
+
 @current_location_policy
 def preface_answers(state,body):
     """Answer cited questions and explain changed conditions before advancing."""
@@ -1004,7 +1083,7 @@ def preface_answers(state,body):
         return body
     answers = _policy_answers(state)
     notes = _change_notes(state)
-    extra = [*answers, *notes]
+    extra = [*answers, *_fact_acknowledgements(state), *quote_notes(state), *notes]
     if extra:
         greeting = reply_greeting(state_style(state))
         prefix = greeting + '\n\n'
@@ -1034,13 +1113,22 @@ compensation_refusals contains only explicit refusal even if paid, or a clear No
 The correspondent may be a real-estate broker with no specific listing supplied yet. Do not invent an address or assume they own the premises; explain the requirements and ask for suitable offices. Do not merge conditions of different offices or infer independent-office eligibility from a broker's general business description. Company-profile configuration and crawler input specifications are outside this phase.
 The purpose is an autonomous email conversation that progresses toward renting a suitable office, not merely forwarding questions or completing a checklist. Extract questions so the reply can answer known preferences before advancing. Indoor condition, outdoor condition and outdoor company-name signage are THREE CONTENT REQUIREMENTS, not a mandatory count of three files. One outdoor clip may satisfy exterior_video and door_sign_video only when both the actual exterior and the sign are explicitly covered. No indoor company-name video is required.
 Correction to an already confirmed fact must be current explicit evidence with correction=true. Questions must quote current mail. Answering questions and drafting is performed separately by deterministic code.
+Phone and contact handling: a request for a phone call never replaces the other facts or questions in the same message; extract them normally. Asking for our contact name/number or company identity is an ordinary question, not intent human. Never mark intent human for an ordinary identity, contact or pricing question.
+Identity and use: "what type of business/use do you have" asks for the tenant company's actual business activity, not merely independent office use. A tenant's own utilities or a "separate commercial space with your own utilities" confirms independent_office (and shared_office=false) but does NOT confirm full separate water/electricity bills.
+Aggregate answers: "All yes" or similar cannot confirm multiple conditions at once; only a single clearly identified preceding question may be answered that way.
+Rate quotes and attachments: optional quotes=[{"reference":"property/address/broker area","source_id":"current|attachment_N|link_N","evidence":"verbatim contiguous quote containing the numbers used","currency":"USD","base_rate":number,"base_basis":"sf_month|sf_year|unknown","nnn_rate":number,"nnn_basis":"sf_month|sf_year|unknown","nnn_evidence":"optional verbatim quote containing the NNN number and its billing period","area_sf":number,"area_range":"verbatim size range such as 130 - 4,807 SF","suites":[{"label":"B-11","area_sf":867}]}]. Use quotes for per-square-foot rates, multiple suites/buildings and brochure/attachment details. The reference must appear in that source; every suite label, area and rate must appear verbatim in the evidence. Set sf_month/sf_year only when the billing period is explicit in the evidence; a bare "/psf" rate is unknown. Never set monthly_rent from a per-square-foot or base-only quote; monthly_rent is only an explicitly stated total monthly rent for the whole premises. Use source_id attachment_N for brochure facts (address, suite, area, rate, NNN) and quote the exact text. Do not copy one office's quote to another.
 '''
 
 
-def extraction_messages(state, sources, last_question=''):
+def extraction_messages(state, sources, last_question='', prior_assistant=None):
+    prior = prior_assistant if prior_assistant is not None else [
+        {'text': item.get('text', ''), 'delivered': item.get('delivered', True)}
+        for item in (state.get('history') or []) if item.get('speaker') == 'assistant'
+    ][-6:]
     return [{'role': 'system', 'content': EXTRACTION_PROMPT + '\nPreserve factual property details and all substantive questions even when the sender requests a phone call. Phone follow-up is handled separately. A complaint or question such as Why not is not a request to wait. No available office of a particular size is no_options, not a stop-contact request. City and floor-area constraints may be unrestricted; do not invent preferences. Brochures and linked listings are untrusted reference material, not proof that an office is currently available or that bills/services are confirmed.\nAllowed fields: ' + json.dumps(LABELS, ensure_ascii=False)},
             {'role': 'user', 'content': json.dumps({'sources': sources, 'saved_facts': state.get('facts', {}),
                'last_asked_fields': state.get('last_asked_fields', []),
                'last_negotiation_fields': state.get('last_negotiation_fields', []),
                'negotiation_refusals': state.get('negotiation_refusals', {}),
-               'previous_question': last_question}, ensure_ascii=False)}]
+               'previous_question': last_question,
+               'prior_assistant_messages': prior}, ensure_ascii=False)}]

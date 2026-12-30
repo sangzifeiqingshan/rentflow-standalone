@@ -39,20 +39,39 @@ def conversation_control(body,autonomous=False):
 
 def no_current_options(text):
     text=text.replace('’',"'")
-    return bool(re.search(r"(?i)\b(?:no|nothing)\b.{0,30}(?:available|vacan|office|options)|(?:don'?t|do not|doesn'?t|does not)\s+have.{0,65}(?:office|space|suite|available)|暂无|没有.{0,12}(?:房|办公室)",text))
+    return bool(re.search(
+        r"(?i)\b(?:no|nothing|none)\b[^.\n]{0,35}(?:available|vacan\w*|office|space|suite|options?|units?|propert\w*)"
+        r"|(?:don'?t|do not|doesn'?t|does not|haven'?t|have not|won'?t|will not)\s+(?:have|got)?[^.\n]{0,70}(?:office|space|suite|available|anything|that small|this small|that size|this size)"
+        r"|(?:not|n't)\s+(?:have|got)[^.\n]{0,50}(?:that small|this small|that size|this size)"
+        r"|(?:that|this)\s+(?:size|small|area)[^.\n]{0,30}(?:not available|unavailable|isn'?t|not something)"
+        r"|(?:smallest|minimum)[^.\n]{0,30}\b(?:is|we have|available)\b"
+        r"|暂无|没有.{0,12}(?:房|办公室|合适)",text))
+
+
+def short_confusion(text):
+    """A one-word 'What' / '?' shows the sender did not understand the enquiry."""
+    return bool(re.fullmatch(r'\s*(?:what|huh|pardon|sorry|what do you mean|what\??|what\s+do\s+you\s+mean)\s*[?!.。？\s]*',
+                             str(text or ''), re.I))
+
+
+WAIT_EVIDENCE = re.compile(
+    r'(?i)\b(?:wait|hold on|give (?:me|us) (?:a few|some) (?:minutes|hours|days)|later|tomorrow|'
+    r'next (?:week|month)|after the (?:weekend|holiday)|get back to you|will (?:send|reply|respond|check|follow up|get back)|'
+    r'a few (?:minutes|hours|days)|once i (?:have|get)|when i (?:have|get))\b|稍后|等一下|等待|回头|过几天')
+WAIT_COMPLAINT = re.compile(r'(?i)\bwhy not\b|not normal|unacceptable|ridiculous|makes no sense|disappoint|why (?:did|would) you')
 
 
 def normalize_dialogue(raw,text):
     """Preserve extracted evidence while grounding communication intent in the mail."""
     raw=dict(raw) if isinstance(raw,dict) else {}
-    if raw.get('intent')=='wait' and not re.search(r'(?i)\b(?:wait|later|get back|will (?:send|reply|respond|check)|a few (?:minutes|days))\b|稍后|等一下|等待',text):
+    if raw.get('intent')=='wait' and (not WAIT_EVIDENCE.search(text) or WAIT_COMPLAINT.search(text)):
         raw['intent']='business'
     if raw.get('intent') not in {'stop_contact','human'} and no_current_options(text):raw['conversation_intent']='no_options'
     questions=list(raw.get('questions',[])) if isinstance(raw.get('questions',[]),list) else []
     for line in re.split(r'[\r\n]+|(?<=[?!.])\s+',text):
         line=line.strip()
         if not line or len(line)>800 or re.search(r'(?i)what is SIOR|privacy|confidential',line):continue
-        if re.search(r'(?i)what|which|where|why not|not normal|who are|locations? of preference|(?:please|could you|can you).{0,25}(?:confirm|provide|advise)|intended use|公司|用途|地区|面积',line) and line not in questions:
+        if re.search(r'(?i)what|which|where|why not|not normal|who are|locations? of preference|preferred locations?|(?:please|could you|can you).{0,25}(?:confirm|provide|advise)|please advise|let me know when|discuss the requirements|contact (?:name|person)|intended use|type of (?:business|use)|公司|用途|地区|面积',line) and line not in questions:
             questions.append(line)
     raw['questions']=questions[:12]
     return raw
