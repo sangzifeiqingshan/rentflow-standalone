@@ -163,6 +163,6 @@ def test_routes_require_login_csrf_and_export_saved_details(runtime):
     assert response.json()['redirect']=='/call-requests?status=all'
     payload=client.get('/api/ui/call-requests?status=assigned&q=Lease').json()['data']
     assert payload['requests'][0]['broker_name']=='Casey Agent'
-    result=client.get('/api/ui/call-requests/export?status=assigned&q=Casey')
+    result=client.get('/api/ui/call-requests/export?format=csv&status=assigned&q=Casey')
     assert 'attachment' in result.headers['content-disposition']
     assert csv_rows(result.content)[0]['房号/套间']=='A-1'

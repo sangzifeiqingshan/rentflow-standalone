@@ -32,7 +32,8 @@ function fields(item:any){
   <p><RouterLink to="/call-requests">待分配 {{data.counts?.pending||0}}</RouterLink> · <RouterLink to="/call-requests?status=assigned">已分配 {{data.counts?.assigned||0}}</RouterLink> · <RouterLink to="/call-requests?status=done">已跟进 {{data.counts?.done||0}}</RouterLink> · <RouterLink to="/call-requests?status=all">全部事项</RouterLink></p>
   <p>给业务员的通话资料：中介身份、电话、房源及报价线索、待沟通事项和邮件出处。中介办公地址单独列出；房源和费用仍需通话核实。</p>
   <form class="call-search" @submit.prevent="search"><el-input v-model="query" aria-label="搜索电话事项" placeholder="搜索中介姓名、公司、邮箱、电话或房源地址" clearable/><el-button native-type="submit" type="primary">查询</el-button></form>
-  <p><a :href="endpoint('/call-requests/export')">导出全部事项 CSV</a> · <a :href="filteredExport">导出当前筛选 CSV</a></p>
+  <p><a :href="endpoint('/call-requests/export')">导出全部事项 Excel</a> · <a :href="filteredExport">导出当前筛选 Excel</a></p>
+  <p class="call-hint">Excel 包含“业务员交接”和“完整资料29列”两张表，直接读取当前数据库；已设置列宽、筛选和冻结表头。</p>
   <p class="call-hint">一处房源或套间一行，同一电话事项可能有多行；缺失项保留为空或标注待提供。系统不自动拨号或承诺通话时间，邮件协商继续。</p>
   <p v-if="data.has_more" class="call-warning">页面显示前500个匹配事项，可缩小搜索范围；导出包含全部匹配事项。</p>
  </article>

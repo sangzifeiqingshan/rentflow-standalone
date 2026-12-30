@@ -70,8 +70,15 @@ def call_requests_update(ident):
 @http_endpoint
 @login_required
 def call_requests_export():
+    status=request.args.get('status','all');query=request.args.get('q','')
+    kind=request.args.get('format','xlsx').lower()
+    if kind not in {'xlsx','csv'}:return jsonify(error='导出格式仅支持xlsx或csv'),400
+    if kind=='xlsx':
+        from .call_excel import export
+        return send_file(BytesIO(export(get_db(),status,query)),as_attachment=True,
+            download_name='phone-followups.xlsx',mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     from .call_requests import export
-    return send_file(BytesIO(export(get_db(),request.args.get('status','all'),request.args.get('q',''))),as_attachment=True,download_name='phone-followups.csv',mimetype='text/csv; charset=utf-8')
+    return send_file(BytesIO(export(get_db(),status,query)),as_attachment=True,download_name='phone-followups.csv',mimetype='text/csv; charset=utf-8')
 
 
 @router.get('/company-knowledge')
