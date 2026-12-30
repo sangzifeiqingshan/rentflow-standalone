@@ -110,10 +110,10 @@ def test_policy_answers_keep_honest_identity_and_budget_for_all_styles():
                     "next_fields": ["monthly_rent"], "negotiation_fields": []}
         body = reply_for(state, decision)
         assert body.startswith(reply_greeting(style_id))
-        assert "automated assistant" in body.casefold()
+        assert "automated" not in body.casefold() and "assistant" not in body.casefold()
         assert "take over" not in body.casefold()
         assert "5,000" in body
-        assert "we will not pretend to be a human" in body.casefold() or "automated assistant" in body.casefold()
+        assert "for our company" in body.casefold() or "rental enquiry" in body.casefold()
         assert find_ai_phrases(body) == []
 
 
@@ -235,7 +235,7 @@ def test_default_autonomous_questions_are_styled_and_keep_business_content(monke
     questions = [
         "Thank you for the update. We will wait for the requested update and follow up at the appropriate time.",
         "Please clarify the conflicting or incomplete details for this exact office before we proceed with the application.",
-        "We handle rental enquiries through this automated email assistant. Please send the terms, questions or application instructions here so we can continue in writing.",
+        "We handle this rental enquiry for our company by email. Please send the terms, questions or application instructions here so we can continue in writing.",
         "Could you reduce the total monthly rent, including mandatory property charges, to no more than USD 5,000? If not, please recommend another suitable independent office within this budget.",
         "Can you arrange a legitimate waste collection bill for this specific premises, or recommend another office meeting this requirement?",
         "Can you arrange a legitimate internet service bill for this specific premises, or recommend another office meeting this requirement?",

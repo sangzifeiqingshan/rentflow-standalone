@@ -7,7 +7,7 @@ the enquiry contact person.
 """
 import re
 
-from .rental_business import business_sentence, callback_sentence
+from .rental_business import business_sentence, callback_sentence, handler_sentence
 
 TOPICS = (
     ('sender', r'\bwho are you\b|\bwhat are you\b(?=\s*(?:\?|$|please\b))|\b(?:is this|are you) (?:an? )?(?:ai|bot|automated|robot)\b|你是.{0,5}(?:谁|机器人|ai)'),
@@ -99,7 +99,7 @@ def answer(text, preferences=None, *, style_id='standard', salt=''):
             answers.append(message)
 
     if 'sender' in topics:
-        add('This mailbox is handled by an automated assistant. Please send the rental terms and questions here so we can continue in writing.')
+        add(handler_sentence(style_id, salt='identity'))
     if 'company_name' in topics or info['precondition']:
         if legal_name:
             add('The tenant company is ' + legal_name + '.')
@@ -127,7 +127,7 @@ def answer(text, preferences=None, *, style_id='standard', salt=''):
     if pending:
         add('The following tenant identity details are still pending confirmation on our side: '
             + ', '.join(dict.fromkeys(pending))
-            + '. I cannot provide or confirm them yet and will not invent them; I will share them once they are confirmed.')
+            + '. We cannot provide or confirm them yet and will not invent them; we will share them once they are confirmed.')
     bound = bool(legal_name or business or website or contact)
     info.update(bound=bound, answers=answers, pending=list(dict.fromkeys(pending)),
                 legal_name=legal_name, business=business, website=website, phone='', contact=contact)

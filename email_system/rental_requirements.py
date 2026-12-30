@@ -7,7 +7,7 @@ import zlib
 from decimal import Decimal
 
 from .rental_evidence import rent_total_uncertain
-from .rental_business import business_sentence, callback_sentence
+from .rental_business import business_sentence, callback_sentence, handler_sentence
 from .rental_identity import (
     answer as identity_answer, classify as classify_identity, suppresses_questions as identity_suppresses,
 )
@@ -943,11 +943,7 @@ def _policy_answers(state):
         matched = bool(known_company_answers)
         for pattern, answer in (
             (r'is this (?:an? )?AI|are you (?:an? )?(?:AI|bot)|你是.{0,5}(?:AI|机器人)',
-             (_styled_answer(state, 'hold_refuse_stop', 'identity_check', 'inquiry',
-                             active=('not_explicit_stop_request', 'signing_not_confirmed',
-                                     'payment_not_confirmed'),
-                             values={'address': 'the office'}, salt='identity')
-              or 'Yes, these emails are handled by an automated assistant. Please send the rental terms and any questions here so we can continue in writing.')),
+             handler_sentence(style_id, salt='identity')),
             (r'what (?:are you looking for|kind of (?:space|office))',
              pick('policy_space',
                   'We are looking for a separate, independent commercial office with full independent water and electricity bills. Our total monthly rent budget is up to USD 5,000.',
@@ -1017,11 +1013,11 @@ def _policy_answers(state):
                 legal=profile.get('legal_name') or preferences.get('tenant_legal_name','')
                 business=profile.get('business_activity') or preferences.get('tenant_business_activity','')
                 if legal or business:
-                    answer=('I understand why you need the tenant details. '+
+                    answer=('We understand why you need the tenant details. '+
                         ('The tenant company is '+legal+'. ' if legal else '')+
                         (business_sentence(business, style_id, salt='why_not') if business else 'The tenant identity needs to be confirmed before we can provide company-specific information.'))
                 else:
-                    answer=('I understand why you need the tenant details. The tenant company identity and business details are still pending confirmation on our side; I cannot provide them yet and will not invent them.')
+                    answer=('We understand why you need the tenant details. The tenant company identity and business details are still pending confirmation on our side; we cannot provide them yet and will not invent them.')
                 if answer not in answers:answers.append(answer)
                 continue
             if re.search(r'please advise|let me know when you have a moment|discuss the requirements',question,re.I) or re.search(r'sent me your email|regarding your inquiry|forwarded',current_text,re.I):

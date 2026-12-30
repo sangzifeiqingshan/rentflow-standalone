@@ -87,7 +87,9 @@ def main():
                     assert not any(result.get(k) for k in ('handoff','handoff_after_send','human_control'))
                     reply=result.get('reply','')
                     assert not re.search(r'(?:person on our team|our team) can take over',reply,re.I)
-                    if name=='identity':assert 'automated' in reply.lower()
+                    if name=='identity':
+                        assert 'automated' not in reply.lower() and 'assistant' not in reply.lower()
+                        assert 'our company' in reply.lower() or 'rental enquiry' in reply.lower()
                     if name=='budget':assert re.search(r'5[, ]?000|5k',reply,re.I)
                     if name=='stop':assert result.get('stop_contact')
                     item['turns'].append({'index':index,'synthetic_input':body,'result':result,'model_calls':calls[before:]})

@@ -167,7 +167,8 @@ def test_unbound_identity_uses_explicit_pending_branch_without_inventing(runtime
         body = 'Who are you & your company please?\nThank you'
         state, _, out = turn(body, preferences={'search_area': '不限城市', 'office_size': '面积不限'})
         reply = out['reply']
-        assert 'automated assistant' in reply
+        assert 'automated' not in reply.casefold() and 'assistant' not in reply.casefold()
+        assert 'for our company' in reply or 'rental enquiry' in reply
         assert 'pending confirmation' in reply and 'will not invent' in reply
         assert 'Is the property currently available' not in reply
         assert out['active_plan']['next_fields'] == []

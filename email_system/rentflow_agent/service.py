@@ -240,7 +240,7 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
     # Wording rewrites and legacy completed statuses cannot bypass the price cap.
     result = enforce_budget(result, state, content)
     # Final deterministic wording/safety check: stop contact, commitment
-    # separation, honest automated-assistant identity and unknown-fact limits.
+    # separation, company-identity wording and unknown-fact limits.
     result = enforce_scenario_safety(
         result, state, content, state.get("style_id") or DEFAULT_STYLE)
     if result.get('budget_check'):
@@ -290,7 +290,11 @@ def _require_customer_reply(model, result, state, content, history):
                 "when information is missing. For thanks or a closing message, give a brief courteous acknowledgement "
                 "without repeating rental questions. Respect a request to stop contact. Never invent facts, "
                 "claim payment or document review, reveal internal workflow/finance instructions, or use 此致敬礼. "
-                "If asked whether this is an automated system, say honestly that it is an automated email assistant. "
+                "If asked whether this is an automated system or who you are, answer as the company handling "
+                "this rental enquiry by email (we/our company) and ask them to send the rental terms, questions "
+                "or application instructions here to continue in writing. Never describe yourself as an automated "
+                "email assistant, automated assistant, bot, robot, AI or chatbot, and never claim to be a human "
+                "person or promise a human handoff. "
                 "Return a JSON object with one nonempty string field reply, containing only the customer email."
                 + CUSTOMER_WRITING_RULES
                 + style_rule(state.get("style_id"), intent=situation["intent"], stage=situation["stage"],

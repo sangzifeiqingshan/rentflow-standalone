@@ -196,7 +196,8 @@ def test_selection_is_deterministic_and_filters_prohibited_scenarios():
                               stage="inquiry", active=("not_explicit_stop_request",
                                                        "signing_not_confirmed", "payment_not_confirmed"),
                               values=VALUES, salt="identity")
-    assert "automated" in identity.casefold() and "take over" not in identity.casefold()
+    assert "for our company" in identity.casefold()
+    assert "automated" not in identity.casefold() and "take over" not in identity.casefold()
 
 
 def test_prompt_carries_12_rules_identity_and_situation_expressions():
@@ -414,7 +415,8 @@ def test_rule_12_style_layer_covers_fixed_templates_and_safe_identity():
     result = enforce_scenario_safety(
         {"action": "send_email", "reply": "Hello,\n\nWe can help with the office. Is it still available?"},
         state, "Are you an AI or a real person?", "formal")
-    assert "automated" in result["reply"].casefold()
+    assert "for our company" in result["reply"].casefold()
+    assert "automated" not in result["reply"].casefold()
     assert "?" in result["reply"]
     assert "identity_not_disclosed" in find_scenario_issues(
         "Hello,\n\nWe can help with the office. Is it still available?", state, "Are you an AI?", style_id="formal")
@@ -599,7 +601,8 @@ def test_scenario_contrast_reply_is_natural_safe_and_stage_appropriate(
     if "over_budget" in extra and "accept_quote" in intent:
         pytest.fail("over-budget acceptance must never be selectable")
     if intent == "identity_check":
-        assert "automated" in reply.casefold() and "take over" not in reply.casefold()
+        assert "for our company" in reply.casefold()
+        assert "automated" not in reply.casefold() and "take over" not in reply.casefold()
     if intent in ("wait", "courtesy"):
         assert "?" not in reply
 
@@ -802,7 +805,8 @@ def test_guard_catches_human_identity_claims():
         issues = find_scenario_issues(reply, state, "Are you a robot?")
         assert "identity_misrepresentation" in issues, reply
         cleaned = enforce_scenario_safety({"action": "send_email", "reply": reply}, state, "Are you a robot?")
-        assert "automated" in cleaned["reply"].casefold()
+        assert "for our company" in cleaned["reply"].casefold()
+        assert "automated" not in cleaned["reply"].casefold()
         assert "real human" not in cleaned["reply"].casefold()
         assert "real person" not in cleaned["reply"].casefold()
 

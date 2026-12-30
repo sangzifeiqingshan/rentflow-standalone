@@ -325,9 +325,18 @@ def _display(field, item):
 
 
 def view(row):
+    from .rental_location_policy import render_handler_identity
     data = dict(row)
     state = json.loads(data.pop('state_json'))
     decision = json.loads(data.pop('plan_json'))
+    for holder in (state, decision):
+        auto = holder.get('automation')
+        if isinstance(auto, dict) and isinstance(auto.get('questions'), list):
+            auto['questions'] = [render_handler_identity(q) if isinstance(q, str) else q
+                                 for q in auto['questions']]
+        if isinstance(holder.get('questions'), list):
+            holder['questions'] = [render_handler_identity(q) if isinstance(q, str) else q
+                                   for q in holder['questions']]
     if state.get('workflow_version') == 'rental-application-v1':
         state = upgrade_state(state)
         decision = plan(state)

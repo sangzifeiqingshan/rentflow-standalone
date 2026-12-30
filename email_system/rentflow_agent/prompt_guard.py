@@ -98,6 +98,19 @@ AI_BOILERPLATE_PHRASES = (
     "i hope you're well",
     "i hope you're having a great day",
     "have a great day",
+    # Self-descriptions as a machine/assistant are never allowed in customer mail.
+    "automated email assistant",
+    "automated assistant",
+    "email assistant",
+    "ai assistant",
+    "virtual assistant",
+    "chatbot",
+    "automated system",
+    "automatic reply",
+    "auto-reply",
+    "自动邮件助手",
+    "自动助手",
+    "自动回复",
 )
 
 # A subset that only ever appears as pure filler. A sentence holding one of these

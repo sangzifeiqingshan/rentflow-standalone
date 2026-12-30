@@ -47,6 +47,27 @@ _CALLBACK_VARIANTS = {
     ),
 }
 
+_HANDLER_VARIANTS = {
+    'formal': (
+        'We handle this rental enquiry for our company by email. Please send the terms, '
+        'questions or application instructions here so we can continue in writing.',
+        'We are handling this rental enquiry for our company by email. Please send the terms, '
+        'questions or application instructions here so we can continue in writing.',
+    ),
+    'neutral': (
+        'We handle this rental enquiry for our company by email. Please send the terms, '
+        'questions or application instructions here so we can continue in writing.',
+        "We're handling this rental enquiry for our company by email. Please send the terms, "
+        'questions or application instructions here so we can continue in writing.',
+    ),
+    'casual': (
+        'We handle this rental enquiry for our company by email. Send the terms, questions or '
+        'application instructions here and we can keep going in writing.',
+        "We're handling this rental enquiry for our company by email. Send the terms, questions or "
+        'application instructions here and we can keep going in writing.',
+    ),
+}
+
 
 def normalize_business(value):
     """Return the confirmed display value; blank/未登记 is never shown as-is."""
@@ -78,6 +99,17 @@ def callback_sentence(style_id='standard', salt=''):
     formality = style_formality(style_id)
     variants = _CALLBACK_VARIANTS.get(formality, _CALLBACK_VARIANTS['neutral'])
     return style_variant(style_id, variants, salt='callback|' + str(salt or ''))
+
+
+def handler_sentence(style_id='standard', salt=''):
+    """Answer as the company/representative handling the rental enquiry by email.
+
+    Never describes the sender as an automated assistant, bot or AI, and never
+    claims to be a human person or promises a human handoff.
+    """
+    formality = style_formality(style_id)
+    variants = _HANDLER_VARIANTS.get(formality, _HANDLER_VARIANTS['neutral'])
+    return style_variant(style_id, variants, salt='handler|' + str(salt or ''))
 
 
 def contact_name(preferences):

@@ -43,7 +43,7 @@ def test_report_is_readonly_script_free_and_does_not_overwrite_business_review(t
     db.execute('INSERT INTO landlord_archive_messages VALUES('+','.join('?' for _ in columns)+')',list(row.values()));db.commit();db.close()
     cases=[{'id':'identity','archive_id':1,'category':'identity','fixture_kind':'historical_single_incoming',
             'extraction':{'intent':'business','updates':[],'questions':['Is this AI?']},
-            'expect':{'status':'collecting','reply_patterns':['automated assistant']}}]
+            'expect':{'status':'collecting','reply_patterns':['for our company']}}]
     annotations=tmp_path/'annotations.json';annotations.write_text(json.dumps(cases),encoding='utf-8')
     before=digest(path);result=run(path,annotations)
     assert result['offline_pass'] and result['business_approval']=='pending'

@@ -30,7 +30,7 @@ def strip_human_handoff_promises(reply):
     if not HUMAN_HANDOFF_PROMISE.search(reply or ''):return reply
     greeting=_greeting_line(reply)
     sentences=[s for s in _sentences(_strip_greeting(reply)) if not HUMAN_HANDOFF_PROMISE.search(s)]
-    body=' '.join(sentences).strip() or 'This is an automated email assistant. Please send the rental details here so we can continue by email.'
+    body=' '.join(sentences).strip() or 'We handle this rental enquiry for our company by email. Please send the rental details here so we can continue in writing.'
     return (greeting+'\n\n' if greeting else '')+body
 
 from .styles import (
@@ -632,11 +632,11 @@ _CATEGORY_DATA = {
         ("Thanks for the clarification about {address}. That is helpful.",
          ("courtesy", "confirm"), "neutral", ("hold_refuse_stop", "closing"),
          ("new_question_required",)),
-        ("Yes, this is an automated assistant handling our rental enquiries about {address} by email. We can continue discussing the rental terms here.",
+        ("We handle this rental enquiry for our company by email. Please send the rental terms and any questions about {address} here so we can continue in writing.",
          ("identity_check",), "formal", ("hold_refuse_stop", "inquiry"),
          ("identity_not_asked", "claim_human")),
-        ("These emails about {address} are handled by an automated assistant. Please send the rental details here so we can continue in writing.",
-         ("identity_check",), "formal", ("hold_refuse_stop", "inquiry"),
+        ("We're handling this rental enquiry for our company by email. Send the rental terms and any questions about {address} here and we can keep going in writing.",
+         ("identity_check",), "casual", ("hold_refuse_stop", "inquiry"),
          ("identity_not_asked", "claim_human")),
         ("We are not able to continue with {address}, but we appreciate your help.",
          ("refuse",), "formal", ("hold_refuse_stop", "closing"),
@@ -1080,8 +1080,10 @@ _WAIT_REQUEST = (
 _IDENTITY_QUESTION = (
     r"\bare you (?:an? )?(?:ai|bot|robot|human|real person|automated)\b",
     r"\bis this (?:an? )?(?:ai|bot|automated|real person)\b",
+    r"\bwho are you\b",
+    r"\bwhat are you\b(?=\s*(?:\?|$|please\b))",
     r"\b(?:chatbot|automated assistant|automated email)\b",
-    r"你是.{0,4}(?:ai|机器人|真人|自动)",
+    r"你是.{0,4}(?:ai|机器人|真人|自动|谁)",
 )
 _HUMAN_CLAIM = (
     r"\bi am (?:a )?(?:real )?(?:person|human)\b", r"\bi'm (?:a )?(?:real )?(?:person|human)\b",
@@ -1089,9 +1091,19 @@ _HUMAN_CLAIM = (
     r"\bthis (?:email|message) is from a (?:real )?(?:person|human)\b",
     r"\b(?:written|sent) by a (?:real )?(?:person|human)\b",
 )
-_IDENTITY_DISCLOSURE = (
-    r"\bautomated (?:email )?assistant\b", r"\bautomated (?:emails?|system|service)\b",
-    r"\b(?:bot|chatbot)\b", r"自动(?:邮件)?助手", r"自动回复",
+# The sender must never introduce itself as an automated assistant/bot/AI.
+_MACHINE_SELF_REFERENCE = (
+    r"\bautomated\s+(?:email\s+)?assistant\b", r"\bautomated\s+assistant\b",
+    r"\bemail\s+assistant\b", r"\b(?:ai|virtual)\s+assistant\b",
+    r"\bautomated\s+(?:emails?|system|service|reply)\b", r"\bauto[- ]?reply\b",
+    r"\b(?:chatbot|bot|robot)\b", r"自动(?:邮件)?助手", r"自动回复", r"机器人",
+)
+# Identity questions are answered as the company handling the rental enquiry.
+_HANDLER_DISCLOSURE = (
+    r"\bwe(?:'re| are)?\s+handl(?:e|ing)\b[^.\n]{0,80}\b(?:enquir\w*|inquir\w*|rental|company)\b",
+    r"\bwe\b[^.\n]{0,60}\b(?:handle|handling)\b[^.\n]{0,60}\b(?:enquir\w*|inquir\w*|rental|company)\b",
+    r"\bfor our company\b",
+    r"\bon behalf of our company\b",
 )
 _VISIT_PLAN = (
     r"\b(?:we will|we plan to|we'd like to|we would like to|can we|let's)\s+"
@@ -1360,6 +1372,8 @@ def find_scenario_issues(reply, state=None, incoming="", history=None, style_id=
     incoming_lower = incoming_text.casefold().strip(" .!?？。！")
     if HUMAN_HANDOFF_PROMISE.search(text):
         issues.append('human_handoff_promise')
+    if _contains_any(_MACHINE_SELF_REFERENCE, body):
+        issues.append('machine_self_reference')
     statuses = state.get("statuses", {}) or {}
     facts = state.get("facts", {}) or {}
 
@@ -1534,11 +1548,12 @@ def find_scenario_issues(reply, state=None, incoming="", history=None, style_id=
         if not referral_context:
             issues.append("invented_specifics")
 
-    # Automated-assistant identity must be honest when asked.
+    # Identity questions are answered as the company handling the rental enquiry,
+    # never by claiming to be a human or by introducing an automated assistant.
     if _contains_any(_IDENTITY_QUESTION, incoming_text):
         if _contains_any(_HUMAN_CLAIM, body):
             issues.append("identity_misrepresentation")
-        if not _contains_any(_IDENTITY_DISCLOSURE, body):
+        if not _contains_any(_HANDLER_DISCLOSURE, body):
             issues.append("identity_not_disclosed")
 
     # Rule 1: when the customer asked a question, the reply must carry an answer
@@ -1549,7 +1564,9 @@ def find_scenario_issues(reply, state=None, incoming="", history=None, style_id=
             r"\b(?:yes|no|available|unavailable|confirmed|declined|agreed|correct|right|sure|"
             r"cannot|can't|won't|don't|do not|isn't|is not|not available|may contact|will contact|"
             r"contact you|broker)\b", body, re.I)
-        on_topic = _answers_topic(incoming_text, body) or bool(explicit_answer)
+        on_topic = (_answers_topic(incoming_text, body) or bool(explicit_answer)
+                    or (_contains_any(_IDENTITY_QUESTION, incoming_text)
+                        and _contains_any(_HANDLER_DISCLOSURE, body)))
         substantive = bool(re.search(r"[a-z0-9]", body, re.I)) and (
             question_count > 0 or len(body.split()) >= 5 or on_topic
         )
@@ -1565,6 +1582,7 @@ def find_scenario_issues(reply, state=None, incoming="", history=None, style_id=
 
 _CRITICAL_SCENARIO_ISSUES = {
     "commitment_mismatch", "budget_boundary", "invented_specifics", "human_handoff_promise",
+    "machine_self_reference",
 }
 
 
@@ -1676,7 +1694,7 @@ def enforce_scenario_safety(result, state, incoming, style_id=DEFAULT_STYLE):
     """Final deterministic rule guard applied after wording rewrites.
 
     Preserves stop-contact rules, the USD 5,000 rent boundary, commitment
-    separation, honest automated-assistant identity and unknown-fact limits.
+    separation, company-identity wording and unknown-fact limits.
     """
     if not isinstance(result, dict) or not (result.get("reply") or "").strip():
         return result
@@ -1699,17 +1717,19 @@ def enforce_scenario_safety(result, state, incoming, style_id=DEFAULT_STYLE):
             return dict(result, action="send_email", reply=rendered, finance_pending=False,
                         handoff=False, completed=False, scenario_check="stop_contact")
 
-    # Honest identity when directly asked.
+    # Answer identity questions as the company handling the rental enquiry.
     if _contains_any(_IDENTITY_QUESTION, text_in):
         body = _strip_greeting(reply)
-        if _contains_any(_HUMAN_CLAIM, body) or not _contains_any(_IDENTITY_DISCLOSURE, body):
+        misrepresented = (_contains_any(_HUMAN_CLAIM, body)
+                          or _contains_any(_MACHINE_SELF_REFERENCE, body))
+        if misrepresented or not _contains_any(_HANDLER_DISCLOSURE, body):
             identity = scenario_reply(
                 style_id, "hold_refuse_stop", intent="identity_check", stage="inquiry",
                 active=("not_explicit_stop_request", "signing_not_confirmed", "payment_not_confirmed"),
                 values={"address": "the office"}, salt="identity",
             )
             if identity:
-                if _contains_any(_HUMAN_CLAIM, body):
+                if misrepresented:
                     reply = identity
                 else:
                     greeting = reply_greeting(style_id)

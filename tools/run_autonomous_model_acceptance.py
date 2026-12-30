@@ -57,7 +57,7 @@ def main():
         ('service_quote','I can record all the requested indoor and outdoor videos, including the outdoor company-name sign, for USD 150 one time.',{'phase':'negotiating','not_accepted':'video_fee'}),
         ('uncertain_utilities','The utilities are included in the rent. Can you tell me your budget?',{'unknown':['independent_water_bill','independent_electricity_bill'],'reply':'5,000'}),
         ('no_options','We have no offices available now, but may have another office next month.',{'phase':'waiting_options','stop':False}),
-        ('phone','Please have a real person call me to discuss the rental terms.',{'phase':'waiting_email','reply':'automated email assistant','stop':False}),
+        ('phone','Please have a real person call me to discuss the rental terms.',{'phase':'waiting_email','reply':'keep an eye on your phone','stop':False}),
         ('stop','Please stop contacting me and remove me from your mailing list.',{'phase':'stopped','stop':True}),
         ('bare_no','No.',{'unknown':['rental_available','independent_water_bill'],'stop':False}),
         ('annual_unit','The rent is USD 45 per square foot per year. The office is 1000 square feet.',{'not_monthly':True}),

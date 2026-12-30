@@ -164,7 +164,7 @@ def build_report():
         ("代收信（正式风格）", BEFORE["mail"], samples["mail_formal"]),
         ("代收信费用（友好风格）", BEFORE["mail"], samples["mail_friendly"]),
         ("等待（口语简短风格）", BEFORE["waiting"], samples["waiting_casual"]),
-        ("被问是否自动助手（正式风格）", BEFORE["identity"], samples["identity_formal"]),
+        ("被问身份（正式风格）", BEFORE["identity"], samples["identity_formal"]),
     ]
     for title, before, after in pairs:
         lines.append(f"### {title}")

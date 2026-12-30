@@ -49,11 +49,12 @@ def test_company_role_in_business_sentence_is_not_signature():
     ('What size are you looking for?',('size','5,000')),
     ('What is your proposed use?',('office use','exact business activity')),
     ('Which suite and what is the use?',('suite','office use')),
-    ('Is this AI?',('automated assistant','continue in writing')),
+    ('Is this AI?',('for our company','continue in writing')),
 ])
 def test_answer_direct_question_before_qualification(question,patterns):
     _,_,result=process_turn({},{'intent':'business','updates':[],'questions':[question]},{'current':question},'m1','P1')
     for pattern in patterns:assert pattern in result['reply']
+    assert 'automated' not in result['reply'].casefold() and 'assistant' not in result['reply'].casefold()
     assert 'International Trade LLC' not in result['reply']
 
 

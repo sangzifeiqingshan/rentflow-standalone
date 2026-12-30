@@ -10,13 +10,17 @@ from test_autonomous_consolidation import execution_case
 
 
 def test_identity_templates_and_last_mile_guard_do_not_promise_human_handoff():
+    from email_system.rental_location_policy import render_handler_identity
     assert all('team can take over' not in item['text'].casefold() for item in SCENARIO_EXPRESSIONS)
     reply='Hello,\n\nThis is an automated assistant. A person on our team can take over if needed.'
     assert 'human_handoff_promise' in find_scenario_issues(reply,{},'Are you automated?')
+    assert 'machine_self_reference' in find_scenario_issues(reply,{},'Are you automated?')
     assert 'human_handoff_promise' in find_scenario_issues('Our team can take over if needed.',{},'')
     cleaned=sanitize_unsupported_claims(reply,{},'Are you automated?')
-    assert 'automated assistant' in cleaned and 'take over' not in cleaned
+    assert 'automated assistant' not in cleaned and 'take over' not in cleaned
     assert 'take over' not in strip_human_handoff_promises(reply)
+    assert 'automated' not in render_handler_identity(reply).casefold()
+    assert 'automated' not in render_handler_identity(strip_human_handoff_promises(reply)).casefold()
     ordinary='Hello,\n\nOur budget is USD 5,000. Can you send the water bill?'
     assert strip_human_handoff_promises(ordinary)==ordinary
 

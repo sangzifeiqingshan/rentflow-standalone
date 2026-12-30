@@ -6,6 +6,14 @@ from .runtime import current_runtime,has_context
 
 DEFAULT={'monthly_rent_limit':5000,'service_offer':50,'video_total_limit':100,'mail_monthly_limit':100,
          'deposit_months':1,'prepaid_months':1,'negotiation_round_limit':4,'company_profile':''}
+_HANDLER_INTENT_BASE = ('We handle this rental enquiry for our company by email. '
+                        'Please send the terms, questions or application instructions here so we can continue in writing.')
+_HANDLER_INTENT_PREFIX = re.compile(
+    r"^(?:we(?:'re| are)?\s+handl(?:e|ing)\s+this rental enquiry for our company\b"
+    r"|we handle rental enquiries through .*assistant\b"
+    r"|our rental enquiries are handled by .*assistant\b"
+    r"|this .*assistant handles our rental enquiries\b"
+    r"|this is our .*assistant handling rental enquiries\b)", re.I)
 PHASES={'qualifying':'自动确认条件','negotiating':'自动协商条件与费用','application_preparing':'自动准备申请',
         'application_sent':'申请资料已发送','awaiting_application_configuration':'等待申请资料配置','awaiting_handover':'自动核对付款与交付','leased':'已完成租赁交付',
         'awaiting_contract':'等待租赁合同','waiting_options':'自动寻找替代办公室',
@@ -80,7 +88,7 @@ def decide(state,decision,metadata,message_key):
             return decision,questions
         if state.get('intent')=='human':
             phase='waiting_email';state['intent']='business'
-            questions.append('We handle rental enquiries through this automated email assistant. Please send the terms, questions or application instructions here so we can continue in writing.')
+            questions.append(_HANDLER_INTENT_BASE)
         rent=value(state,'monthly_rent')
         if decision.get('conversation_stage')=='discovery':
             if rent and rent['currency']=='USD' and rent['period']=='month' and rent['amount']>cfg['monthly_rent_limit']:
@@ -191,21 +199,6 @@ _CONFLICT_VARIANTS = {
     'casual': (
         'Could you clarify the conflicting or missing details for this office before we move ahead with the application?',
         'Can you clear up the conflicting or missing details for this office before we proceed?',
-    ),
-}
-
-_HUMAN_INTENT_VARIANTS = {
-    'formal': (
-        'We handle rental enquiries through this automated email assistant. Please send the terms, questions or application instructions here so we can continue in writing.',
-        'Our rental enquiries are handled by this automated email assistant. Please send the terms, questions or application instructions here so we can continue in writing.',
-    ),
-    'neutral': (
-        'We handle rental enquiries through this automated email assistant. Please send the terms, questions or application instructions here so we can continue in writing.',
-        'This automated email assistant handles our rental enquiries. Please send the terms, questions or application instructions here so we can continue in writing.',
-    ),
-    'casual': (
-        'We handle rental enquiries through this automated email assistant. Please send the terms, questions or application instructions here so we can continue in writing.',
-        'This is our automated email assistant handling rental enquiries. Send the terms, questions or application instructions here and we can keep going in writing.',
     ),
 }
 
@@ -367,8 +360,9 @@ def _styled_automation_question(state, style_id, question):
                                  active=active, values=values, salt='wait_update') or q
     if lower.startswith('please clarify the conflicting'):
         return _formality_variant(style_id, 'autonomy_conflict', _CONFLICT_VARIANTS)
-    if lower.startswith('we handle rental enquiries through this automated email assistant'):
-        return _formality_variant(style_id, 'autonomy_human_intent', _HUMAN_INTENT_VARIANTS)
+    if _HANDLER_INTENT_PREFIX.match(lower):
+        from .rental_business import handler_sentence
+        return handler_sentence(style_id, salt='human_intent')
     if lower.startswith('could you reduce the total monthly rent'):
         budget = scenario_sentence(style_id, 'budget', intent='quote_negotiation', stage='counteroffer',
                                    active=(*active, 'over_budget'), values=values, salt='autonomy_over_budget',
