@@ -51,7 +51,7 @@ def read_detail(app,reply_id):
     params={'account_id':row['account_id']}
     if uid is not None:params.update(uid=uid,validity=validity)
     from .inbox_review import classify
-    return {**{k:row[k]for k in ('id','sender','subject','account_email','status','error_message','reply_body','received_at','replied_at','message_id')},
+    return {**{k:row[k]for k in ('id','sender','subject','account_email','status','error_message','reply_body','received_at','replied_at','message_id','next_retry_at','delivery_stage','outbound_id')},
         **classify({**row,'has_body':bool(body)}),
         'question':body,'message_kind':message_kind(row),'body_source':source,'body_error':error,
         'inbox_href':'/inbox?'+urlencode(params)}

@@ -45,6 +45,7 @@ function search(page=1){router.push({path:props.data.metric==='replies'?route.pa
   <template v-if="selected"><h3>{{selected.subject}}</h3><p>我方邮箱：{{selected.account_email}}</p><p>联系人：{{selected.recipients||selected.sender}}</p>
    <template v-if="data.metric==='replies'">
     <p>邮件判定：{{selected.review_label||selected.message_kind||'正在识别'}}</p><p>{{selected.review_reason}}</p><p>处理进度：{{selected.processing_label||'正在读取'}}</p>
+    <p v-if="selected.status==='retrying'&&selected.next_retry_at">计划继续处理时间：{{selected.next_retry_at}} UTC</p>
     <RouterLink :to="{path:'/rental-work',query:{q:selected.sender}}">查看该联系人的租赁进度</RouterLink>
     <p v-if="selected.message_id">Message-ID：{{selected.message_id}}</p>
     <p v-if="selected.inbox_href"><RouterLink :to="selected.inbox_href">打开此邮箱的原邮件</RouterLink></p>
@@ -52,8 +53,8 @@ function search(page=1){router.push({path:props.data.metric==='replies'?route.pa
     <el-alert v-if="selected.body_error" :title="selected.body_error" type="warning" :closable="false"/>
     <pre>{{selected.question||(detailLoading?'正在读取…':selected.body_error?'原文暂未取回，请打开邮箱查看或重新点击详情重试。':'邮件未提供可显示的正文。')}}</pre>
     <small v-if="selected.body_source">来源：{{selected.body_source}}</small>
-    <h4>{{selected.status==='replied'?'我方已提交的回复':selected.status==='uncertain'?'我方拟回复（投递结果待核对）':'我方回复内容'}}</h4><pre>{{selected.reply_body||(selected.status==='ignored'?'该邮件已忽略，系统未向对方发送回复。':'尚未生成或发送回复。')}}</pre>
-    <el-alert v-if="selected.status==='uncertain'" title="投递结果待核对，请勿因查看邮件而重复发送。" type="warning" :closable="false"/>
+    <h4>{{selected.status==='replied'?'我方已提交的回复':selected.status==='uncertain'?'已保存的回复内容（投递结果未确认）':'我方回复内容'}}</h4><pre>{{selected.reply_body||(selected.status==='ignored'?'该邮件已忽略，系统未向对方发送回复。':'尚未生成或发送回复。')}}</pre>
+    <el-alert v-if="selected.status==='uncertain'" title="系统曾进入发送阶段，但尚无最终投递凭据；这不是等待人工审核。邮件可能已提交，核对前保留原记录，不重复发送。" type="warning" :closable="false"/>
    </template>
    <template v-else><h4>发送正文</h4><pre>{{selected.body}}</pre><p>计划时间：{{selected.scheduled_at}} UTC</p><p>服务器接收时间：{{selected.sent_at||'尚无'}} UTC</p><p v-if="selected.delivery_stage==='unknown'">投递结果待核对，不能当成确定失败。</p></template>
    <p v-if="selected.error_message">{{selected.error_message}}</p>
