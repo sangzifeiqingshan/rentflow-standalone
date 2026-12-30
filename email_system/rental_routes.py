@@ -49,7 +49,7 @@ def reply_resource_file(ident,kind,file_id):
 @login_required
 def call_requests_page():
     from .call_requests import page
-    return render_page('call_requests.html',**page(get_db(),request.args.get('status','pending')))
+    return render_page('call_requests.html',**page(get_db(),request.args.get('status','pending'),request.args.get('q','')))
 
 
 @router.post('/call-requests/{ident:int}')
@@ -59,7 +59,9 @@ def call_requests_update(ident):
     from .call_requests import update
     db=get_db()
     try:
-        update(db,ident,request.form.get('status','pending'),request.form.get('assignee','').strip(),request.form.get('note','').strip());db.commit()
+        from .call_briefing import FIELDS
+        details={key:request.form.get(key,'') for key in FIELDS if key in request.form}
+        update(db,ident,request.form.get('status','pending'),request.form.get('assignee','').strip(),request.form.get('note','').strip(),details or None);db.commit()
         return redirect('/call-requests?status=all',code=303)
     except ValueError as exc:db.rollback();return jsonify(error=str(exc)),400
 
@@ -69,7 +71,7 @@ def call_requests_update(ident):
 @login_required
 def call_requests_export():
     from .call_requests import export
-    return send_file(BytesIO(export(get_db())),as_attachment=True,download_name='phone-followups.csv',mimetype='text/csv; charset=utf-8')
+    return send_file(BytesIO(export(get_db(),request.args.get('status','all'),request.args.get('q',''))),as_attachment=True,download_name='phone-followups.csv',mimetype='text/csv; charset=utf-8')
 
 
 @router.get('/company-knowledge')
