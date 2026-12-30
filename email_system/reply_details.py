@@ -68,8 +68,19 @@ def detail_page(app,reply_id):
     detail=read_detail(app,reply_id,allow_remote=False);db=get_db()
     from .rental_application import contact_cases
     detail['cases']=contact_cases(db,detail['account_id'],detail['sender'])
-    from .rental_board import application_board
+    from .rental_board import application_board,pending_board
     detail['boards']=[application_board(db,case) for case in detail['cases']]
+    from .rentflow_progress import get_progress,list_events
+    from .rental_branches import legacy_branch_groups
+    known={b['progress']['conversation_key'] for b in detail['boards']}
+    for legacy in db.execute('SELECT conversation_key FROM rentflow_case_progress WHERE account_id=? AND LOWER(TRIM(recipient))=? ORDER BY updated_at DESC',(detail['account_id'],detail['sender'].strip().lower())):
+        if legacy['conversation_key'] in known:continue
+        board=get_progress(db,conversation_key=legacy['conversation_key'])
+        if board:
+            board['events']=list_events(db,legacy['conversation_key']);board['title']='租赁流程看板（历史记录）'
+            board['stage_branches']=legacy_branch_groups(board)
+            detail['boards'].append(board)
+    if not detail['boards']:detail['boards']=[pending_board(db,detail)]
     detail['history']=[dict(r) for r in db.execute('''SELECT id,subject,question,reply_body,status,error_message,received_at,replied_at
         FROM auto_reply_messages WHERE account_id=? AND sender=? ORDER BY id DESC LIMIT 50''',(detail['account_id'],detail['sender']))]
     detail['calls']=[dict(r) for r in db.execute('''SELECT id,status,assignee,note,request_text FROM rental_call_requests

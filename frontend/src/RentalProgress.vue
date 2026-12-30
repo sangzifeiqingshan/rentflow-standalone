@@ -8,7 +8,7 @@ const showDetails=ref(false)
 const selectedStage=ref('')
 const legacyStages=[['quote','报价'],['rental_guarantee','出租 / 担保'],['bills','账单'],['video','房屋视频'],['door_sign','门口视频'],['payment','付款'],['receipt','回执']]
 const stages=computed(()=>props.data?.stage_definitions||legacyStages)
-const states:Record<string,string>={pending:'待处理',promised:'对方已承诺',requested:'已请求',in_progress:'处理中',waiting_customer:'等待客户回复',received:'已收到',completed:'已完成',not_required:'无需提供',blocked:'受阻',handoff:'会话已暂停',active:'进行中',waiting:'等待中',failed:'失败',unknown:'待同步',collecting:'自动沟通中',ready_for_application:'条件已确认，待推进申请',review_required:'存在例外，继续协商',application_in_progress:'申请处理中',waiting_options:'等待替代办公室',not_suitable:'该办公室不合适',withdrawn:'已停止联系',submitted:'已提交申请',leased:'已记录租赁完成',lost:'未成交'}
+const states:Record<string,string>={archived:'已归档',pending:'待处理',promised:'对方已承诺',requested:'已请求',in_progress:'处理中',waiting_customer:'等待客户回复',received:'已收到',completed:'已完成',not_required:'无需提供',blocked:'受阻',handoff:'会话已暂停',active:'进行中',waiting:'等待中',failed:'失败',unknown:'待同步',collecting:'自动沟通中',ready_for_application:'条件已确认，待推进申请',review_required:'存在例外，继续协商',application_in_progress:'申请处理中',waiting_options:'等待替代办公室',not_suitable:'该办公室不合适',withdrawn:'已停止联系',submitted:'已提交申请',leased:'已记录租赁完成',lost:'未成交'}
 const stageLabel=(stage:{key:string,status:string})=>props.data?.stage_definitions&&['quote','rental_guarantee','bills','video','door_sign','services'].includes(stage.key)&&stage.status==='completed'?'条件已确认':label(stage.status)
 const items:Record<string,string>={quote:'报价',rental:'出租确认',guarantee:'担保方案',bills:'账单',video:'房屋视频',door_sign_video:'门口视频',tip_bills:'账单补偿',tip_video:'视频补偿',payment:'付款',payment_receipt:'付款回执'}
 const artifactNames:Record<string,string>={interior_video:'室内实况视频',exterior_video:'室外实况视频',company_sign_outdoor:'室外公司名视频',water_bill:'水账单',electricity_bill:'电账单',utility_bill:'水电账单',internet_bill:'网费账单',garbage_bill:'垃圾账单',video:'房屋视频',door_sign_video:'门口视频',payment_receipt:'付款回执'}
@@ -27,6 +27,7 @@ const stageName=computed(()=>stages.value.find(([key])=>key===progress.value?.cu
 const artifactRows=computed(()=>(props.data?.artifacts||[]).map(a=>({...a,name:artifactNames[a.artifact_type]||a.artifact_type,status_label:states[a.status]||a.status,branch_label:branches[a.branch||'']||a.branch||'—',file_label:a.file_name||'—',verified_label:a.verified?'已核验':'未核验'})))
 const eventsList=computed(()=>props.events||[])
 const nodeFields=computed(()=>props.data?.stage_fields?.[stageDetail.value?.key||'']||[])
+const nodeBranches=computed(()=>props.data?.stage_branches?.[stageDetail.value?.key||'']||[])
 const stageItems:Record<string,string[]>={quote:['quote'],rental_guarantee:['rental','guarantee'],bills:['bills','tip_bills'],video:['video','tip_video'],door_sign:['door_sign_video','tip_video'],payment:['payment'],receipt:['payment_receipt']}
 const artifactStages:Record<string,string>={utility_bill:'bills',internet_bill:'bills',garbage_bill:'bills',video:'video',door_sign_video:'door_sign',payment_receipt:'receipt'}
 const stageDetail=computed(()=>stageRows.value.find(stage=>stage.key===(selectedStage.value||progress.value?.current_stage)))
@@ -65,7 +66,7 @@ watch(()=>props.data?.progress?.conversation_key,()=>{showDetails.value=false;se
 </script>
 <template>
  <article class="panel rental-progress" aria-label="租赁业务进度">
-  <div class="panel-heading rental-progress-heading"><div class="rental-progress-title"><span class="rental-progress-symbol"><el-icon><TrendCharts/></el-icon></span><div><h2>租赁业务进度</h2><small>{{data?.description||'阶段记录与资料收集概览'}}</small></div></div><div class="toolbar-actions"><el-tag :type="connected?'primary':'info'" effect="light" round>{{connected?'进度已记录':emptyTitle}}</el-tag><el-button :icon="Search" :disabled="!connected" @click="showDetails=true">查询记录</el-button></div></div>
+  <div class="panel-heading rental-progress-heading"><div class="rental-progress-title"><span class="rental-progress-symbol"><el-icon><TrendCharts/></el-icon></span><div><h2>{{data?.title||'租赁业务进度'}}</h2><small>{{data?.description||'阶段记录与资料收集概览'}}</small></div></div><div class="toolbar-actions"><el-tag :type="connected?'primary':'info'" effect="light" round>{{connected?(data?.provisional?'待开始':'进度已记录'):emptyTitle}}</el-tag><el-button :icon="Search" :disabled="!connected" @click="showDetails=true">查询记录</el-button></div></div>
   <p v-if="progress?.property_id" class="rental-flow-context">当前办公室：<b>{{progress.property_id}}</b></p>
   <div class="rental-progress-overview"><div><span>当前阶段</span><strong>{{connected?stageName:emptyTitle}}</strong><small>{{connected?(states[progress?.overall_status||'']||'待同步'):(needsSelection?'选择后仅显示该会话的资料与记录':'此联系人尚无已保存的租赁进度')}}</small></div><div class="rental-progress-bar"><div class="rental-progress-bar-label"><span>整体进度</span><strong>{{percent===null?'—':percent+'%'}}</strong></div><div v-if="percent!==null" class="rental-progress-track" role="progressbar" aria-label="租赁整体进度" :aria-valuenow="percent" :aria-valuemin="0" :aria-valuemax="100"><span :style="{width:percent+'%'}"/></div><div v-else class="rental-progress-track is-unconnected"/></div></div>
   <ol class="rental-stage-list" :style="{'--rental-stage-count':stages.length}"><li v-for="(stage,i) in stageRows" :key="stage.key" :class="['rental-stage','stage-'+stage.status,{'stage-current':connected&&progress?.current_stage===stage.key}]">
@@ -74,6 +75,13 @@ watch(()=>props.data?.progress?.conversation_key,()=>{showDetails.value=false;se
   </li></ol>
   <section v-if="stageDetail" class="rental-node-detail" aria-label="阶段详情">
    <h3>{{stageDetail.label}} · {{stageLabel(stageDetail)}}</h3>
+   <div v-if="nodeBranches.length" class="rental-branch-map" aria-label="当前节点的流程分支">
+    <p>高亮表示当前已记录的路径；灰色表示其他可能路径，不代表已经发生。</p>
+    <section v-for="group in nodeBranches" :key="group.key" class="rental-branch-group">
+     <div class="branch-root">{{group.label}}</div><div class="branch-options"><div v-for="option in group.options" :key="option.key" class="branch-option" :class="{'branch-active':option.active}"><span>{{option.active?'当前路径':'可能路径'}}</span><b>{{option.label}}</b></div></div>
+     <p v-if="group.note" class="branch-note">{{group.note}}</p><details v-if="group.evidence"><summary>查看此分支的原话依据</summary><pre>{{group.evidence}}</pre></details>
+    </section>
+   </div>
    <p v-for="[name,value] in data?.stage_summaries?.[stageDetail.key]||[]" :key="name"><b>{{name}}</b>：{{value}}</p>
    <div v-for="field in nodeFields" :key="field.field" class="rental-flow-field"><b>{{field.label}}</b>：{{field.display}}<el-tag v-if="field.pending_confirmation" type="warning" size="small">需再次确认</el-tag><el-tag v-if="field.conflict" type="danger" size="small">需澄清</el-tag><details v-if="field.evidence"><summary>查看回复原话</summary><pre>{{field.evidence}}</pre></details></div>
    <ul v-if="stageStatuses.length || stageFacts.length">
@@ -89,7 +97,7 @@ watch(()=>props.data?.progress?.conversation_key,()=>{showDetails.value=false;se
      <p v-if="a.evidence">依据：{{a.evidence}}</p>
     </li>
    </ul>
-   <p v-if="!nodeFields.length && !stageStatuses.length && !stageFacts.length && !stageArtifacts.length">暂无该阶段的详细记录。</p>
+   <p v-if="!nodeBranches.length && !nodeFields.length && !stageStatuses.length && !stageFacts.length && !stageArtifacts.length && !data?.stage_summaries?.[stageDetail.key]?.length">暂无该阶段的详细记录。</p>
    <p v-if="latestStageEvidence">记录依据：{{latestStageEvidence.evidence}} · {{actors[latestStageEvidence.actor||'']||'系统'}}<template v-if="latestStageEvidence.created_at"> · {{latestStageEvidence.created_at}} UTC</template></p>
   </section>
   <div v-if="connected" class="rental-progress-footer"><span v-if="progress?.next_item">下一事项：{{stages.find(s=>s[0]===progress?.next_item)?.[1]||items[progress.next_item]||progress.next_item}}</span><span v-if="progress?.updated_at">更新于 {{progress.updated_at}} UTC</span></div>
@@ -102,3 +110,7 @@ watch(()=>props.data?.progress?.conversation_key,()=>{showDetails.value=false;se
   <template #footer><el-button @click="showDetails=false">关闭</el-button></template>
  </el-dialog>
 </template>
+
+<style scoped>
+.rental-branch-map{margin:16px 0}.rental-branch-map>p,.branch-note{font-size:12px;color:#66758e}.rental-branch-group{border:1px solid #e0e6f0;border-radius:10px;padding:16px;margin:14px 0}.branch-root{display:table;margin:0 auto 18px;background:#edf1ff;border:1px solid #b9c7ff;border-radius:8px;padding:8px 20px;color:#254ecb;font-weight:600;position:relative}.branch-root:after{content:'';position:absolute;height:18px;width:1px;background:#bec9df;left:50%;top:100%}.branch-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;padding-top:12px;border-top:1px solid #bec9df}.branch-option{position:relative;border:1px solid #e1e6ee;border-radius:8px;background:#f8fafc;padding:12px;color:#76839a}.branch-option:before{content:'';position:absolute;height:13px;width:1px;left:50%;bottom:100%;background:#bec9df}.branch-option span{display:block;font-size:11px;margin-bottom:5px}.branch-option b{font-size:13px;font-weight:500}.branch-active{border-color:#5674e7;background:#edf2ff;color:#2347b8;box-shadow:0 0 0 1px #5674e71a}.rental-branch-group pre{white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
