@@ -50,6 +50,8 @@ def read_detail(app,reply_id):
                 db.rollback();error=str(exc) if isinstance(exc,ValueError)else'暂时无法连接邮箱读取原文，请稍后重试或打开收件箱查看'
     params={'account_id':row['account_id']}
     if uid is not None:params.update(uid=uid,validity=validity)
+    from .inbox_review import classify
     return {**{k:row[k]for k in ('id','sender','subject','account_email','status','error_message','reply_body','received_at','replied_at','message_id')},
+        **classify({**row,'has_body':bool(body)}),
         'question':body,'message_kind':message_kind(row),'body_source':source,'body_error':error,
         'inbox_href':'/inbox?'+urlencode(params)}

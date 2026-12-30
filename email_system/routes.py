@@ -369,7 +369,7 @@ def overview_reply_detail(reply_id):
 def overview_detail(metric):
     from .overview import details
     try:
-        data=details(get_db(),metric,request.args.get('q',''),request.args.get('page',1,type=int))
+        data=details(get_db(),metric,request.args.get('q',''),request.args.get('page',1,type=int),reply_view=request.args.get('view','useful'))
     except ValueError:
         abort(404)
     return render_template('overview_detail.html',**data)
@@ -645,6 +645,8 @@ def inbox_export_start():
 def inbox_follow_up():
     """Show extraction results only for account/contact pairs with received replies."""
     database = get_db()
+    from .inbox_review import page as mail_review
+    review=mail_review(database,request.args.get('view','useful'),request.args.get('q',''),request.args.get('page',1,type=int),request.args.get('account_id',type=int))
     contacts = [contact for contact in follow_up_contacts(database, received_only=True) if contact["state"] == "replied"]
     counts = {state: sum(c["state"] == state for c in contacts) for state in ("replied", "waiting", "unsent")}
     counts["useful"] = sum(c["information_state"] == "yes" for c in contacts)
@@ -659,7 +661,7 @@ def inbox_follow_up():
     pages = max(1, (len(filtered) + 49) // 50)
     page = max(1, min(request.args.get("page", 1, type=int), pages))
     return render_template(
-        "follow_up.html", contacts=filtered[(page - 1) * 50:page * 50], counts=counts, page=page, pages=pages,
+        "follow_up.html",mail_review=review, contacts=filtered[(page - 1) * 50:page * 50], counts=counts, page=page, pages=pages,
         account_id=chosen, state=state, information=useful, search=request.args.get("q", "")[:200],
         result_count=len(filtered),
         sync_pending=database.execute("SELECT COUNT(*) AS n FROM inbox_sync_messages WHERE status IN ('queued','processing','retrying')").fetchone()["n"],

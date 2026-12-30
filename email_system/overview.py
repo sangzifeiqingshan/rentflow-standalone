@@ -81,13 +81,16 @@ def cards(db):
               'contacted': len(sent_to), 'records': sum(n for status,n in counts.items() if status!='cancelled'),
               'sent': counts.get('sent', 0), 'failed': db.execute("SELECT COUNT(*) AS n FROM mail_jobs WHERE status='failed' AND COALESCE(delivery_stage,'')<>'unknown'").fetchone()['n'],
               'replies': db.execute('SELECT COUNT(*) AS n FROM auto_reply_messages').fetchone()['n']}
-    return [{'key': k, 'label': label, 'description': description, 'count': values[k], 'href': '/overview/' + k}
+    return [{'key': k, 'label': label, 'description': description, 'count': values[k], 'href': '/overview/' + k+('?view=all'if k=='replies'else'')}
             for k, (label, description) in METRICS.items() if k!='cancelled']
 
 
-def details(db, metric, query='', page=1):
+def details(db, metric, query='', page=1,reply_view='all'):
     if metric not in METRICS:
         raise ValueError('统计项目不存在')
+    if metric=='replies':
+        from .inbox_review import page as review_page
+        return review_page(db,reply_view,query,page)
     query = query.strip()[:200]
     if metric in {'pending', 'contacted'}:
         sent_to = contacted(db)

@@ -16,7 +16,7 @@ const groups=[
  {id:'knowledge',label:'参考资料',icon:Collection,items:[['/knowledge','房源资料'],['/reply-knowledge','内部参考']]},
  {id:'tools',label:'测试与运维',icon:FolderOpened,items:[['/rental-simulation','测试中心'],['/rental-ops','运行与备份'],['/operation-logs','运行日志']]}
 ]
-const aliases:Record<string,string>={'/rental-applications':'/rental-work','/landlord-knowledge':'/rental-contacts','/landlord-test-knowledge':'/rental-simulation','/rental-lab':'/rental-simulation','/rental-trial':'/rental-simulation','/backups':'/rental-ops','/auto-reply/logs':'/jobs'}
+const aliases:Record<string,string>={'/overview/replies':'/inbox/follow-up','/rental-applications':'/rental-work','/landlord-knowledge':'/rental-contacts','/landlord-test-knowledge':'/rental-simulation','/rental-lab':'/rental-simulation','/rental-trial':'/rental-simulation','/backups':'/rental-ops','/auto-reply/logs':'/jobs'}
 const active=computed(()=>route.path.startsWith('/inbox')?'/inbox/follow-up':aliases[route.path]||groups.flatMap(g=>g.items).find(([path])=>route.path===path||route.path.startsWith(path+'/'))?.[0]||route.path)
 const group=computed(()=>groups.find(g=>g.items.some(([path])=>path===active.value)))
 const currentName=computed(()=>group.value?.items.find(([path])=>path===active.value)?.[1]||({'/':'工作概览','/backups':'数据备份'}[route.path])||'工作台')
