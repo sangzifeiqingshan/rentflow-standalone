@@ -1,5 +1,8 @@
 """SMTP connection, message construction, and delivery helpers."""
 
+import copy
+import email.generator
+import io
 import re
 import smtplib
 import ssl
@@ -164,6 +167,94 @@ def build_message(account, job):
     return message, to_addresses + cc_addresses + bcc_addresses
 
 
+def _staged_send_message(client, message, from_addr, to_addrs, before_data=None):
+    """Send like smtplib.SMTP.send_message while recording the DATA boundary.
+
+    Failures before the message body is transmitted happen before the server
+    could accept anything, so they are safe to retry. Failures after the
+    server answered 354 and the body started flowing may mean the message was
+    accepted, so they are DeliveryUncertain and must not be resent blindly.
+    """
+    client.ehlo_or_helo_if_needed()
+    msg_copy = copy.copy(message)
+    with suppress(KeyError):
+        del msg_copy["Bcc"]
+    with suppress(KeyError):
+        del msg_copy["Resent-Bcc"]
+    mail_options = ()
+    international = False
+    try:
+        "".join([from_addr, *to_addrs]).encode("ascii")
+    except UnicodeEncodeError:
+        if not client.has_extn("smtputf8"):
+            raise smtplib.SMTPNotSupportedError(
+                "One or more source or delivery addresses require internationalized email "
+                "support, but the server does not advertise the required SMTPUTF8 capability"
+            )
+        international = True
+    with io.BytesIO() as bytesmsg:
+        if international:
+            generator = email.generator.BytesGenerator(
+                bytesmsg, policy=message.policy.clone(utf8=True)
+            )
+            mail_options = (*mail_options, "SMTPUTF8", "BODY=8BITMIME")
+        else:
+            generator = email.generator.BytesGenerator(bytesmsg)
+        generator.flatten(msg_copy, linesep="\r\n")
+        flatmsg = bytesmsg.getvalue()
+    esmtp_opts = []
+    if getattr(client, "does_esmtp", False):
+        if client.has_extn("size"):
+            esmtp_opts.append("size=%d" % len(flatmsg))
+        esmtp_opts.extend(mail_options)
+    code, resp = client.mail(from_addr, esmtp_opts)
+    if code != 250:
+        if code == 421:
+            client.close()
+        else:
+            client._rset()
+        raise smtplib.SMTPSenderRefused(code, resp, from_addr)
+    senderrs = {}
+    for each in to_addrs:
+        code, resp = client.rcpt(each, ())
+        if code not in (250, 251):
+            senderrs[each] = (code, resp)
+        if code == 421:
+            client.close()
+            raise smtplib.SMTPRecipientsRefused(senderrs)
+    if len(senderrs) == len(to_addrs):
+        client._rset()
+        raise smtplib.SMTPRecipientsRefused(senderrs)
+    client.putcmd("data")
+    code, resp = client.getreply()
+    if code != 354:
+        if code == 421:
+            client.close()
+        else:
+            client._rset()
+        raise smtplib.SMTPDataError(code, resp)
+    if before_data is not None:
+        before_data()
+    payload = smtplib._quote_periods(flatmsg)
+    if payload[-2:] != smtplib.bCRLF:
+        payload += smtplib.bCRLF
+    payload += b"." + smtplib.bCRLF
+    try:
+        client.send(payload)
+        code, resp = client.getreply()
+    except (OSError, smtplib.SMTPServerDisconnected) as exc:
+        raise DeliveryUncertain(
+            f"SMTP 提交邮件时连接中断，投递结果待确认，已停止自动重发：{exc}"
+        ) from exc
+    if code != 250:
+        if code == 421:
+            client.close()
+        else:
+            client._rset()
+        raise smtplib.SMTPDataError(code, resp)
+    return senderrs
+
+
 def send_job(account, job):
     from .local_simulation import capture
     if capture(account,job):return
@@ -199,13 +290,20 @@ def send_job(account, job):
         client = connect(delivery_account)
     reusable = False
     stage = "准备提交"
+    staged = isinstance(client, smtplib.SMTP)
+    before_data = job["_before_data"] if hasattr(job, "keys") and "_before_data" in job.keys() else None
     try:
         stage = "提交邮件"
-        refusals = client.send_message(
-            message,
-            from_addr=account["email_address"],
-            to_addrs=envelope_recipients,
-        )
+        if staged:
+            refusals = _staged_send_message(
+                client, message, account["email_address"], envelope_recipients, before_data
+            )
+        else:
+            refusals = client.send_message(
+                message,
+                from_addr=account["email_address"],
+                to_addrs=envelope_recipients,
+            )
         if refusals:
             details = ", ".join(f"{address} ({result[0]})" for address, result in refusals.items())
             raise DeliveryUncertain(f"邮件已部分提交，以下收件人被 SMTP 拒收：{details}。请勿直接重发整封。")
@@ -219,7 +317,13 @@ def send_job(account, job):
         if 500 <= exc.smtp_code < 600:
             raise PermanentDeliveryError(f"SMTP 永久拒收（{exc.smtp_code}）：{exc}") from exc
         raise RuntimeError(f"SMTP 临时拒收（{exc.smtp_code}），将重试：{exc}") from exc
+    except DeliveryUncertain:
+        raise
     except (OSError, smtplib.SMTPServerDisconnected) as exc:
+        if staged:
+            # The staged sender only raises DeliveryUncertain after DATA; any
+            # connection error reaching here happened before the body was sent.
+            raise RuntimeError(f"SMTP 提交前连接失败，将自动重试：{exc}") from exc
         raise DeliveryUncertain(
             f"SMTP {stage}时连接中断，投递结果待确认，已停止自动重发：{exc}"
         ) from exc

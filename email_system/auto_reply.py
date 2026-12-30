@@ -670,11 +670,23 @@ def _handle_message(app, account, raw, message_id):
             db.commit()
             due=reply_window_due(app)
             if due:raise ReplyOutsideHours(due)
-            claim=db.execute("""UPDATE auto_reply_messages SET delivery_stage='submitting' WHERE account_id=? AND message_id=? AND status='processing'
+            claim=db.execute("""UPDATE auto_reply_messages SET delivery_stage='connecting' WHERE account_id=? AND message_id=? AND status='processing'
                 AND EXISTS (SELECT 1 FROM send_limits WHERE account_id=? AND owner=?)""",(*args,aid,owner))
             db.commit()
             if not claim.rowcount:return 1
             mail_attempt=True
+            def mark_submitting():
+                # Called right after the server accepts DATA and before the
+                # message body is transmitted. Re-check ownership so a task
+                # recovered by the timeout sweep can never send a duplicate.
+                begin_write(db)
+                updated=db.execute("""UPDATE auto_reply_messages SET delivery_stage='submitting'
+                    WHERE account_id=? AND message_id=? AND status='processing'
+                      AND EXISTS (SELECT 1 FROM send_limits WHERE account_id=? AND owner=?)""",(*args,aid,owner))
+                if not updated.rowcount:
+                    db.rollback()
+                    raise RuntimeError('回复任务已重新排程，取消本次邮件提交')
+                db.commit()
             send_job(
                 account,
                 {
@@ -691,6 +703,7 @@ def _handle_message(app, account, raw, message_id):
                     "references_header": " ".join(dict.fromkeys(
                         MESSAGE_ID_PATTERN.findall(f"{key} {parent} {wire_references} {message_id}")
                     )),
+                    "_before_data": mark_submitting,
                 },
             )
             status, error = "replied", ""
@@ -828,7 +841,7 @@ def _retry_due_messages(app, account):
     recover_failed_replies(app, db, account['id'], RESUMED_REPLY)
     db.execute("""UPDATE auto_reply_messages SET status='retrying',next_retry_at=CURRENT_TIMESTAMP,
         error_message='发送前处理中断，按原消息自动恢复' WHERE account_id=? AND status='processing'
-        AND delivery_stage IN ('preparing','prepared') AND received_at<?""",(account['id'],stale))
+        AND delivery_stage IN ('preparing','prepared','connecting') AND received_at<?""",(account['id'],stale))
     db.execute(
         """UPDATE auto_reply_threads SET state='handoff' WHERE account_id=? AND state='processing'
         AND pending_id IN (SELECT message_id FROM auto_reply_messages WHERE account_id=?
@@ -1063,15 +1076,25 @@ def poll_pop3_account(app, account):
     raise RuntimeError("；".join(errors))
 
 
+def _retry_account_replies(app, account):
+    """Run due reply retries in their own pass so slow IMAP polling cannot delay them."""
+    with app.context():
+        try:
+            return _retry_due_messages(app, account)
+        except Exception as exc:
+            get_db().rollback()
+            app.logger.warning("自动回复到期重试暂时失败，账号 ID=%s：%s", account["id"], exc)
+            return 0
+
+
 def _poll_one_account(app, account):
     """在线程中独立轮询一个账号，保证数据库连接和 执行上下文不共享。"""
     with app.context():
         database = get_db()
         try:
-            # 先处理已到期重试，即使当前收件服务器暂时不可用也不应阻塞重试。
-            total = _retry_due_messages(app, account)
             if not _claim_poll_slot(app, account):
-                return total
+                return 0
+            total = 0
             if account["smtp_host"] == "smtp.163.com":
                 total += poll_pop3_account(app, account)
             else:
@@ -1123,5 +1146,9 @@ def poll_all_accounts(app):
             int(app.config.get("AUTO_REPLY_POLL_CONCURRENCY", app.config.get("MAIL_SEND_CONCURRENCY", 4))),
         ),
     )
+    # Retries first: due replies must not wait behind slow mailbox polling.
+    with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="mail-retry") as executor:
+        total = sum(executor.map(lambda account: _retry_account_replies(app, account), accounts))
     with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="mail-poll") as executor:
-        return sum(executor.map(lambda account: _poll_one_account(app, account), accounts))
+        total += sum(executor.map(lambda account: _poll_one_account(app, account), accounts))
+    return total

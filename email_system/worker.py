@@ -124,7 +124,7 @@ def claim_one_job(database):
             try:
                 database.execute("BEGIN IMMEDIATE")
                 database.execute("""UPDATE mail_jobs SET status='queued',delivery_stage='prepared',scheduled_at=CURRENT_TIMESTAMP,
-                    error_message='发送前进程中断，原任务自动恢复' WHERE status='sending' AND delivery_stage IN ('preparing','prepared')
+                    error_message='发送前进程中断，原任务自动恢复' WHERE status='sending' AND delivery_stage IN ('preparing','prepared','connecting')
                     AND (started_at IS NULL OR started_at < ?)""",
                     ((clock-timedelta(minutes=10)).strftime('%Y-%m-%d %H:%M:%S'),))
                 database.execute(
@@ -372,12 +372,24 @@ def process_one(app):
                 from .launch_campaign import CampaignHold
                 raise CampaignHold('等待下一个加州工作时段')
             claim = database.execute(
-                    "UPDATE mail_jobs SET outbound_id=?,subject=?,body=?,delivery_stage='submitting' WHERE id=? AND status='sending' AND started_at=?",
+                    "UPDATE mail_jobs SET outbound_id=?,subject=?,body=?,delivery_stage='connecting' WHERE id=? AND status='sending' AND started_at=?",
                 (job["outbound_id"], job["subject"], job["body"], job["id"],job['started_at']),
             )
             database.commit()
             if not claim.rowcount:
                 return True
+            def mark_submitting():
+                # Only mark the uncertain submission stage once the server
+                # accepted DATA, and only while this exact claim is still active.
+                updated = database.execute(
+                    "UPDATE mail_jobs SET delivery_stage='submitting' WHERE id=? AND status='sending' AND started_at=?",
+                    (job["id"], job["started_at"]),
+                )
+                if not updated.rowcount:
+                    database.rollback()
+                    raise RuntimeError("邮件任务已重新排程，取消本次邮件提交")
+                database.commit()
+            job = dict(job, _before_data=mark_submitting)
             send_job(account, job)
         except Exception as exc:
             delivery_error=exc
