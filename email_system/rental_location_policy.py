@@ -14,12 +14,28 @@ def active_field(field):
     return field!='commercial_address' or commercial_required()
 
 
+# Questions that ask the sender to confirm a commercial address/premises/district.
+# The current search policy does not require one, so they must never be sent or
+# shown from saved drafts.
+_COMMERCIAL_ADDRESS_QUESTION = re.compile(
+    r'(?i)(?:Could you confirm(?:\s+that)?|Can you confirm(?:\s+that)?|Please confirm(?:\s+that)?|'
+    r'Just to check,\s*is|Is)\s+'
+    r'(?:this|the office|the space|it)'
+    r'(?:\s+is)?(?:\s+located)?(?:\s+(?:at|in))?\s+'
+    r'(?:an?\s+)?commercial\s+'
+    r'(?:premises(?:\s*/\s*address|\s+address)?|address|district|area|location)\s*\?'
+)
+
+
 def render_location_policy(text):
-    """Also covers old queued drafts and sentences supplied by the style library."""
+    """Also covers old queued drafts, saved replies and style-library sentences."""
     if not text or commercial_required(): return text
-    text=re.sub(r'(?:Could you confirm (?:that )?(?:this|the office) is|Is (?:this|the office|the space)(?: located)? (?:at|in)?|Just to check, is this)\s*(?:an? )?commercial (?:premises(?:/address| address)?|address|district|area)\?', '',text,flags=re.I)
+    text=re.sub(r'(?i)\bavailable for a separate commercial tenancy\b','available to rent',text)
+    text=_COMMERCIAL_ADDRESS_QUESTION.sub('',text)
     text=re.sub(r'\bcommercial\s+(?=office|offices|tenancy|space|premises\b)', '',text,flags=re.I)
-    return re.sub(r'\n[ \t]*\n(?:[ \t]*\n)+','\n\n',text).strip()
+    text=re.sub(r'[ \t]{2,}', ' ', text)
+    text=re.sub(r'\n[ \t]*\n(?:[ \t]*\n)+','\n\n',text)
+    return text.strip()
 
 
 def current_location_policy(function):

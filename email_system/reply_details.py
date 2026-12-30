@@ -2,6 +2,7 @@
 from urllib.parse import urlencode
 import imaplib
 from .db import get_db
+from .rental_location_policy import render_location_policy
 
 
 def message_kind(row):
@@ -56,7 +57,9 @@ def read_detail(app,reply_id,*,allow_remote=True):
     from .inbox_review import classify
     from .reply_resources import view as resources_view
     resources=resources_view(db,reply_id)
-    return {**{k:row[k]for k in ('id','sender','subject','account_email','status','error_message','reply_body','received_at','replied_at','message_id','next_retry_at','delivery_stage','outbound_id')},
+    detail={**{k:row[k]for k in ('id','sender','subject','account_email','status','error_message','reply_body','received_at','replied_at','message_id','next_retry_at','delivery_stage','outbound_id')}}
+    detail['reply_body']=render_location_policy(detail.get('reply_body') or '')
+    return {**detail,
         **classify({**row,'has_body':bool(body),'has_property_content':resources.get('has_property_content')}),
         'question':body,'message_kind':message_kind(row),'body_source':source,'body_error':error,
         'detail_href':f'/inbox/replies/{reply_id}','progress_href':f'/inbox/replies/{reply_id}#contact-progress',
@@ -72,6 +75,8 @@ def detail_page(app,reply_id):
     detail['boards']=[application_board(db,case) for case in detail['cases']]
     detail['history']=[dict(r) for r in db.execute('''SELECT id,subject,question,reply_body,status,error_message,received_at,replied_at
         FROM auto_reply_messages WHERE account_id=? AND sender=? ORDER BY id DESC LIMIT 50''',(detail['account_id'],detail['sender']))]
+    for item in detail['history']:
+        item['reply_body']=render_location_policy(item.get('reply_body') or '')
     detail['calls']=[dict(r) for r in db.execute('''SELECT id,status,assignee,note,request_text FROM rental_call_requests
         WHERE account_id=? AND recipient=? ORDER BY id DESC''',(detail['account_id'],detail['sender']))]
     from .company_library import company_for_conversation

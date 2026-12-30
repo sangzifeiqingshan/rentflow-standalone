@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from email.utils import make_msgid
 
 from .rental_contacts import canonical, event, suppression, suppress
+from .rental_location_policy import active_field, render_location_policy
 from .rental_requirements import LABELS, QUESTIONS, RequirementsError
 from .rental_due import parse_due
 
@@ -211,7 +212,7 @@ def queue_task(app,db,row,now=None):
     if row['kind']=='promise_followup':
         field=json.loads(row['payload_json']).get('field')
         materials={'independent_water_bill':'water bill','independent_electricity_bill':'electricity bill','garbage_bill':'waste collection bill','internet_bill':'internet bill','walkthrough_video':'indoor video','exterior_video':'outdoor video','door_sign_video':'outdoor company-name sign video'}
-        topic=('Could you send the promised '+materials[field]+' for this office, or let us know the updated timing?') if field in materials else QUESTIONS.get(field,'Could you share the update you mentioned, or let us know when you expect it?')
+        topic=('Could you send the promised '+materials[field]+' for this office, or let us know the updated timing?') if field in materials else (QUESTIONS.get(field,'Could you share the update you mentioned, or let us know when you expect it?') if active_field(field) else 'Could you share the update you mentioned, or let us know when you expect it?')
         body='Hello,\n\nI am following up on the update you mentioned for this office. '+topic+'\n\nKind regards,'
     elif row['kind']=='participant_confirmation':
         switch=db.execute("SELECT value FROM settings WHERE key='auto_reply_enabled'").fetchone()
@@ -231,7 +232,8 @@ def queue_task(app,db,row,now=None):
         from .rental_state import save_case_state
         save_case_state(db,case,payload['state'],payload['decision'])
     elif row['kind']=='return_question':
-        payload=json.loads(row['payload_json']);questions=[QUESTIONS[f] for f in payload['fields']]
+        payload=json.loads(row['payload_json']);questions=[QUESTIONS[f] for f in payload['fields'] if f in QUESTIONS and active_field(f)]
+        if not questions:questions=['Could you share the update you mentioned, or let us know when you expect it?']
         if payload.get('request_lower_fee'):
             questions=['Could you offer a lower fee for '+('the requested filming' if f=='video_fee' else 'receiving letters and sending photos')+'? Please confirm the exact scope, amount, currency and billing basis of any revised quote. We have not accepted additional charges.' for f in payload['fields']]
         body='Hello,\n\nOur application team would appreciate clarification on the following:\n\n'+'\n'.join(questions)+'\n\nKind regards,'
@@ -344,7 +346,7 @@ def update_case(db,case_id,action,owner,note='',fields=None):
     elif action=='return_questions':
         if row['status']!='application_in_progress':raise ValueError('只有人工已接手的申请可以退回补问')
         fields=list(dict.fromkeys(fields or []))
-        if not fields or any(f not in QUESTIONS for f in fields):raise ValueError('请选择需补问的事项')
+        if not fields or any(f not in QUESTIONS or not active_field(f) for f in fields):raise ValueError('请选择需补问的事项')
         if suppression(db,row['recipient'],root,row['conversation_key']):raise ValueError('该范围已停止联系，请先明确解除停止状态')
         child=json.loads(row['state_json']);child['reask_fields']=fields
         decision=json.loads(row['plan_json']);decision.update(status='collecting',missing=list(dict.fromkeys([*fields,*decision['missing']])),next_fields=fields[:2],manual_reask=True)
@@ -417,7 +419,7 @@ def workboard(db,*,query='',pages=None,applications=False):
         'counts':{'contacts':db.execute('SELECT COUNT(DISTINCT recipient) AS n FROM rental_application_cases').fetchone()['n'],
             'offices':db.execute('SELECT COUNT(*) AS n FROM rental_application_cases').fetchone()['n'],
             **{name:db.execute('SELECT COUNT(*) AS n FROM rental_application_cases WHERE outcome=?',(name,)).fetchone()['n'] for name in ('submitted','leased','lost')}},
-        'fields':[{'value':f,'label':l} for f,l in LABELS.items() if f in QUESTIONS]}
+        'fields':[{'value':f,'label':l} for f,l in LABELS.items() if f in QUESTIONS and active_field(f)]}
 
 
 def export_cases(db):

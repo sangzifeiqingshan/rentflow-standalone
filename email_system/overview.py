@@ -133,6 +133,9 @@ def details(db, metric, query='', page=1,reply_view='all'):
                      ' ORDER BY m.id DESC LIMIT 50 OFFSET ?', (*params, (page-1)*50)).fetchall()]
         if replies:
             from .reply_details import message_kind
-            for row in rows:row['message_kind']=message_kind(row)
+            from .rental_location_policy import render_location_policy
+            for row in rows:
+                row['message_kind']=message_kind(row)
+                row['reply_body']=render_location_policy(row.get('reply_body') or '')
     return dict(metric=metric, label=METRICS[metric][0], definition=METRICS[metric][1],
                 rows=rows, total=total, page=page, pages=pages, query=query)

@@ -295,7 +295,8 @@ def _rentflow_reply(app, db, account_id, thread_key, message_id, question):
         delivered = turn["status"] == "replied"
         history.append({"speaker": "customer", "text": turn["question"], "delivered": True})
         if turn["reply_body"]:
-            history.append({"speaker": "assistant", "text": turn["reply_body"], "delivered": delivered})
+            from .rental_location_policy import render_location_policy
+            history.append({"speaker": "assistant", "text": render_location_policy(turn["reply_body"]), "delivered": delivered})
     conversation = f"mail:{account_id}:{thread_key}"
     record = property_from_snapshot(original["knowledge_snapshot"]) if original else {}
     property_id = str(record.get("code") or record.get("id") or conversation)
@@ -645,10 +646,9 @@ def _handle_message(app, account, raw, message_id):
                 from .rentflow_agent.scenario_library import strip_human_handoff_promises
                 body=strip_human_handoff_promises(body)
                 decision={**decision,'reply':body}
-            if application_enabled(app.config):
-                from .rental_location_policy import render_location_policy
-                body=render_location_policy(body)
-                decision={**decision,'reply':body}
+            from .rental_location_policy import render_location_policy
+            body=render_location_policy(body)
+            decision={**decision,'reply':body}
             db.execute(
                 """UPDATE auto_reply_messages SET reply_body=?,outbound_id=?,
                    evidence_json=?
