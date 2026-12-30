@@ -144,6 +144,8 @@ def document_payload(db,case):
     pack=package(db,state,'',case)
     if not pack['references']:return None
     reply=reply_greeting(state_style(state))+'\n\nFor our existing rental application, '+package_note(db,pack)
+    from .rental_business import contact_name, with_signature
+    reply=with_signature(reply,contact_name({'tenant_contact_name':company_fields(db).get('tenant_contact_name','')}))
     return {'reply':reply,'application_documents':pack['references'],'profile_hash':hashlib.sha256(json.dumps(pack,sort_keys=True).encode()).hexdigest(),
         'source_message_key':case['last_message_key'],'state':state,'decision':decision}
 

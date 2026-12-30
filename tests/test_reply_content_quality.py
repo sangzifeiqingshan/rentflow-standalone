@@ -415,3 +415,40 @@ def test_identity_pending_precedes_quote_and_only_asks_one_or_two_missing_items(
         assert reply.index('pending confirmation') < reply.index('estimate only')
         assert 'S-2' in reply and '1,487.50' in reply
         assert len(out['active_plan']['next_fields']) <= 2
+
+
+def test_unified_contact_name_answers_instead_of_pending_and_signs(runtime):
+    preferences = {'tenant_contact_name': 'Alex Morgan',
+                   'company_profile': {'legal_name': 'Sample Tenant LLC',
+                                       'business_activity': '亚马逊平台电商'}}
+    with runtime.context():
+        state, _, out = turn('Who is your contact person?', preferences=preferences)
+        reply = out['reply']
+        assert 'Alex Morgan' in reply
+        assert 'pending confirmation' not in reply and 'named contact person' not in reply
+        assert 'representative' not in reply.casefold()
+    from email_system.rental_business import with_signature
+    signed = with_signature('Hello,\n\nThanks for the details.', 'Alex Morgan')
+    assert signed.endswith('Best regards,\nAlex Morgan')
+    assert with_signature(signed, 'Alex Morgan') == signed
+
+
+def test_global_contact_name_preference_and_run_turn_signature(tmp_path, monkeypatch):
+    app = create_app({'TESTING': True, 'DATABASE': str(tmp_path / 'contact.sqlite3'),
+                      'RENTAL_AUTONOMOUS_ENABLED': True, 'RENTAL_WORKFLOW': 'application',
+                      'RENTAL_REQUIRE_COMMERCIAL_ADDRESS': False, 'LLM_API_KEY': 'offline', 'LLM_RETRIES': 0})
+    with app.context():
+        db = get_db()
+        db.execute("INSERT INTO mail_accounts(label,email_address,smtp_host,smtp_port,security,username,encrypted_password) VALUES('test','us@example.com','smtp.invalid',587,'starttls','test','unused')")
+        db.execute("INSERT INTO auto_reply_messages(account_id,message_id,thread_key,sender,subject,question,status) VALUES(1,'m1','thread-1','agent@example.com','Rental inquiry','Who is your contact person?','received')")
+        db.execute("INSERT INTO settings(key,value) VALUES('rental_company_fields',?)",
+                   (json.dumps({'tenant_contact_name': 'Alex Morgan'}),))
+        db.commit()
+        from email_system.rental_preferences import reply_preferences
+        prefs = reply_preferences(db, 'mail:1:thread-1', pin=True)
+        assert prefs['tenant_contact_name'] == 'Alex Morgan'
+        monkeypatch.setattr('email_system.rental_application.OpenAICompatibleClient.complete',
+                            lambda self, messages: {'intent': 'business', 'updates': [], 'questions': []})
+        result = run_turn(app, db, 'mail:1:thread-1', 'm1', 'P1', 'Who is your contact person?', [])
+        assert 'Alex Morgan' in result['reply']
+        assert result['reply'].rstrip().endswith('Best regards,\nAlex Morgan')

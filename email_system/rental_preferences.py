@@ -16,7 +16,7 @@ def reply_preferences(db, conversation_key=None, *, pin=False):
     from .rental_fulfillment import company_fields
     values=load_preferences(db);fields=company_fields(db)
     # Only approved conversational facts, not the full confidential application.
-    for key in ('tenant_legal_name','tenant_business_activity'):
+    for key in ('tenant_legal_name','tenant_business_activity','tenant_contact_name'):
         if fields.get(key):values[key]=fields[key]
     from .company_library import company_for_conversation, conversational_fields
     # A multi-company installation must never fall back to global A/B identity.

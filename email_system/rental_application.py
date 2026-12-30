@@ -264,6 +264,15 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
     except Exception:
         db.rollback()
         raise
+    from .rental_business import contact_name, with_signature
+    signature_name=contact_name(scoped_preferences)
+    if result.get('reply') and signature_name:
+        signed=with_signature(result['reply'],signature_name)
+        if signed!=result['reply']:
+            result['reply']=signed
+            for item in reversed(state.get('history',[])):
+                if item.get('speaker')=='assistant':
+                    item['text']=signed;break
     return result
 
 

@@ -78,3 +78,24 @@ def callback_sentence(style_id='standard', salt=''):
     formality = style_formality(style_id)
     variants = _CALLBACK_VARIANTS.get(formality, _CALLBACK_VARIANTS['neutral'])
     return style_variant(style_id, variants, salt='callback|' + str(salt or ''))
+
+
+def contact_name(preferences):
+    """Global public contact person, never the legal representative."""
+    preferences = preferences if isinstance(preferences, dict) else {}
+    profile = preferences.get('company_profile') if isinstance(preferences.get('company_profile'), dict) else {}
+    for source, key in ((profile, 'contact_name'), (preferences, 'tenant_contact_name')):
+        value = source.get(key) if isinstance(source, dict) else ''
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ''
+
+
+def with_signature(reply, name):
+    """Append one professional sign-off with the configured contact person."""
+    text = str(reply or '').rstrip()
+    if not text or not name:
+        return reply
+    if re.search(r'(?im)^\s*(?:best regards|kind regards|regards|sincerely|thanks|thank you)[,.]?\s*$', text) and name.casefold() in text.casefold():
+        return reply
+    return text + '\n\nBest regards,\n' + name
