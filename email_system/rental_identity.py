@@ -7,6 +7,8 @@ the enquiry contact person.
 """
 import re
 
+from .rental_business import business_sentence, callback_sentence
+
 TOPICS = (
     ('sender', r'\bwho are you\b|\bwhat are you\b(?=\s*(?:\?|$|please\b))|\b(?:is this|are you) (?:an? )?(?:ai|bot|automated|robot)\b|你是.{0,5}(?:谁|机器人|ai)'),
     ('company_name', r'\bcompany name\b|\bname of (?:the|your) company\b|\bwhich company\b|\bwhat company\b|\byour company\b|\btenant company\b|\blegal (?:name|entity)\b|\bcompany behind\b|\bwho is (?:the )?tenant\b|\bcompany (?:details|info|information|profile)\b|公司名称|哪家公司'),
@@ -78,7 +80,7 @@ def _value(preferences, profile, profile_key, preference_key):
     return ''
 
 
-def answer(text, preferences=None):
+def answer(text, preferences=None, *, style_id='standard', salt=''):
     """Answer identity questions only from configured values; list what is pending."""
     preferences = preferences if isinstance(preferences, dict) else {}
     info = classify(text)
@@ -88,7 +90,6 @@ def answer(text, preferences=None):
     legal_name = _value(preferences, profile, 'legal_name', 'tenant_legal_name')
     business = _value(preferences, profile, 'business_activity', 'tenant_business_activity')
     website = _value(preferences, profile, 'website', 'tenant_website')
-    phone = _value(preferences, profile, 'phone', 'tenant_phone')
     contact = _value(preferences, profile, 'contact_name', 'tenant_contact_name')
     topics = set(info['topics'])
     answers, pending = [], []
@@ -110,8 +111,9 @@ def answer(text, preferences=None):
         else:
             pending.append('the company website')
     if 'business' in topics or info['precondition']:
-        if business:
-            add('Our business activity is ' + business + '.')
+        sentence = business_sentence(business, style_id, salt=salt or legal_name)
+        if sentence:
+            add(sentence)
         else:
             pending.append('the tenant business activity')
     if 'contact_name' in topics:
@@ -120,17 +122,15 @@ def answer(text, preferences=None):
         else:
             pending.append('a named contact person')
     if 'contact_phone' in topics:
-        if phone:
-            add('The company contact number on file is ' + phone + '.')
-        else:
-            pending.append('a contact phone number')
+        # No public phone number is shared; the sender is told we will follow up later.
+        add(callback_sentence(style_id, salt='identity_phone'))
     if pending:
         add('The following tenant identity details are still pending confirmation on our side: '
             + ', '.join(dict.fromkeys(pending))
             + '. I cannot provide or confirm them yet and will not invent them; I will share them once they are confirmed.')
-    bound = bool(legal_name or business or website or phone or contact)
+    bound = bool(legal_name or business or website or contact)
     info.update(bound=bound, answers=answers, pending=list(dict.fromkeys(pending)),
-                legal_name=legal_name, business=business, website=website, phone=phone, contact=contact)
+                legal_name=legal_name, business=business, website=website, phone='', contact=contact)
     return info
 
 

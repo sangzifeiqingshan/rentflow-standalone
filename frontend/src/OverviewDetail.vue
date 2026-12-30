@@ -21,7 +21,7 @@ watch(()=>props.data.query,v=>query.value=v||'',{immediate:true})
 watch(()=>props.data.metric,()=>selected.value=null)
 const contact=computed(()=>['pending','contacted'].includes(props.data.metric))
 const columns=computed(()=>{
- const fields=contact.value?'email:联系邮箱,names:姓名,companies:公司,label:备注,timezone:时区,sent_count:成功发信数,last_sent_at:最近发信（UTC）':props.data.metric==='replies'?'id:ID,review_label:邮件判定,sender:联系人,account_email:我方邮箱,subject:主题,processing_label:自动处理进度,received_at:收件时间（UTC）':'id:ID,recipients:收件人,account_email:发件邮箱,subject:主题,status:状态,attempts:尝试次数,sent_at:成功时间（UTC）,error_message:说明'
+ const fields=contact.value?'email:联系邮箱,names:姓名,companies:公司,label:备注,timezone:时区,sent_count:成功发信数,last_sent_at:最近发信（UTC）':props.data.metric==='replies'?'id:ID,review_label:邮件判定,business_category_label:业务分类,sender:联系人,account_email:我方邮箱,subject:主题,processing_label:自动处理进度,received_at:收件时间（UTC）':'id:ID,recipients:收件人,account_email:发件邮箱,subject:主题,status:状态,attempts:尝试次数,sent_at:成功时间（UTC）,error_message:说明'
  return fields.split(',').map(v=>{const [key,label]=v.split(':');return {key,label}})
 })
 function search(page=1){router.push({path:props.data.metric==='replies'?route.path:'/overview/'+props.data.metric,query:{q:query.value||undefined,view:props.data.view,page}})}
@@ -32,6 +32,7 @@ function search(page=1){router.push({path:props.data.metric==='replies'?route.pa
   <button v-for="[key,label,description] in views" :key="key" type="button" :class="{active:data.view===key}" @click="choose(key)"><span>{{label}}</span><strong>{{data.review_counts?.[key]||0}}<small> 封</small></strong><p>{{description}}</p><p v-if="key==='archived'&&data.archive_breakdown">退信 {{data.archive_breakdown.bounce}} · 自动通知 {{data.archive_breakdown.automatic}} · 已停止联系 {{data.archive_breakdown.stopped}}</p><span>查看明细 →</span></button>
  </div>
  <p v-if="data.metric==='replies'"><el-button text type="primary" @click="choose('pending')">待整理业务邮件 {{data.review_counts?.pending||0}} 封（暂不算无效）</el-button> · <RouterLink to="/inbox/follow-up?view=contacts">按联系人查看往来与流程</RouterLink></p>
+ <p v-if="data.metric==='replies'&&data.business_category_counts" class="muted">业务分类：<template v-for="(label,key) in data.business_category_labels" :key="key"><span>{{label}} {{data.business_category_counts[key]||0}} 封 · </span></template>可用信息数为有业务正文的来信数，不是合格房源数。</p>
  <section class="panel"><h2>{{data.label}} <span class="overview-total">{{data.total??0}}</span></h2><p>{{data.definition}}</p>
   <RouterLink v-if="data.metric==='records'" to="/overview/cancelled">查看已取消历史任务（不会发送）</RouterLink>
   <form class="overview-search" @submit.prevent="search()"><el-input v-model="query" placeholder="搜索邮箱、发件人或主题" clearable aria-label="搜索明细"/><el-button native-type="submit" type="primary">查询</el-button></form>
@@ -44,7 +45,7 @@ function search(page=1){router.push({path:props.data.metric==='replies'?route.pa
  <el-dialog :model-value="!!selected" @close="selected=null" title="邮件详情" width="min(850px,94vw)">
   <template v-if="selected"><h3>{{selected.subject}}</h3><p>我方邮箱：{{selected.account_email}}</p><p>联系人：{{selected.recipients||selected.sender}}</p>
    <template v-if="data.metric==='replies'">
-    <p>邮件判定：{{selected.review_label||selected.message_kind||'正在识别'}}</p><p>{{selected.review_reason}}</p><p>处理进度：{{selected.processing_label||'正在读取'}}</p>
+    <p>邮件判定：{{selected.review_label||selected.message_kind||'正在识别'}}</p><p v-if="selected.business_category_label">业务分类：{{selected.business_category_label}} · {{selected.business_category_reason}}</p><p>{{selected.review_reason}}</p><p>处理进度：{{selected.processing_label||'正在读取'}}</p>
     <p v-if="selected.status==='retrying'&&selected.next_retry_at">计划继续处理时间：{{selected.next_retry_at}} UTC</p>
     <RouterLink :to="selected.progress_href||'/inbox/replies/'+selected.id+'#contact-progress'">查看该联系人的租赁进度</RouterLink>
     <p v-if="selected.message_id">Message-ID：{{selected.message_id}}</p>

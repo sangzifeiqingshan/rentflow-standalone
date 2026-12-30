@@ -48,3 +48,28 @@ def test_cards_filters_and_pagination_use_saved_mail_without_network():
   assert page(db,view='pending')['total']==1
   assert page(db,view='all',query='empty@test.invalid')['total']==1
   assert db.total_changes==before
+
+
+def test_business_categories_cover_audit_five_states_and_do_not_misread_useful_count():
+ from email_system.inbox_review import BUSINESS_CATEGORIES
+ r=classify(record(status='uncertain'))
+ assert r['business_category']=='delivery_check' and r['business_category_label']=='待投递核对'
+ r=classify(record(status='replied',evidence={'reply':'The tenant identity details are still pending confirmation on our side.'}))
+ assert r['business_category']=='identity_pending' and r['business_category_label']=='身份待补'
+ r=classify(record(status='replied',evidence={'reply':'Based on the figures you provided, this is an estimate only.','quotes':[{'reference':'Example Plaza'}]}))
+ assert r['business_category']=='quoted' and r['business_category_label']=='已有房源报价'
+ r=classify(record(status='replied',evidence={'requirements':{'status':'waiting_options'}}))
+ assert r['business_category']=='no_match' and r['business_category_label']=='无当前匹配'
+ r=classify(record(status='replied',evidence={'requirements':{'status':'review_required'}}))
+ assert r['business_category']=='clarify' and r['business_category_label']=='需澄清'
+ assert classify(record(sender='mailer-daemon@test.invalid',status='ignored'))['business_category']==''
+ app=create_app({'TESTING':True})
+ with app.context():
+  db=get_db();aid=db.execute("INSERT INTO mail_accounts(label,email_address,smtp_host,smtp_port,security,username,encrypted_password) VALUES('x','s@test.invalid','invalid',993,'ssl','x','x') RETURNING id").fetchone()['id']
+  db.execute("INSERT INTO auto_reply_messages(account_id,message_id,sender,subject,question,status,evidence_json) VALUES(?,?,?,?,?,?,?)",(aid,'q1','agent@test.invalid','Office','Quote','replied',json.dumps({'quotes':[{'reference':'Example Plaza'}]})))
+  db.execute("INSERT INTO auto_reply_messages(account_id,message_id,sender,subject,question,status) VALUES(?,?,?,?,?,?)",(aid,'q2','agent@test.invalid','Office','Uncertain','uncertain'))
+  result=page(db)
+  assert result['review_counts']['useful']==2
+  assert result['business_category_counts']=={**{k:0 for k in BUSINESS_CATEGORIES},'quoted':1,'delivery_check':1}
+  assert set(result['business_category_labels'])=={'identity_pending','quoted','clarify','no_match','delivery_check'}
+  assert '不是合格房源数' in result['definition']

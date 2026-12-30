@@ -459,7 +459,7 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
         child['current_business_text']=sources['current']
         child['current_message_key']=str(message_key)
         child['office_reference']=ref
-        child['identity_gate']=identity_answer(sources['current'],preferences) or None
+        child['identity_gate']=identity_answer(sources['current'],preferences,style_id=state_style(state)) or None
         # Bare acknowledgements can only answer a single actually submitted target.
         allowed=actual_question_confirmed and (not previous_targets or (len(previous_targets)==1 and previous_targets[0]['office_id']==office_id))
         if not allowed:

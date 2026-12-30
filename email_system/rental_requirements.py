@@ -7,6 +7,7 @@ import zlib
 from decimal import Decimal
 
 from .rental_evidence import rent_total_uncertain
+from .rental_business import business_sentence, callback_sentence
 from .rental_identity import (
     answer as identity_answer, classify as classify_identity, suppresses_questions as identity_suppresses,
 )
@@ -853,7 +854,7 @@ def _policy_answers(state):
     current_text = state.get('current_business_text', '')
     identity_text = current_text or '\n'.join(
         question for question in state.get('questions', []) if isinstance(question, str))
-    identity = identity_answer(identity_text, preferences) if identity_text else None
+    identity = identity_answer(identity_text, preferences, style_id=style_id) if identity_text else None
     if identity:
         for item in identity['answers']:
             if item not in answers:
@@ -893,11 +894,14 @@ def _policy_answers(state):
                         'We have not confirmed a preferred city, neighborhood or search area yet. Please share the locations of suitable independent commercial offices you represent, and we will check whether they fit.')
     activity_value = preferences.get('tenant_business_activity')
     if automatic:
-        if activity_value:
-            activity = pick('policy_activity_known',
-                            'We are looking for independent office use. Our authorized tenant company business activity is: ' + activity_value + '.',
-                            'We are looking for independent office use. Our authorized tenant company business activity is: ' + activity_value + '.',
-                            'We are looking for independent office use. Our business activity is: ' + activity_value + '.')
+        activity_sentence = business_sentence(activity_value, style_id, salt='policy_activity') if activity_value else ''
+        if activity_value and activity_sentence:
+            activity = 'We are looking for independent office use. ' + activity_sentence
+        elif activity_value:
+            activity = pick('policy_activity_unknown',
+                            'We are looking for independent office use. The exact tenant business activity has not been supplied yet. Please share permitted office uses while we confirm the application details.',
+                            'We are looking for independent office use. The exact tenant business activity has not been supplied yet. Please share permitted office uses while we confirm the application details.',
+                            'We are looking for independent office use. We have not supplied the exact business activity yet. Please share permitted office uses while we confirm the application details.')
         else:
             activity = pick('policy_activity_unknown',
                             'We are looking for independent office use. The exact tenant business activity has not been supplied yet. Please share permitted office uses while we confirm the application details.',
@@ -931,7 +935,7 @@ def _policy_answers(state):
             # explicitly listed as pending confirmation.
             continue
         from .company_library import company_answers
-        known_company_answers = company_answers(preferences, question)
+        known_company_answers = company_answers(preferences, question, style_id=style_id)
         for answer in known_company_answers:
             if answer not in answers: answers.append(answer)
         matched = bool(known_company_answers)
@@ -1013,7 +1017,7 @@ def _policy_answers(state):
                 if legal or business:
                     answer=('I understand why you need the tenant details. '+
                         ('The tenant company is '+legal+'. ' if legal else '')+
-                        ('Our business activity is '+business+'.' if business else 'The tenant identity needs to be confirmed before we can provide company-specific information.'))
+                        (business_sentence(business, style_id, salt='why_not') if business else 'The tenant identity needs to be confirmed before we can provide company-specific information.'))
                 else:
                     answer=('I understand why you need the tenant details. The tenant company identity and business details are still pending confirmation on our side; I cannot provide them yet and will not invent them.')
                 if answer not in answers:answers.append(answer)
@@ -1040,7 +1044,8 @@ def _policy_answers(state):
             if answer not in answers:
                 answers.append(answer)
     if wants_call:
-        answers.append('Your request for a call has been noted; we cannot schedule or confirm phone calls here and no call time has been booked. We can continue by email. We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.')
+        answers.append('Your request for a call has been noted. ' + callback_sentence(style_id, salt='call_request') +
+            ' We can continue by email in the meantime. We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.')
     return list(dict.fromkeys(answers))
 
 

@@ -188,14 +188,16 @@ def company_for_conversation(db, conversation_key, *, pin=False):
 
 
 def conversational_fields(profile):
-    """Explicit fact allowlist: personal identity documents never enter reply context."""
+    """Explicit fact allowlist: personal identity documents never enter reply context.
+    Phone numbers stay in the private archive but are never exposed or passed to replies."""
     if not profile: return {}
     keys=('legal_name','website','street','city','state','postal_code','entity_type',
-          'ein','registration_state','registration_number','formed_on','business_activity','email','phone')
+          'ein','registration_state','registration_number','formed_on','business_activity','email')
     return {key:profile[key] for key in keys if profile.get(key)}
 
 
-def company_answers(preferences, question):
+def company_answers(preferences, question, style_id='standard'):
+    from .rental_business import business_sentence, callback_sentence
     profile=preferences.get('company_profile') or {}
     if not profile: return []
     answers=[]
@@ -205,16 +207,21 @@ def company_answers(preferences, question):
         (r'(?:company|business|registered|mailing).{0,12}address|公司地址|注册地址',('street','city','state','postal_code'),'Our company address on file is'),
         (r'\bEIN\b|tax (?:id|number)|税号',('ein',),'Our company EIN is'),
         (r'registration (?:number|state)|registered in|incorporat|formation|注册|成立',('entity_type','registration_state','registration_number','formed_on'),'Our registration details on file are'),
-        (r'(?:company|business).{0,15}(?:email|phone)|公司.{0,6}(?:邮箱|电话)',('email','phone'),'Our company contact details are'),
-        (r'contact.{0,20}(?:number|phone)|phone number|联系电话',('phone',),'The company contact number on file is'),
+        (r'(?:company|business).{0,15}(?:e-?mail)|公司.{0,6}邮箱',('email',),'Our company email is'),
     )
     for pattern,keys,label in groups:
         if re.search(pattern,question,re.I):
             values=[profile[key] for key in keys if profile.get(key)]
             if values: answers.append(label+': '+', '.join(values)+'.')
+    if re.search(r'business (?:activity|type)|type of (?:business|company)|main business|what (?:type of )?business|主营业务|经营',question,re.I):
+        sentence=business_sentence(profile.get('business_activity'),style_id,salt=profile.get('legal_name',''))
+        if sentence: answers.append(sentence)
+    if re.search(r'(?:company|business).{0,15}(?:phone|telephone)|contact.{0,20}(?:number|phone)|phone number|telephone number|联系电话|电话',question,re.I):
+        answers.append(callback_sentence(style_id,salt='company_answers_phone'))
     if not answers and re.search(r'company (?:info|details|profile)|公司资料|公司信息',question,re.I):
         if profile.get('legal_name'): answers.append('The tenant company is '+profile['legal_name']+'.')
-        if profile.get('business_activity'): answers.append('Our business activity is '+profile['business_activity']+'.')
+        sentence=business_sentence(profile.get('business_activity'),style_id,salt=profile.get('legal_name',''))
+        if sentence: answers.append(sentence)
         if profile.get('website'): answers.append('Our company website on file is '+profile['website']+'.')
     return answers
 

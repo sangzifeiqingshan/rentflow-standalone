@@ -3,6 +3,38 @@ import json
 from .reply_details import message_kind
 
 VIEWS={'all':'全部来信','useful':'可用信息','archived':'已归档通知','pending':'待整理业务邮件'}
+BUSINESS_CATEGORIES={
+    'identity_pending':'身份待补','quoted':'已有房源报价','clarify':'需澄清',
+    'no_match':'无当前匹配','delivery_check':'待投递核对',
+}
+
+
+def _business_category(row,evidence,bucket,status):
+    """Audit-aligned five-way business category for useful mail.
+
+    Delivery uncertainty is checked first so a saved-but-unconfirmed reply is
+    reconciled instead of being treated as settled content.
+    """
+    if bucket!='useful':
+        return '','',''
+    if status in ('uncertain','processing'):
+        return 'delivery_check',BUSINESS_CATEGORIES['delivery_check'],'回复已保存但投递结果未确认；先核对真实回执，不重复发送。'
+    requirements=evidence.get('requirements') if isinstance(evidence.get('requirements'),dict) else {}
+    reply=str(evidence.get('reply') or '')
+    text=reply.casefold()
+    identity=evidence.get('identity_gate') or evidence.get('identity') or {}
+    pending=identity.get('pending') if isinstance(identity,dict) else []
+    quotes=evidence.get('quotes') or []
+    req_status=str(requirements.get('status') or '')
+    if pending or 'pending confirmation' in text:
+        return 'identity_pending',BUSINESS_CATEGORIES['identity_pending'],'身份或联系人资料待补充确认；不会编造资料或使用法人姓名。'
+    if quotes or row.get('has_property_content') or 'estimate only' in text or 'we have noted the quote' in text or 'we have noted the listing' in text:
+        return 'quoted',BUSINESS_CATEGORIES['quoted'],'已收到房源或报价信息；按地址/套间保存，计费周期或总月租仍以对方确认为准。'
+    if req_status in ('waiting_options','not_suitable') or 'do not have a suitable office' in text or 'does not meet our requirements' in text:
+        return 'no_match',BUSINESS_CATEGORIES['no_match'],'当前没有符合面积/预算/条件的房源；保留后续推荐，不代表永久终止。'
+    if req_status=='review_required' or requirements.get('clarification') or 'could you clarify' in text:
+        return 'clarify',BUSINESS_CATEGORIES['clarify'],'对方信息或前提需要先澄清，再继续推进。'
+    return 'clarify',BUSINESS_CATEGORIES['clarify'],'业务来信待确认具体条件；可用信息数不代表合格房源数。'
 
 
 def classify(row):
@@ -37,7 +69,9 @@ def classify(row):
     elif status=='forwarded':processing='已进入自动协商流程'
     elif status=='ignored':processing='本轮未自动回复 · 查看原因'
     else:processing='已收信 · 等待处理'
-    return {'message_kind':kind,'review_bucket':bucket,'review_label':label,'review_reason':reason,'processing_label':processing}
+    category,category_label,category_reason=_business_category(row,evidence,bucket,status)
+    return {'message_kind':kind,'review_bucket':bucket,'review_label':label,'review_reason':reason,'processing_label':processing,
+            'business_category':category,'business_category_label':category_label,'business_category_reason':category_reason}
 
 
 def page(db,view='useful',query='',page=1,account_id=None):
@@ -53,14 +87,19 @@ def page(db,view='useful',query='',page=1,account_id=None):
         LEFT JOIN external_inbound i ON i.account_id=m.account_id AND i.message_id=m.message_id
         ORDER BY m.id DESC""")]
     counts={k:0 for k in VIEWS};archive={'bounce':0,'automatic':0,'stopped':0}
+    category_counts={k:0 for k in BUSINESS_CATEGORIES}
     for row in rows:
         try:row['has_property_content']=bool(json.loads(row.pop('resource_json') or '{}').get('has_property_content'))
         except (ValueError,TypeError):row['has_property_content']=False
         row.update(classify(row));counts['all']+=1;counts[row['review_bucket']]+=1;row.pop('evidence_json',None)
+        if row['business_category']:category_counts[row['business_category']]+=1
         if row['review_bucket']=='archived':archive['bounce'if row['message_kind']=='退信通知'else'automatic'if row['message_kind']=='自动邮件'else'stopped']+=1
     selected=[r for r in rows if view=='all'or r['review_bucket']==view]
     search=query.strip().casefold()[:200]
     selected=[r for r in selected if (not account_id or r['account_id']==account_id)and(not search or search in ' '.join([r['sender'],r['subject'],r['account_email']]).casefold())]
     total=len(selected);pages=max(1,(total+49)//50);page=max(1,min(int(page),pages))
-    return {'metric':'replies','label':VIEWS[view],'definition':'默认只看有业务正文、可继续跟进的来信。退信和纯自动通知归档，未整理邮件单列；可用不等于租赁条件已确认。',
-        'view':view,'review_counts':counts,'archive_breakdown':archive,'rows':selected[(page-1)*50:page*50],'total':total,'page':page,'pages':pages,'query':query[:200]}
+    return {'metric':'replies','label':VIEWS[view],
+        'definition':'默认只看有业务正文、可继续跟进的来信。退信和纯自动通知归档，未整理邮件单列；可用信息数仅表示有业务正文的来信数，不是合格房源数，也不等于独立客户数。业务分类：身份待补 / 已有房源报价 / 需澄清 / 无当前匹配 / 待投递核对。',
+        'view':view,'review_counts':counts,'archive_breakdown':archive,
+        'business_category_counts':category_counts,'business_category_labels':BUSINESS_CATEGORIES,
+        'rows':selected[(page-1)*50:page*50],'total':total,'page':page,'pages':pages,'query':query[:200]}

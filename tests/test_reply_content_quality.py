@@ -1,5 +1,6 @@
 """Regression tests for reply-content quality fixes (desensitized synthetic data)."""
 import json
+import re
 from unittest.mock import Mock
 
 import pytest
@@ -51,8 +52,9 @@ def test_phone_request_keeps_property_quotes_questions_and_never_promises_call(r
         assert state['intent'] == 'business'
         assert 'Software consulting' in reply
         assert 'request for a call has been noted' in reply
-        assert 'no call time has been booked' in reply
-        assert 'give you a call' not in reply.casefold() and 'call you' not in reply.casefold()
+        assert re.search(r"(reach out to you|give you a call|call you later)", reply, re.I)
+        assert re.search(r"(keep an eye on your phone|watch for our call|keep an eye out for our call)", reply, re.I)
+        assert "don't have" not in reply.casefold() and 'no phone' not in reply.casefold()
         assert 'Example Plaza' in reply and 'S-2' in reply and '1,487.50' in reply
         assert len(state['quotes'][0]['suites']) == 2
         assert 'monthly_rent' not in state['facts']
@@ -72,7 +74,10 @@ def test_contact_name_request_is_not_treated_as_a_call_request(runtime):
         reply = out['reply']
         assert 'request for a call has been noted' not in reply
         assert 'named contact person' in reply and 'pending confirmation' in reply
-        assert '+1 202 555 0100' in reply
+        # No public phone number is shared; the sender is told we will follow up later.
+        assert '+1 202 555 0100' not in reply
+        assert re.search(r"(reach out to you|give you a call|call you later)", reply, re.I)
+        assert "don't have" not in reply.casefold() and 'no phone' not in reply.casefold()
         assert 'Thank you for confirming the space is a separate, independent office.' in reply
         assert state['facts']['independent_office']['value'] is True
         # "own utilities" is not a separate water/electricity bill confirmation.
@@ -339,3 +344,74 @@ def test_aggregate_all_yes_cannot_confirm_multiple_conditions(runtime):
         assert state.get('validation_issues')
         assert 'Software consulting' in out['reply']
         assert 'Is the property currently available' not in out['reply']
+
+
+def test_business_activity_is_rendered_as_natural_english_amazon_marketplace(runtime):
+    with runtime.context():
+        for raw_value in ('亚马逊平台电商', '未登记', 'Cross-border e-commerce', ''):
+            preferences = {'company_profile': {'legal_name': 'Sample Tenant LLC',
+                                               'business_activity': raw_value}}
+            state, _, out = turn('What type of business do you have?', preferences=preferences)
+            reply = out['reply']
+            assert re.search(r'amazon', reply, re.I)
+            assert re.search(r'e-commerce|sell on amazon', reply, re.I)
+            assert '未登记' not in reply and '亚马逊平台电商' not in reply
+            assert 'Our business activity is' not in reply
+        # Wording varies by style instead of repeating one fixed template.
+        from email_system.rental_business import business_sentence, callback_sentence
+        business = {business_sentence('亚马逊平台电商', style) for style in
+                    ('standard', 'formal', 'friendly', 'casual_short', 'concise')}
+        assert len(business) > 1
+        calls = {callback_sentence(style) for style in
+                 ('standard', 'formal', 'friendly', 'casual_short', 'concise')}
+        assert len(calls) > 1
+        for sentence in calls:
+            assert not re.search(r"don't have|do not have|no phone|no direct phone|phone line", sentence, re.I)
+            assert not re.search(r'\b(?:tomorrow|today|tonight|monday|tuesday|wednesday|thursday|friday|at \d)', sentence, re.I)
+
+
+def test_contact_phone_question_never_exposes_number_and_promises_follow_up(runtime):
+    preferences = {'company_profile': {'legal_name': 'Sample Tenant LLC',
+                                       'business_activity': '亚马逊平台电商',
+                                       'phone': '+1 202 555 0100'}}
+    with runtime.context():
+        for style in ('standard', 'formal', 'friendly', 'casual_short'):
+            state, _, out = turn('Can you share your contact number or phone number?',
+                                 preferences=preferences, state={'style_id': style})
+            reply = out['reply']
+            assert '+1 202 555 0100' not in reply and '202 555' not in reply
+            assert re.search(r"(reach out to you|give you a call|call you later|contact you by phone)", reply, re.I)
+            assert re.search(r"(keep an eye on your phone|watch for our call|keep an eye out for our call)", reply, re.I)
+            assert not re.search(r"don't have|do not have|no phone|no direct phone|phone line|cannot schedule", reply, re.I)
+            assert 'named contact person' not in reply
+
+
+def test_company_library_answers_use_amazon_business_and_callback_for_phone():
+    from email_system.company_library import company_answers, conversational_fields
+    profile = {'legal_name': 'Sample Tenant LLC', 'business_activity': '未登记',
+               'phone': '+1 202 555 0100', 'email': 'hello@tenant.sample.invalid'}
+    fields = conversational_fields(profile)
+    assert 'phone' not in fields
+    preferences = {'company_profile': fields}
+    business = company_answers(preferences, 'What is your business activity?')
+    assert business and all('未登记' not in item for item in business)
+    assert any(re.search(r'amazon', item, re.I) for item in business)
+    phone = company_answers(preferences, 'What is your phone number?')
+    assert phone and all('202 555 0100' not in item for item in phone)
+    assert any(re.search(r"(reach out to you|give you a call|call you later|contact you by phone)", item, re.I) for item in phone)
+
+
+def test_identity_pending_precedes_quote_and_only_asks_one_or_two_missing_items(runtime):
+    with runtime.context():
+        body = ('Who are you, what type of business do you have, and who is your contact person? We represent Example Plaza.\n\n'
+                'Available:\nSuite S-2 - 850 SF\n\nAsking $1.75/SF/month + nets $0.72.')
+        quote = 'Available:\nSuite S-2 - 850 SF\n\nAsking $1.75/SF/month + nets $0.72.'
+        raw = {'intent': 'business', 'updates': [], 'questions': ['Who are you, what type of business do you have, and who is your contact person?'],
+               'quotes': [{'reference': 'Example Plaza', 'source_id': 'current', 'evidence': quote,
+                           'base_rate': 1.75, 'base_basis': 'sf_month', 'nnn_rate': 0.72,
+                           'suites': [{'label': 'S-2', 'area_sf': 850}]}]}
+        state, _, out = turn(body, raw, preferences={'search_area': '不限城市', 'office_size': '面积不限'})
+        reply = out['reply']
+        assert reply.index('pending confirmation') < reply.index('estimate only')
+        assert 'S-2' in reply and '1,487.50' in reply
+        assert len(out['active_plan']['next_fields']) <= 2
