@@ -78,4 +78,45 @@ def application_board(db,case):
         result['stage_summaries']['application']=[['执行方式','全自动，无人工审批或认领'],['当前步骤',auto['phase_label']],['下一步',auto['next_action']]]
         result['stage_summaries']['outcome']=[['真实租赁结果','已收到并核对签约、付款及交付回执' if case.get('outcome')=='leased' else '尚未收到完成租赁所需的可核验回执'],['说明',case.get('outcome_note') or '条件符合或申请信息已发出不代表签约、付款或交付完成']]
         result['description']='系统自动补问、议价、推进申请并记录材料及接口结果；没有逐单人工审核节点。'
+    from .rental_branches import branch_groups
+    branch_case=case
+    if case.get('id'):
+        saved=db.execute('SELECT state_json FROM rental_application_cases WHERE id=?',(case['id'],)).fetchone()
+        if saved:branch_case={**case,'_branch_state':json.loads(saved['state_json'])}
+    result['stage_branches']=branch_groups(branch_case)
+    result['title']='租赁流程看板'
+    if str(result['progress']['property_id']).startswith(('CONTACT:','mail:','case:')):result['progress']['property_id']='办公室待确认'
     return result
+
+
+def pending_board(db,message):
+    """Display the pending workflow even before the first extraction turn."""
+    from .rental_requirements import LABELS,plan
+    from .inbox_review import classify
+    # Use the already classified kind: a human reply may retain an automatic
+    # reply subject. Classification and reply handling remain unchanged.
+    kind=classify(message)['message_kind']
+    archived=message.get('review_bucket')=='archived' or kind in {'退信通知','自动邮件'} or '停止联系' in (message.get('error_message') or '')
+    if archived:
+        resource_status=message.get('resources',{}).get('status')
+        resource_stage='completed' if resource_status=='done' else 'in_progress' if resource_status=='processing' else 'blocked' if resource_status in {'failed','partial'} else 'pending'
+        return {'title':'邮件处理看板','progress':{'conversation_key':f"message:{message['id']}",'property_id':'本封邮件',
+            'current_stage':'archive','overall_status':'archived','progress_percent':None,'blocked_reason':'',
+            'next_item':'resources','updated_at':message['received_at']},
+            'description':'此封邮件尚无可关联的租赁案件；归档和资料识别不代表房源条件已满足。',
+            'stage_definitions':[['received','收到邮件'],['archive','分类与归档'],['resources','资料识别']],
+            'stages':[{'stage':'received','status':'completed'},{'stage':'archive','status':'completed'},{'stage':'resources','status':resource_stage}],
+            'stage_branches':{'archive':[{'key':'classification','label':'本封分类','evidence':message.get('error_message',''),
+                'options':[{'key':'archive','label':'归档保留，不向系统通知回复','active':True},{'key':'resources','label':'识别附件中的可用线索','active':False}]}]},
+            'stage_summaries':{'resources':[['说明','可在下方查看PDF、链接的识别状态与内容']]},'events':[]}
+    case={'id':0,'conversation_key':f"message:{message['id']}",'account_id':message['account_id'],'recipient':message['sender'],
+        'office_reference':'办公室待确认','property_id':'办公室待确认','status':'collecting','outcome':'','outcome_note':'',
+        'requirements':[{'field':key,'label':label,'confirmed':False,'value':None,'display':'待确认','evidence':'','conflict':False} for key,label in LABELS.items()],
+        'plan':plan({'facts':{}}),'review_reasons':[],'updated_at':message['received_at'],
+        'automation':{'active':True,'phase':'qualifying','phase_label':'等待处理来信','next_action':message.get('processing_label','等待下一次处理')}}
+    board=application_board(db,case);board['provisional']=True
+    board['progress'].update(case_id='',current_stage='rental_guarantee',next_item='rental_guarantee',overall_status='pending')
+    for stage in board['stages']:stage['status']='pending'
+    board['description']='当前尚未建立具体房源案件，以下展示待办节点；待工作时段处理或取得明确房源信息后更新。'
+    board['stage_summaries']['rental_guarantee']=[['邮件处理',message.get('processing_label','等待处理')],['计划时间',message.get('next_retry_at') or '尚无']]
+    return board
