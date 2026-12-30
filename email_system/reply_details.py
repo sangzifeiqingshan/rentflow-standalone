@@ -30,17 +30,20 @@ def fetch_original(app,account,message_id):
     raise ValueError('收件箱中未找到原邮件，可能已移动或删除；请到对应邮箱搜索Message-ID')
 
 
-def read_detail(app,reply_id):
+def read_detail(app,reply_id,*,allow_remote=True):
     db=get_db()
     row=db.execute('SELECT m.*,a.email_address account_email FROM auto_reply_messages m JOIN mail_accounts a ON a.id=m.account_id WHERE m.id=?',(reply_id,)).fetchone()
     if not row:raise LookupError('邮件处理记录不存在')
     row=dict(row);cached=db.execute('SELECT * FROM reply_detail_cache WHERE reply_id=?',(reply_id,)).fetchone()
-    body=row['question']or'';source='收件记录';uid=validity=None;error=''
+    resource=db.execute('SELECT source_body FROM reply_resources WHERE reply_id=?',(reply_id,)).fetchone()
+    body=row['question']or(resource['source_body'] if resource else '')or'';source='收件记录';uid=validity=None;error=''
     if cached:
         body=cached['body'];uid=cached['message_uid'];validity=cached['uid_validity'];source='已缓存原邮件'
     elif not body:
         inbound=db.execute('SELECT body FROM external_inbound WHERE account_id=? AND message_id=?',(row['account_id'],row['message_id'])).fetchone()
         if inbound and inbound['body']:body=inbound['body'];source='会话原文'
+        elif not allow_remote:
+            error='原文尚未保存在本地；可点击下方后台读取原文及识别资料，完成后刷新本页。'
         else:
             account=dict(db.execute('SELECT * FROM mail_accounts WHERE id=?',(row['account_id'],)).fetchone());db.commit()
             try:
@@ -51,7 +54,28 @@ def read_detail(app,reply_id):
     params={'account_id':row['account_id']}
     if uid is not None:params.update(uid=uid,validity=validity)
     from .inbox_review import classify
+    from .reply_resources import view as resources_view
+    resources=resources_view(db,reply_id)
     return {**{k:row[k]for k in ('id','sender','subject','account_email','status','error_message','reply_body','received_at','replied_at','message_id','next_retry_at','delivery_stage','outbound_id')},
-        **classify({**row,'has_body':bool(body)}),
+        **classify({**row,'has_body':bool(body),'has_property_content':resources.get('has_property_content')}),
         'question':body,'message_kind':message_kind(row),'body_source':source,'body_error':error,
-        'inbox_href':'/inbox?'+urlencode(params)}
+        'detail_href':f'/inbox/replies/{reply_id}','progress_href':f'/inbox/replies/{reply_id}#contact-progress',
+        'resources':resources,'account_id':row['account_id'],
+        'inbox_href':('/inbox?'+urlencode(params)) if uid is not None else f'/inbox/replies/{reply_id}#original'}
+
+
+def detail_page(app,reply_id):
+    detail=read_detail(app,reply_id,allow_remote=False);db=get_db()
+    from .rental_application import contact_cases
+    detail['cases']=contact_cases(db,detail['account_id'],detail['sender'])
+    from .rental_board import application_board
+    detail['boards']=[application_board(db,case) for case in detail['cases']]
+    detail['history']=[dict(r) for r in db.execute('''SELECT id,subject,question,reply_body,status,error_message,received_at,replied_at
+        FROM auto_reply_messages WHERE account_id=? AND sender=? ORDER BY id DESC LIMIT 50''',(detail['account_id'],detail['sender']))]
+    detail['calls']=[dict(r) for r in db.execute('''SELECT id,status,assignee,note,request_text FROM rental_call_requests
+        WHERE account_id=? AND recipient=? ORDER BY id DESC''',(detail['account_id'],detail['sender']))]
+    from .company_library import company_for_conversation
+    thread=db.execute('SELECT thread_key FROM auto_reply_messages WHERE id=?',(reply_id,)).fetchone()
+    company=company_for_conversation(db,f"mail:{detail['account_id']}:{thread['thread_key']}")
+    detail['company_name']=company['legal_name'] if company else ''
+    return detail

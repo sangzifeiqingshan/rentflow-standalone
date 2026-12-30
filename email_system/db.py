@@ -946,6 +946,10 @@ from .landlord_knowledge import ARCHIVE_SCHEMA
 SCHEMA += ARCHIVE_SCHEMA
 from .company_library import SCHEMA as COMPANY_LIBRARY_SCHEMA
 SCHEMA += COMPANY_LIBRARY_SCHEMA
+from .call_requests import SCHEMA as CALL_REQUEST_SCHEMA
+SCHEMA += CALL_REQUEST_SCHEMA
+from .reply_resources import SCHEMA as REPLY_RESOURCE_SCHEMA
+SCHEMA += REPLY_RESOURCE_SCHEMA
 
 
 def _primary_key_columns(database, table, postgres):

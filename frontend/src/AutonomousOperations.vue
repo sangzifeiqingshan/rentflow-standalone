@@ -51,7 +51,7 @@ const officeTitle=(item:any)=>{const name=item.office_reference||item.property_i
   <FormPanel :key="JSON.stringify(data.autonomy_policy)" title="议价范围与申请文字" :fields="[{name:'service_offer',label:'服务优先还价 USD',type:'number',value:data.autonomy_policy?.service_offer??50},{name:'video_total_limit',label:'视频及门牌一次性总上限 USD',type:'number',value:data.autonomy_policy?.video_total_limit??100},{name:'mail_monthly_limit',label:'代收拍照每月总上限 USD',type:'number',value:data.autonomy_policy?.mail_monthly_limit??100},{name:'company_profile',label:'允许自动发送的真实公司申请文字（可后补）',type:'textarea',value:data.autonomy_policy?.company_profile||''}]" submit="保存执行参数" @submit="emit('submit','/rental-work/autonomy-policy',$event)"/>
   <details v-for="role in roles" :key="role.value" class="panel"><summary>{{role.label}}：表格填写信息（可后补）</summary><p>只填写已确认的真实资料。支持可填写PDF及带明确字段标记的Word申请表；签名字段保持未签署，等待已授权的签约服务。</p><FormPanel :fields="fields(role.value)" submit="保存公司信息" @submit="emit('submit','/rental-work/company-fields',$event)"/></details>
   <details class="panel"><summary>地区、面积与沟通偏好</summary><FormPanel :fields="[{name:'search_area',label:'找房地区',value:data.preferences?.search_area||''},{name:'office_size',label:'面积要求（含单位）',value:data.preferences?.office_size||''},{name:'viewing_availability',label:'可看房时间（含时区，可留空）',value:data.preferences?.viewing_availability||''}]" submit="保存偏好" @submit="emit('submit','/rental-work/preferences',$event)"/></details>
-  <div class="panel"><p>每个收件邮箱仅一次主动首询，不再发送无回复催信；收到新来信后自动继续协商。</p></div>
+  <div class="panel"><p>每个收件邮箱每个加州自然日最多一封主动首询；后续日期可换邮箱交叉联系，累计最多10个不同发件身份。正常协商回复另计，不发送无回复催信。</p></div>
   <h2>办理服务连接状态</h2><DataTable :rows="data.execution_services||[]" :columns="cols('name:环节,provider:服务,detail:状态')"/>
  </template>
 </template>

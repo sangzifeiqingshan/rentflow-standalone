@@ -38,7 +38,7 @@ function search(page=1){router.push({path:props.data.metric==='replies'?route.pa
  </section>
  <DataTable :rows="(data.rows||[]).map((r:any)=>({...r,_key:r.email||r.id}))" :columns="columns"><template #actions="{row}">
   <RouterLink v-if="contact" :to="{path:'/rental-contacts',query:{q:row.email}}">联系人资料</RouterLink>
- <el-button v-else text type="primary" @click="openDetail(row)">查看详情</el-button>
+ <RouterLink v-else-if="data.metric==='replies'" :to="'/inbox/replies/'+row.id">查看详情</RouterLink><el-button v-else text type="primary" @click="openDetail(row)">查看详情</el-button>
  </template></DataTable>
  <PagePager :page="data.page||1" :total="data.total||0" @change="search"/>
  <el-dialog :model-value="!!selected" @close="selected=null" title="邮件详情" width="min(850px,94vw)">
@@ -46,7 +46,7 @@ function search(page=1){router.push({path:props.data.metric==='replies'?route.pa
    <template v-if="data.metric==='replies'">
     <p>邮件判定：{{selected.review_label||selected.message_kind||'正在识别'}}</p><p>{{selected.review_reason}}</p><p>处理进度：{{selected.processing_label||'正在读取'}}</p>
     <p v-if="selected.status==='retrying'&&selected.next_retry_at">计划继续处理时间：{{selected.next_retry_at}} UTC</p>
-    <RouterLink :to="{path:'/rental-work',query:{q:selected.sender}}">查看该联系人的租赁进度</RouterLink>
+    <RouterLink :to="selected.progress_href||'/inbox/replies/'+selected.id+'#contact-progress'">查看该联系人的租赁进度</RouterLink>
     <p v-if="selected.message_id">Message-ID：{{selected.message_id}}</p>
     <p v-if="selected.inbox_href"><RouterLink :to="selected.inbox_href">打开此邮箱的原邮件</RouterLink></p>
     <h4>收到的邮件原文</h4><p v-if="detailLoading">正在读取原邮件，请稍候…</p>

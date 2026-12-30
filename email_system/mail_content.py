@@ -28,3 +28,31 @@ def direct_control(body):
     if re.search(r'tax returns|bank statements|articles of incorporation|financial statements',text,re.I) and re.search(r'before we provide|prior to|lease application|in order to consider',text,re.I):
         return 'human','对方要求先提交公司或财务申请材料，转人工提供真实授权资料'
     return '', ''
+
+
+def conversation_control(body,autonomous=False):
+    action,reason=direct_control(body)
+    if autonomous and reason.startswith('对方请求电话沟通'):
+        return '', ''
+    return action,reason
+
+
+def no_current_options(text):
+    text=text.replace('’',"'")
+    return bool(re.search(r"(?i)\b(?:no|nothing)\b.{0,30}(?:available|vacan|office|options)|(?:don'?t|do not|doesn'?t|does not)\s+have.{0,65}(?:office|space|suite|available)|暂无|没有.{0,12}(?:房|办公室)",text))
+
+
+def normalize_dialogue(raw,text):
+    """Preserve extracted evidence while grounding communication intent in the mail."""
+    raw=dict(raw) if isinstance(raw,dict) else {}
+    if raw.get('intent')=='wait' and not re.search(r'(?i)\b(?:wait|later|get back|will (?:send|reply|respond|check)|a few (?:minutes|days))\b|稍后|等一下|等待',text):
+        raw['intent']='business'
+    if raw.get('intent') not in {'stop_contact','human'} and no_current_options(text):raw['conversation_intent']='no_options'
+    questions=list(raw.get('questions',[])) if isinstance(raw.get('questions',[]),list) else []
+    for line in re.split(r'[\r\n]+|(?<=[?!.])\s+',text):
+        line=line.strip()
+        if not line or len(line)>800 or re.search(r'(?i)what is SIOR|privacy|confidential',line):continue
+        if re.search(r'(?i)what|which|where|why not|not normal|who are|locations? of preference|(?:please|could you|can you).{0,25}(?:confirm|provide|advise)|intended use|公司|用途|地区|面积',line) and line not in questions:
+            questions.append(line)
+    raw['questions']=questions[:12]
+    return raw

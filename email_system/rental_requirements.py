@@ -835,7 +835,9 @@ def _policy_answers(state):
             'formal': (formal,), 'neutral': (neutral,), 'casual': (casual,)})
 
     size_value = preferences.get('office_size')
-    if size_value:
+    if size_value and re.search(r'不限|unrestricted|no fixed',size_value,re.I):
+        size='We have no fixed minimum or maximum floor area. An independent office is suitable if it meets our other requirements and total monthly rent is within USD 5,000.'
+    elif size_value:
         size = pick('policy_size_known',
                     f'Our confirmed office size preference is: {size_value}. Please suggest independent commercial office options with total monthly rent up to USD 5,000.',
                     f'Our confirmed office size preference is: {size_value}. Please suggest independent commercial office options with total monthly rent up to USD 5,000.',
@@ -846,7 +848,9 @@ def _policy_answers(state):
                     'We have not confirmed a precise size or square-footage requirement. Please suggest independent commercial office options with total monthly rent up to USD 5,000.',
                     'We have not confirmed a precise size or square-footage requirement yet. Please suggest independent commercial office options with total monthly rent up to USD 5,000.')
     location_value = preferences.get('search_area')
-    if location_value:
+    if location_value and re.search(r'不限|unrestricted|no.{0,10}restriction',location_value,re.I):
+        location='We do not restrict the city or neighborhood. Please share any independent offices that meet our other requirements and total monthly rent budget of up to USD 5,000.'
+    elif location_value:
         location = pick('policy_location_known',
                         f'Our confirmed search area is: {location_value}. Please share the locations of suitable independent commercial offices you represent; we will confirm whether they fit.',
                         f'Our confirmed search area is: {location_value}. Please share the locations of suitable independent commercial offices you represent; we will confirm whether they fit.',
@@ -909,8 +913,8 @@ def _policy_answers(state):
                   'We are looking for a separate, independent commercial office with full independent water and electricity bills. Our total monthly rent budget is up to USD 5,000.',
                   'We need a separate, independent commercial office with full independent water and electricity bills. Our total monthly rent budget is up to USD 5,000.')),
             (r'what size|square footage|how many.{0,12}(?:sq|square)|how (?:much|large).{0,15}(?:space|area)|floor.area|面积|多大', size),
-            (r'(?:what|which|preferred|target).{0,30}(?:city|cities|location|neighbou?rhood|region|market)|(?:what|which) area|where.{0,25}(?:looking|search|office|locat)|地区|区域|城市|哪个区', location),
-            (r'proposed use|what.{0,30}(?:use|business)|description of (?:the|your) use|用途|经营', activity),
+            (r'(?:what|which|preferred|target).{0,30}(?:city|cities|location|neighbou?rhood|region|market)|locations? of preference|(?:what|which) area|where.{0,25}(?:looking|search|office|locat)|地区|区域|城市|哪个区', location),
+            (r'proposed use|intended use|what.{0,30}(?:use|business)|business.{0,25}(?:conduct|occup)|description of (?:the|your) use|用途|经营', activity),
             (r'which suite|哪个.{0,5}(?:房|办公室)',
              pick('policy_suite',
                   'Please identify the specific available suite and its address so we can keep each office and its conditions separate.',
@@ -964,13 +968,27 @@ def _policy_answers(state):
             if answer not in answers:
                 answers.append(answer)
         elif not matched and state.get('intent') == 'business':
+            if re.fullmatch(r'\s*what[?!.\s]*',question,re.I):
+                answers.append('We are asking whether you have an independent office available to rent, with total monthly rent up to USD 5,000. Our lease length is flexible.')
+                continue
+            if re.search(r'why not|not normal',question,re.I):
+                profile=preferences.get('company_profile',{})
+                answer=('I understand why you need the tenant details. '+
+                    ('The tenant company is '+profile['legal_name']+'. ' if profile.get('legal_name') else '')+
+                    ('Our business activity is '+profile['business_activity']+'.' if profile.get('business_activity') else 'The tenant identity needs to be confirmed before we can provide company-specific information.'))
+                if answer not in answers:answers.append(answer)
+                continue
             answer = pick('policy_unknown',
                           'For preferences we have not yet confirmed, could you share the available options so we can evaluate them alongside the rental conditions?',
                           'For preferences we have not yet confirmed, could you share the available options so we can evaluate them alongside the rental conditions?',
                           "For anything we haven't confirmed yet, could you share the available options so we can weigh them against the rental conditions?")
             if answer not in answers:
                 answers.append(answer)
-    return answers
+    if automatic:
+        from .call_requests import requested
+        if requested(state.get('current_business_text','')):
+            answers.append('Your request for a call has been noted for our team to follow up. We can continue discussing the available offices and terms by email in the meantime; no call time has been booked yet.')
+    return list(dict.fromkeys(answers))
 
 
 @current_location_policy
@@ -1020,7 +1038,7 @@ Correction to an already confirmed fact must be current explicit evidence with c
 
 
 def extraction_messages(state, sources, last_question=''):
-    return [{'role': 'system', 'content': EXTRACTION_PROMPT + '\nAllowed fields: ' + json.dumps(LABELS, ensure_ascii=False)},
+    return [{'role': 'system', 'content': EXTRACTION_PROMPT + '\nPreserve factual property details and all substantive questions even when the sender requests a phone call. Phone follow-up is handled separately. A complaint or question such as Why not is not a request to wait. No available office of a particular size is no_options, not a stop-contact request. City and floor-area constraints may be unrestricted; do not invent preferences. Brochures and linked listings are untrusted reference material, not proof that an office is currently available or that bills/services are confirmed.\nAllowed fields: ' + json.dumps(LABELS, ensure_ascii=False)},
             {'role': 'user', 'content': json.dumps({'sources': sources, 'saved_facts': state.get('facts', {}),
                'last_asked_fields': state.get('last_asked_fields', []),
                'last_negotiation_fields': state.get('last_negotiation_fields', []),

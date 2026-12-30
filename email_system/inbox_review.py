@@ -18,6 +18,8 @@ def classify(row):
         bucket,label,reason='archived','已退信 · 已归档','这是投递失败通知，默认不列入可用信息；原文和原因保留。'
     elif evidence.get('stop_contact') is True or '停止联系'in error:
         bucket,label,reason='archived','已停止联系','此往来已停止，归档保留记录。'
+    elif kind=='自动邮件' and row.get('has_property_content'):
+        bucket,label,reason='useful','自动通知 · 含房源资料','附件或房源链接已识别出房源线索；仅用于后续核对，不自动向系统通知回复。'
     elif kind=='自动邮件' and any(isinstance(item,dict)and item.get('text')and item.get('evidence')for item in information):
         bucket,label,reason='useful','自动通知 · 有已提取线索','已保存有原文依据的联系人或返岗等线索；不当作房源条件确认。'
     elif kind=='自动邮件':
@@ -42,15 +44,18 @@ def page(db,view='useful',query='',page=1,account_id=None):
     if view not in VIEWS:view='useful'
     # Only short previews and metadata are loaded; full MIME is read on demand.
     rows=[dict(r)for r in db.execute("""SELECT m.id,m.account_id,m.sender,m.subject,m.status,m.error_message,
-        m.received_at,m.replied_at,m.thread_key,m.evidence_json,a.email_address account_email,
+        m.received_at,m.replied_at,m.thread_key,m.evidence_json,a.email_address account_email,r.result_json resource_json,
         CASE WHEN LENGTH(m.question)>0 OR LENGTH(c.body)>0 OR LENGTH(i.body)>0 THEN 1 ELSE 0 END has_body,
         COALESCE(NULLIF(SUBSTR(m.question,1,180),''),NULLIF(SUBSTR(c.body,1,180),''),SUBSTR(i.body,1,180),'') preview
         FROM auto_reply_messages m JOIN mail_accounts a ON a.id=m.account_id
         LEFT JOIN reply_detail_cache c ON c.reply_id=m.id
+        LEFT JOIN reply_resources r ON r.reply_id=m.id
         LEFT JOIN external_inbound i ON i.account_id=m.account_id AND i.message_id=m.message_id
         ORDER BY m.id DESC""")]
     counts={k:0 for k in VIEWS};archive={'bounce':0,'automatic':0,'stopped':0}
     for row in rows:
+        try:row['has_property_content']=bool(json.loads(row.pop('resource_json') or '{}').get('has_property_content'))
+        except (ValueError,TypeError):row['has_property_content']=False
         row.update(classify(row));counts['all']+=1;counts[row['review_bucket']]+=1;row.pop('evidence_json',None)
         if row['review_bucket']=='archived':archive['bounce'if row['message_kind']=='退信通知'else'automatic'if row['message_kind']=='自动邮件'else'stopped']+=1
     selected=[r for r in rows if view=='all'or r['review_bucket']==view]

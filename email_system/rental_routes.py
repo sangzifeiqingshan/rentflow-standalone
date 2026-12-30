@@ -11,6 +11,67 @@ from .rental_contacts import save_contact,list_contacts,approve_candidate,suppre
 from .rental_workflow import workboard,update_case,export_cases,stamp
 
 
+@router.get('/inbox/replies/{ident:int}')
+@http_endpoint
+@login_required
+def reply_detail_page(ident):
+    from .reply_details import detail_page
+    try:return render_page('reply_detail.html',**detail_page(current_runtime,ident))
+    except LookupError:return jsonify(error='邮件记录不存在'),404
+
+
+@router.post('/inbox/replies/{ident:int}/resources')
+@http_endpoint
+@login_required
+def reply_resources_queue(ident):
+    from .reply_resources import queue
+    db=get_db()
+    if not db.execute('SELECT 1 FROM auto_reply_messages WHERE id=?',(ident,)).fetchone():return jsonify(error='邮件不存在'),404
+    queue(db,ident);db.commit();return redirect('/inbox/replies/'+str(ident),code=303)
+
+
+@router.get('/inbox/replies/{ident:int}/files/{kind}/{file_id:int}')
+@http_endpoint
+@login_required
+def reply_resource_file(ident,kind,file_id):
+    db=get_db()
+    if kind=='resource':row=db.execute('SELECT filename,data FROM reply_resource_files WHERE reply_id=? AND id=?',(ident,file_id)).fetchone()
+    elif kind=='external':row=db.execute('''SELECT a.filename,a.data FROM external_attachments a JOIN external_inbound i ON i.id=a.inbound_id
+        JOIN auto_reply_messages m ON m.account_id=i.account_id AND m.message_id=i.message_id
+        WHERE m.id=? AND a.id=? AND a.direction='received' ''',(ident,file_id)).fetchone()
+    else:row=None
+    if not row or row['data'] is None:return jsonify(error='附件不存在'),404
+    return send_file(BytesIO(bytes(row['data'])),as_attachment=True,download_name=row['filename'],mimetype='application/octet-stream')
+
+
+@router.get('/call-requests')
+@http_endpoint
+@login_required
+def call_requests_page():
+    from .call_requests import page
+    return render_page('call_requests.html',**page(get_db(),request.args.get('status','pending')))
+
+
+@router.post('/call-requests/{ident:int}')
+@http_endpoint
+@login_required
+def call_requests_update(ident):
+    from .call_requests import update
+    db=get_db()
+    try:
+        update(db,ident,request.form.get('status','pending'),request.form.get('assignee','').strip(),request.form.get('note','').strip());db.commit()
+        return redirect('/call-requests?status=all',code=303)
+    except ValueError as exc:db.rollback();return jsonify(error=str(exc)),400
+
+
+@router.get('/call-requests/export')
+@http_endpoint
+@login_required
+def call_requests_export():
+    from .call_requests import export
+    return send_file(BytesIO(export(get_db())),as_attachment=True,download_name='phone-followups.csv',mimetype='text/csv; charset=utf-8')
+
+
 @router.get('/company-knowledge')
 @http_endpoint
 @login_required

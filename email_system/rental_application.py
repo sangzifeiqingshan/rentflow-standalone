@@ -106,8 +106,9 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
         state['style_id'] = DEFAULT_STYLE
     from .rental_contacts import suppression
     office_stops={r['target'] for r in db.execute("SELECT target FROM rental_suppressions WHERE scope='office'") if r['target']==conversation_key or r['target'].startswith(conversation_key+'#office:')}
-    from .mail_content import direct_control
-    direct_action,_=direct_control(content)
+    from .mail_content import conversation_control
+    from .rental_autonomy import enabled as autonomous
+    direct_action,_=conversation_control(content,autonomous())
     from .local_simulation import active as simulation_active
     if not app.config.get('LLM_API_KEY') and not direct_action and not simulation_active(app):
         db.commit()
@@ -125,6 +126,11 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
     if documents:
         for index, source in enumerate(documents.get('sources', [])[:10]):
             sources[f'attachment_{index}'] = source['text'][:24000]
+    resource_row=db.execute("SELECT r.result_json FROM reply_resources r JOIN auto_reply_messages m ON m.id=r.reply_id WHERE m.account_id=? AND m.message_id=? AND r.status IN ('done','partial')",(_identity(db,conversation_key,message_key)[0],str(message_key))).fetchone() if conversation_key.startswith(('mail:','case:')) else None
+    if resource_row:
+        resources=json.loads(resource_row['result_json'])
+        for index,source in enumerate(resources.get('sources',[])[:8]):
+            sources[f'link_{index}']=source['text'][:24000]
     last_question = next((item.get('text', '') for item in reversed(actual_history)
                           if item.get('speaker') == 'assistant'), '')
     saved_draft = next((item.get('text', '') for item in reversed(state.get('history', []))

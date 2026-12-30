@@ -510,6 +510,13 @@ def _handle_message(app, account, raw, message_id):
                 VALUES(?,?,?,?,?,?,?,?)""",
                 (*args, key, sender, subject, fingerprint, parent, question if not error else ""),
             )
+            if raw and msg is not None:
+                from .reply_resources import capture_message
+                reply_row=db.execute('SELECT id FROM auto_reply_messages WHERE account_id=? AND message_id=?',args).fetchone()
+                capture_message(db,reply_row['id'],msg,question)
+        if registered and valid_sender:
+            from .call_requests import capture
+            capture(db,aid,message_id,key,sender,question)
         if not row and not error and thread['state']=='processing' and thread['pending_id']!=message_id:
             pending=db.execute('SELECT id,error_message FROM auto_reply_messages WHERE account_id=? AND message_id=?',(aid,thread['pending_id'])).fetchone()
             authenticated=db.execute('SELECT a.status FROM external_inbound i JOIN inbound_sender_auth a ON a.inbound_id=i.id WHERE i.account_id=? AND i.message_id=?',(aid,message_id)).fetchone()

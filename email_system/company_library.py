@@ -148,6 +148,19 @@ def bind_mailbox(db, account_id, company_id):
     event(db,'company.mailbox_bound',{'account_id':account_id,'company_id':company_id},actor='operator')
 
 
+def assign_unbound_mailboxes(db, *, chooser=None):
+    """User-authorized random one-to-one assignment, persisted and repeat-safe."""
+    import random
+    accounts=[r['id'] for r in db.execute('SELECT id FROM mail_accounts WHERE id NOT IN (SELECT account_id FROM company_mailbox_bindings) ORDER BY id')]
+    available=[r['id'] for r in db.execute('SELECT id FROM company_profiles WHERE id NOT IN (SELECT company_id FROM company_mailbox_bindings) ORDER BY id')]
+    if len(available)<len(accounts):raise ValueError('未分配公司数量不足，不能完成一对一绑定')
+    (chooser or random.SystemRandom()).shuffle(available)
+    result=[]
+    for aid,cid in zip(accounts,available):
+        bind_mailbox(db,aid,cid);result.append({'account_id':aid,'company_id':cid})
+    return result
+
+
 def company_for_conversation(db, conversation_key, *, pin=False):
     if not conversation_key: return None
     root = conversation_key.split('#office:',1)[0]
@@ -187,12 +200,13 @@ def company_answers(preferences, question):
     if not profile: return []
     answers=[]
     groups=(
-        (r'company.{0,20}name|name.{0,20}company|which company|what company|your company\?|legal (?:name|entity)|公司名称|哪家|什么公司',('legal_name',),'The tenant company is'),
+        (r'company.{0,20}name|name.{0,20}company|which company|what company|your company|who are you|identity.{0,30}tenant|legal (?:name|entity)|公司名称|哪家|什么公司',('legal_name',),'The tenant company is'),
         (r'website|web site|官网|网址',('website',),'Our company website on file is'),
         (r'(?:company|business|registered|mailing).{0,12}address|公司地址|注册地址',('street','city','state','postal_code'),'Our company address on file is'),
         (r'\bEIN\b|tax (?:id|number)|税号',('ein',),'Our company EIN is'),
         (r'registration (?:number|state)|registered in|incorporat|formation|注册|成立',('entity_type','registration_state','registration_number','formed_on'),'Our registration details on file are'),
         (r'(?:company|business).{0,15}(?:email|phone)|公司.{0,6}(?:邮箱|电话)',('email','phone'),'Our company contact details are'),
+        (r'contact.{0,20}(?:number|phone)|phone number|联系电话',('phone',),'The company contact number on file is'),
     )
     for pattern,keys,label in groups:
         if re.search(pattern,question,re.I):

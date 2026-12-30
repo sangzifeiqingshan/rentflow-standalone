@@ -243,7 +243,14 @@ def _scope_question(style_id):
 @current_location_policy
 def _render(child,decision):
     style_id=state_style(child);greeting=reply_greeting(style_id)
+    from .rental_autonomy import enabled as autonomous
+    current=child.get('current_business_text','').strip()
+    if autonomous() and re.fullmatch(r'what[?!.\s]*',current,re.I):
+        return preface_answers(child,greeting+'\n\nDo you have any suitable offices you could share?')
     if decision['status']=='waiting_options':
+        if autonomous():
+            return (greeting+'\n\nThank you for letting us know. We do not have a fixed floor-area requirement. '
+                'Do you have another independent office within USD 5,000 per month, or a colleague who could help?')
         if style_id==DEFAULT_STYLE:
             text=('Thanks for letting us know. Please keep us in mind if a suitable independent commercial office '
                   'becomes available. We will respect your preferred timing for any further contact.')
@@ -299,9 +306,14 @@ def _render(child,decision):
 
 
 def process_turn(previous,raw,sources,message_key,property_id,last_question='',actual_question_confirmed=True,controlled_offices=None,preferences=None):
-    from .mail_content import current_business_text,direct_control
+    from .mail_content import current_business_text,conversation_control,normalize_dialogue,no_current_options
+    from .rental_autonomy import enabled as autonomous
     sources={**sources,'current':current_business_text(sources.get('current',''))}
-    control,control_reason=direct_control(sources.get('current',''))
+    control,control_reason=conversation_control(sources.get('current',''),autonomous())
+    if autonomous():
+        raw=normalize_dialogue(raw,sources['current'])
+        from .call_requests import requested
+        if requested(sources['current']) and not control and raw.get('intent')=='human':raw['intent']='business'
     if control:
         raw={'intent':'stop_contact' if control=='stop' else 'human','updates':[],'questions':[]}
     state=_prepare(previous,property_id);contexts=state['office_contexts'];active=state.get('active_office','base')
@@ -315,7 +327,7 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
     if control=='stop':metadata['stop_scope']='contact'
     detail=raw.get('conversation_intent','')
     metadata['conversation_intent']=detail if isinstance(detail,str) and detail in {'viewing','application_offer','no_options'} else ''
-    if detail=='no_options' and not re.search(r'no.{0,20}(?:available|vacan|office|options)|nothing available|暂无|没有.{0,8}(?:房|办公室)',sources.get('current',''),re.I):metadata['conversation_intent']=''
+    if detail=='no_options' and not no_current_options(sources.get('current','')):metadata['conversation_intent']=''
     current=sources.get('current','');groups=[];scope_problem=False
     office_items=raw.get('offices')
     if isinstance(office_items,list) and office_items:
@@ -366,6 +378,7 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
             contexts[office_id]={'reference':ref,'property_id':ref,'state':{'workflow_version':VERSION,'facts':{},'conflicts':{},'style_id':state.get('style_id','standard')}}
         office=contexts[office_id];child=copy.deepcopy(office['state'])
         child['reply_preferences']=dict(preferences or {})
+        child['current_business_text']=sources['current']
         # Bare acknowledgements can only answer a single actually submitted target.
         allowed=actual_question_confirmed and (not previous_targets or (len(previous_targets)==1 and previous_targets[0]['office_id']==office_id))
         if not allowed:

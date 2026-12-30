@@ -25,6 +25,10 @@ if runtime.config.get('OUTREACH_DAILY_LIMIT_ENABLED'):
 celery.conf.update(
     timezone=runtime.config["APP_TIMEZONE"],
     beat_schedule={
+        "inspect-mail-resources": {
+            "task":"email_system.celery_app.inspect_mail_resources",
+            "schedule":15.0,"options":{"expires":15},
+        },
         "sync-board-inbox": {
             "task": "email_system.celery_app.sync_board_inbox",
             "schedule": 5.0,
@@ -77,6 +81,12 @@ celery.conf.update(
 def sync_board_inbox():
     """Synchronize new headers even while automatic replies are disabled."""
     return scan_mailboxes(runtime)
+
+
+@celery.task(name='email_system.celery_app.inspect_mail_resources')
+def inspect_mail_resources():
+    from .reply_resources import process_one
+    return process_one(runtime)
 
 
 @celery.task(name='email_system.celery_app.local_probe')
