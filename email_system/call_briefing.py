@@ -48,16 +48,21 @@ def document_properties(source):
     addresses=unique(found)
     # Multiple locations in one document require explicit per-suite association.
     # Do not pair every suite with every address.
+    def quote_line(line):
+        if re.search(r'(?i)population|income|house\s+value|home\s+value|demograph|median|households|ethnicity',line):return False
+        return bool(re.search(r'\$|\bUSD\b',line,re.I) and (SUITE.match(line) or re.search(
+            r'(?i)lease|rent|\bNNN\b|\bnets\b|\bCAM\b|\bPSF\b|/\s*SF|per\s+month|monthly|fee|charge|deposit|租|费用|押金',line)))
     suites=[]
     for line in lines:
         match=SUITE.match(line)
-        if match:suites.append((match.group(1),match.group(2).replace(',','')+' SF'))
-    quote='\n'.join(line for line in lines if re.search(r'\$|\bUSD\b|\bNNN\b|\bNNN\s*\(',line,re.I))[:1500]
+        if match:suites.append((match.group(1),match.group(2).replace(',','')+' SF',line if quote_line(line) else ''))
+    quote='\n'.join(line for line in lines if quote_line(line) and not SUITE.match(line))[:1500]
     result=[]
     for address in addresses:
-        for suite,area in (list(dict.fromkeys(suites)) if len(addresses)==1 and suites else [('','')]):
-            result.append(property_item(address,suite,area,quote,'附件/网页：'+str(source.get('label') or '已保存资料'),
-                address+'\n'+quote))
+        for suite,area,own_quote in (list(dict.fromkeys(suites)) if len(addresses)==1 and suites else [('','','')]):
+            scoped_quote=(own_quote or quote) if len(addresses)==1 else ''
+            result.append(property_item(address,suite,area,' '.join(scoped_quote.split()),'附件/网页：'+str(source.get('label') or '已保存资料'),
+                address+'\n'+scoped_quote))
     return result
 
 

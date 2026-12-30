@@ -125,6 +125,18 @@ def test_multiple_document_locations_never_share_unscoped_suite_rows():
     props=document_properties({'label':'multiple.pdf','text':
         'For Lease\n10 First Road\nFor Lease\n20 Second Street\nB-11 867 SF $1.75 SF/month'})
     assert len(props)==2 and all(not p['suite'] for p in props)
+    assert all(not p['rent_quote'] for p in props)
+
+
+def test_suite_quotes_exclude_other_suites_and_demographic_money():
+    props=document_properties({'label':'office.pdf','text':
+        'For Lease\n120 Sample Road\nB-09 2167 SF NNN ($0.72) $3.00 SF/month\n'
+        'B-11 867 SF NNN ($0.72) $1.75 SF/month\n'
+        'AVERAGE HH INCOME $93261\nAVERAGE HOUSE VALUE $557058\nPopulation 14804'})
+    by_suite={p['suite']:p for p in props}
+    assert '$3.00' in by_suite['B-09']['rent_quote'] and '$1.75' not in by_suite['B-09']['rent_quote']
+    assert '$1.75' in by_suite['B-11']['rent_quote'] and '$3.00' not in by_suite['B-11']['rent_quote']
+    assert all('INCOME' not in p['rent_quote'] and '557058' not in p['rent_quote'] for p in props)
 
 
 def test_search_and_filtered_export_match_names_addresses_status_and_phone(runtime):
