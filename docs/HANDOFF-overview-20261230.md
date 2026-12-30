@@ -120,3 +120,35 @@ D:/software/an/python.exe -m pytest -q --junitxml=artifacts/overview-final-resul
 ```
 
 如需正式登录，仅使用已有本地凭据 `D:\rentflow-standalone\instance\production\admin-access.txt` 的正常登录流程；不要输出凭据、改密码或绕过鉴权。
+
+## 接续完成记录（2026-12-30 晚）
+
+### 布局修复（仅 `frontend/src/DashboardOverview.vue` scoped 样式）
+
+根因：`.dashboard-overview` 是单列 grid，grid 子项默认 `min-width:auto`，被「最近业务来信」DataTable 的最小内容宽度（约 1045px）撑到 1187px，整页横向溢出并把运行区开关挤出视口；全局 `small{display:block}` 让进度单位和小卡片单位另起一行。
+
+修复：grid 改为 `grid-template-columns:minmax(0,1fr)` 且所有子项 `min-width:0`；表格容器/表格 `max-width:100%`，内部横向滚动；`.dashboard-overview small{display:inline}` 局部覆盖；进度数字/小卡片数字 `white-space:nowrap`；开关区 `flex-wrap`。未改全局 `style.css`。
+
+实测（本地临时 SQLite 预览，不连正式库、不发信）：
+
+- 1265px 视口：修复前 `scrollWidth=1450 > clientWidth=1250`，开关位于 1183–1426 超出视口；修复后 `scrollWidth=clientWidth=1250`，开关 954–1194 完整可见，进度单行显示 `1,234 / 2,400 封`，小卡片单位与数字同行，表格内部滚动（953 / 1045）。
+- 1024 / 768 / 390 / 1440 及浏览器实际视口 867px：均无整页横向滚动，两个开关可见，单位不单独占行。
+
+### 跳转与入口验证
+
+- 最近业务来信「查看详情与看板」→ `/inbox/replies/{id}`，页面出现「联系人流程看板 / 租赁流程看板」与 8 个流程节点。
+- 可跟进来信卡片 → `/overview/business_mail`（19 封）→ 查看详情 → 联系人看板正常。
+- 待电话跟进卡片 → `/overview/calls_open`（3 项）→ 查看详情 → `/call-requests?status=all&q=...` 正常显示对应事项。
+- 收件连接异常卡片 → `/overview/sync_issues`（2 个账号）→ 查看详情 → `/accounts` 正常。
+- 跟进中联系人 → `/overview/negotiating` → 查看详情 → `/inbox/follow-up/...` 正常（预览需补种联系人/来信汇总）。
+- 今日已提交卡片带 `date=2026-12-30`，翻页后 URL 保留 `date` 且返回 50 条；16 个明细路由与顶部入口（`/rental-ops`、`/rental-work`、`/operation-logs`、`/overview/records` 等）均返回 200，数量与卡片一致。
+
+### 构建与全量测试
+
+- `pnpm.cmd --dir frontend run build` 通过（vue-tsc + vite）。
+- 全量隔离命令重跑：**1158 passed, 1 warning**（195.51 秒），报告 `artifacts/overview-final-results.xml`；唯一 warning 仍为原有 Starlette / AnyIO 弃用提醒。
+
+### 分支与 main 状态
+
+- 本分支 `codex/overview-clarity` 已本地提交布局修复与本文档；未推送、未合并 main、未重建或重启任何 Docker 容器。
+- 正式 `main` 已前进到 `e1dd891`（回复队列半小时重试机制），与本次改动文件无重叠；合并与只更新 API 的步骤见交接报告，需与回复重试任务协调后执行。
