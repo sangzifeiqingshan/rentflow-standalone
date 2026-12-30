@@ -4,6 +4,7 @@ import hashlib
 import re
 
 from .rental_evidence import conditional_bills, rent_total_uncertain
+from .rental_location_policy import active_field, current_location_policy
 
 from .rental_requirements import (
     VERSION, LABELS, QUESTIONS, RequirementsError, apply_extraction, plan, reply_for, upgrade_state, preface_answers,
@@ -78,7 +79,12 @@ def safe_extract(state,raw,sources,message_key,last_question=''):
                 'compensation_refusals':raw['compensation_refusals']},sources,message_key,last_question)
         except (RequirementsError,TypeError,ValueError):issues.append({'field':'','code':'unclear_paid_refusal'})
     # Do not lose an ambiguity discovered in an earlier individually validated item.
-    state['validation_issues']=issues
+    state['validation_issues']=[issue for issue in issues if active_field(issue['field'])]
+    # Keep historical evidence, but an obsolete address condition cannot block
+    # automatic progression or trigger clarification in the current policy.
+    inactive=[f for f in state.get('conflicts',{}) if not active_field(f)]
+    for field in inactive:
+        state.setdefault('historical_condition_conflicts',{})[field]=state['conflicts'].pop(field)
     state['ambiguities']=ambiguities
     state['reask_fields']=[f for f in state.get('reask_fields',[]) if state.get('facts',{}).get(f,{}).get('message_key')!=str(message_key)]
     state['questions']=shell['questions']
@@ -132,7 +138,7 @@ def _meta(raw,sources):
 
 def _adapt_plan(child,metadata):
     decision=plan(child)
-    reask=child.get('reask_fields',[])
+    reask=[f for f in child.get('reask_fields',[]) if active_field(f)]
     if reask and decision['status'] not in {'withdrawn','not_suitable'}:
         decision={**decision,'status':'collecting','missing':list(dict.fromkeys([*reask,*decision['missing']])),
                   'next_fields':reask[:2],'manual_reask':True}
@@ -146,9 +152,9 @@ def _adapt_plan(child,metadata):
                   child['conditions'][f]['evidence'],re.I) for f in missing_conditions):
         decision={**decision,'status':'review_required','next_fields':[],
             'review_reasons':decision['review_reasons']+['对方明确要求先申请；有关条件仍未核实，需人工按前提处理']}
-    issues=child.get('validation_issues',[])
+    issues=[i for i in child.get('validation_issues',[]) if active_field(i['field'])]
     if issues and decision['status'] not in {'withdrawn','not_suitable'}:
-        fields=list(dict.fromkeys(i['field'] for i in issues if i['field'] in QUESTIONS))
+        fields=list(dict.fromkeys(i['field'] for i in issues if active_field(i['field']) and i['field'] in QUESTIONS))
         decision={**decision,'status':'collecting','next_fields':fields[:1] or decision['next_fields'][:1],
                   'clarification':True,'validation_issues':issues}
     detail=metadata.get('conversation_intent','')
@@ -234,6 +240,7 @@ def _scope_question(style_id):
     return _formality_variant(canonical,'scope_ambiguous',_SCOPE_VARIANTS)
 
 
+@current_location_policy
 def _render(child,decision):
     style_id=state_style(child);greeting=reply_greeting(style_id)
     if decision['status']=='waiting_options':

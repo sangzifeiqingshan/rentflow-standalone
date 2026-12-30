@@ -7,6 +7,7 @@ import zlib
 from decimal import Decimal
 
 from .rental_evidence import rent_total_uncertain
+from .rental_location_policy import active_field, current_location_policy
 from .rentflow_agent.styles import (
     DEFAULT_STYLE, canonical_style_id, get_style, reply_greeting, style_formality, style_variant,
 )
@@ -286,6 +287,7 @@ def progressive_discovery():
     return has_context() and bool(current_runtime.config.get('RENTAL_PROGRESSIVE_DISCOVERY'))
 
 
+@current_location_policy
 def opening(record=None, style_id=DEFAULT_STYLE):
     record = record or {}
     address = ' '.join(str(record.get('address') or '').split())[:240]
@@ -562,9 +564,9 @@ def _fee_missing(state, field, services):
 
 def plan(state):
     facts = state.get('facts', {})
-    missing = [field for field in HARD_EXPECTED if field not in facts]
+    missing = [field for field in HARD_EXPECTED if active_field(field) and field not in facts]
     rejected = [LABELS[f] + '不符合要求' for f, expected in HARD_EXPECTED.items()
-                if f in facts and f not in state.get('conflicts', {}) and value(state, f) != expected]
+                if active_field(f) and f in facts and f not in state.get('conflicts', {}) and value(state, f) != expected]
     if state.get('intent') == 'stop_contact':
         return {'status': 'withdrawn', 'missing': [], 'review_reasons': ['对方要求停止联系'], 'next_fields': []}
     if rejected:
@@ -593,7 +595,7 @@ def plan(state):
             return {'status': 'not_suitable', 'missing': missing, 'review_reasons': ['两种租赁方案均不可行'], 'next_fields': []}
         missing.extend(f for f in forms if f not in facts)
     missing = list(dict.fromkeys(missing))
-    conflicts = list(state.get('conflicts', {}))
+    conflicts = [f for f in state.get('conflicts', {}) if active_field(f)]
     review = [LABELS[f] + '不支持，需人工判断' for f in SERVICE_FIELDS if value(state, f) is False]
     if value(state, 'deposit_one_pay_one') is False:
         review.append('不接受押一付一，需人工判断其他押付方案')
@@ -604,7 +606,7 @@ def plan(state):
                 'next_fields': conflicts[:1], 'conflict': True}
     if progressive_discovery():
         basic=('rental_available','commercial_address','shared_office','independent_office','monthly_rent')
-        discovery=[f for f in basic if f in missing]
+        discovery=[f for f in basic if active_field(f) and f in missing]
         if discovery:
             return {'status':'collecting','missing':missing,'review_reasons':review,
                     'next_fields':discovery[:1] if discovery[0]=='rental_available' else discovery[:2],
@@ -889,7 +891,11 @@ def _policy_answers(state):
         viewing = viewing_prefix + viewing_suffix
 
     for question in state.get('questions', []):
-        matched = False
+        from .company_library import company_answers
+        known_company_answers = company_answers(preferences, question)
+        for answer in known_company_answers:
+            if answer not in answers: answers.append(answer)
+        matched = bool(known_company_answers)
         for pattern, answer in (
             (r'is this (?:an? )?AI|are you (?:an? )?(?:AI|bot)|你是.{0,5}(?:AI|机器人)',
              (_styled_answer(state, 'hold_refuse_stop', 'identity_check', 'inquiry',
@@ -967,11 +973,13 @@ def _policy_answers(state):
     return answers
 
 
+@current_location_policy
 def reply_for(state, decision):
     body = _reply_body(state, decision)
     return preface_answers(state,body)
 
 
+@current_location_policy
 def preface_answers(state,body):
     """Answer cited questions and explain changed conditions before advancing."""
     if not body:

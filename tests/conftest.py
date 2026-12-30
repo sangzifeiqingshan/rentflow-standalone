@@ -14,6 +14,9 @@ import pytest
 def legacy_workflow_regressions(monkeypatch):
     """Historical tests keep their original rules; v1 application tests opt in explicitly."""
     monkeypatch.setenv('RENTAL_WORKFLOW', 'legacy')
+    # Historical fixtures assert the old commercial-address qualification.
+    # Current location-policy tests explicitly use the new default (false).
+    monkeypatch.setenv('RENTAL_REQUIRE_COMMERCIAL_ADDRESS','true')
     # Retain coverage for the prior operator-managed workflow. Autonomous tests
     # explicitly opt into the new default policy in their runtime configuration.
     monkeypatch.setenv('RENTAL_AUTONOMOUS_ENABLED','false')

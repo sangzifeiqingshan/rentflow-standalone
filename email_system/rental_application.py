@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timezone
 
 from .db import begin_write
+from .rental_location_policy import active_field
 from .rental_requirements import (VERSION, LABELS, QUESTIONS, BUDGET_USD,
     RequirementsError, apply_extraction, extraction_messages, plan, reply_for,
     upgrade_state, compensation_question, append_note)
@@ -137,6 +138,8 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
     if not last_question or last_question != saved_draft:
         state['last_asked_fields'] = []
         state['last_negotiation_fields'] = []
+    from .rental_preferences import reply_preferences
+    scoped_preferences=reply_preferences(db,conversation_key,pin=True)
     db.commit()
     client = OpenAICompatibleClient(app.config['LLM_BASE_URL'], app.config['LLM_API_KEY'],
         app.config['LLM_MODEL'], timeout=app.config['LLM_TIMEOUT'], connect_retries=app.config['LLM_RETRIES'])
@@ -150,10 +153,9 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
     raw = {'intent':'business','updates':[],'questions':[]} if direct_action else client.complete(messages)
     protected={r['conversation_key'].split('#office:',1)[1] if '#office:' in r['conversation_key'] else 'base' for r in controlled}
     protected|={k.split('#office:',1)[1] if '#office:' in k else 'base' for k in office_stops}
-    from .rental_preferences import reply_preferences
     state, office_results, output = process_turn(state,raw,sources,str(message_key),property_id,last_question,
                                                 bool(last_question and last_question==saved_draft),protected,
-                                                preferences=reply_preferences(db))
+                                                preferences=scoped_preferences)
     application_documents=[]
     from .rental_autonomy import enabled as autonomous
     if autonomous() and len(office_results)==1 and output['reply']:
@@ -316,11 +318,11 @@ def view(row):
          'display': _display(field, state['facts'][field]['value']) if field in state.get('facts', {}) else '待确认',
          'evidence': state.get('facts', {}).get(field, {}).get('evidence', ''),
          'conflict': field in state.get('conflicts', {})}
-        for field, label in LABELS.items() if field != 'rent_negotiable']
-    data['missing_labels'] = [LABELS[f] for f in decision['missing']]
+        for field, label in LABELS.items() if field != 'rent_negotiable' and active_field(field)]
+    data['missing_labels'] = [LABELS[f] for f in decision['missing'] if active_field(f)]
     data['review_reasons'] = decision['review_reasons']
     data['next_questions'] = [compensation_question(f) if f in decision.get('negotiation_fields', []) else QUESTIONS[f]
-                              for f in decision['next_fields']]
+                              for f in decision['next_fields'] if active_field(f)]
     data['negotiating'] = [LABELS[f] for f in decision.get('negotiation_fields', [])]
     data['conditions']=state.get('conditions',{})
     data['reask_fields']=state.get('reask_fields',[])

@@ -944,6 +944,8 @@ CREATE TABLE IF NOT EXISTS rental_lab_sessions (
 
 from .landlord_knowledge import ARCHIVE_SCHEMA
 SCHEMA += ARCHIVE_SCHEMA
+from .company_library import SCHEMA as COMPANY_LIBRARY_SCHEMA
+SCHEMA += COMPANY_LIBRARY_SCHEMA
 
 
 def _primary_key_columns(database, table, postgres):

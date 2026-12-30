@@ -29,7 +29,9 @@ def company_fields(db):
 
 def configuration_hash(db):
     from .rental_autonomy import policy
-    content={'policy':policy(db),'fields':company_fields(db),'documents':documents(db)}
+    content={'policy':policy(db),'fields':company_fields(db),'documents':documents(db),
+        'company_library':[dict(r) for r in db.execute('SELECT id,source_sha256 FROM company_profiles ORDER BY id')],
+        'company_bindings':[dict(r) for r in db.execute('SELECT account_id,company_id FROM company_mailbox_bindings ORDER BY account_id')]}
     return hashlib.sha256(json.dumps(content,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
 
 

@@ -12,12 +12,21 @@ def load_preferences(db):
     return {key:data.get(key,'') for key in FIELDS if isinstance(data.get(key,''),str)} if isinstance(data,dict) else {}
 
 
-def reply_preferences(db):
+def reply_preferences(db, conversation_key=None, *, pin=False):
     from .rental_fulfillment import company_fields
     values=load_preferences(db);fields=company_fields(db)
     # Only approved conversational facts, not the full confidential application.
     for key in ('tenant_legal_name','tenant_business_activity'):
         if fields.get(key):values[key]=fields[key]
+    from .company_library import company_for_conversation, conversational_fields
+    # A multi-company installation must never fall back to global A/B identity.
+    if db.execute('SELECT 1 FROM company_profiles LIMIT 1').fetchone():
+        values.pop('tenant_legal_name',None);values.pop('tenant_business_activity',None)
+        profile=conversational_fields(company_for_conversation(db,conversation_key,pin=pin))
+        values['company_profile']=profile
+        if profile:
+            values['tenant_legal_name']=profile.get('legal_name','')
+            values['tenant_business_activity']=profile.get('business_activity','')
     return values
 
 

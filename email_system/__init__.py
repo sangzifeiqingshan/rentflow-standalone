@@ -105,6 +105,7 @@ def create_app(test_config=None):
         RENTFLOW_MANAGES_MAIL=True,
         RENTAL_WORKFLOW=os.getenv("RENTAL_WORKFLOW", "application"),
         RENTAL_PROGRESSIVE_DISCOVERY=os.getenv('RENTAL_PROGRESSIVE_DISCOVERY','false').lower() in ('true','1','yes','on'),
+        RENTAL_REQUIRE_COMMERCIAL_ADDRESS=os.getenv('RENTAL_REQUIRE_COMMERCIAL_ADDRESS','false').lower() in ('true','1','yes','on'),
         RENTAL_SEND_TIMEZONE=os.getenv('RENTAL_SEND_TIMEZONE',''),
         RENTAL_LAUNCH_REQUIRED=os.getenv('RENTAL_LAUNCH_REQUIRED','false').lower() in ('true','1','yes','on'),
         OUTREACH_DAILY_LIMIT_ENABLED=os.getenv('OUTREACH_DAILY_LIMIT_ENABLED','false').lower() in ('true','1','yes','on'),

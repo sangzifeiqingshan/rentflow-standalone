@@ -11,6 +11,29 @@ from .rental_contacts import save_contact,list_contacts,approve_candidate,suppre
 from .rental_workflow import workboard,update_case,export_cases,stamp
 
 
+@router.get('/company-knowledge')
+@http_endpoint
+@login_required
+def company_knowledge_page():
+    from .company_library import library_page
+    query=request.args.get('q','').strip()[:100]
+    selected=request.args.get('company',0,type=int)
+    return render_page('company_knowledge.html',**library_page(get_db(),query,selected))
+
+
+@router.get('/company-knowledge/files/{ident:int}/download')
+@http_endpoint
+@login_required
+def company_knowledge_file(ident):
+    from pathlib import Path
+    from .company_library import private_file
+    try:
+        filename,data=private_file(get_db(),Path(current_runtime.instance_path)/'company_library',ident)
+        return send_file(BytesIO(data),as_attachment=True,download_name=filename,mimetype='application/octet-stream')
+    except (ValueError,OSError):
+        return jsonify(error='文件不存在或校验失败'),404
+
+
 @router.get('/rental-ops')
 @http_endpoint
 @login_required

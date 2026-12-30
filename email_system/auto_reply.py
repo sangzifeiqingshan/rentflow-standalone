@@ -635,6 +635,10 @@ def _handle_message(app, account, raw, message_id):
                 from .rentflow_agent.scenario_library import strip_human_handoff_promises
                 body=strip_human_handoff_promises(body)
                 decision={**decision,'reply':body}
+            if application_enabled(app.config):
+                from .rental_location_policy import render_location_policy
+                body=render_location_policy(body)
+                decision={**decision,'reply':body}
             db.execute(
                 """UPDATE auto_reply_messages SET reply_body=?,outbound_id=?,
                    evidence_json=?

@@ -1,5 +1,6 @@
 """Read-only flow diagram for the current application workflow."""
 import json
+from .rental_location_policy import active_field
 
 STAGES=[
     ('quote','租金 / 押付',['monthly_rent','deposit_one_pay_one','rent_payment_methods']),
@@ -23,7 +24,7 @@ def application_board(db,case):
     for key,label,names in STAGES:
         auto=case.get('automation',{})
         if key=='application' and auto.get('active'):label='自动申请与签约'
-        relevant=list(names)
+        relevant=[f for f in names if active_field(f)]
         if key=='quote' and fields.get('deposit_one_pay_one',{}).get('value') is False:relevant.append('payment_terms_detail')
         if key=='rental_guarantee':
             forms=['sublease_allowed','b_tenant_a_guarantor']
