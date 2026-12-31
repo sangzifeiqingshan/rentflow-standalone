@@ -335,6 +335,11 @@ def compose_review(app,client,plan,current,understanding,style):
             if missing_spans:feedback.append('These claim annotations were NOT present in your reply. Remove unused annotations; annotate only exact text actually written: '+json.dumps(missing_spans,ensure_ascii=False)[:2500])
             if 'unannotated_question' in failures:feedback.append('Every question mark outside URLs must be inside a supplied asks[].text span. Use distinct full question spans for different offices; do not hide a question in an answer.')
         if audit.get('missing_question_texts'):feedback += ['Missed current question: '+str(q)[:500] for q in audit['missing_question_texts']]
+        from .semantic_retrieval import reject_irrelevant_matches
+        rejected=reject_irrelevant_matches(audit,plan)
+        if rejected:feedback.append('Independent review rejected irrelevant evidence. These questions are now deferred; do NOT call them answered: '+', '.join(rejected))
+        if rejected and all(q['disposition']=='defer' for q in plan['answers']) and not plan['asks']:
+            return '',{'approved':False,'status':'held','attempts':attempts,'reason':'独立审核撤销无关检索依据；所有问题仍待确认，不发送空泛占位回复'},None
         if audit.get('question_corrections'):
             from .semantic_retrieval import correct_meaning
             try:

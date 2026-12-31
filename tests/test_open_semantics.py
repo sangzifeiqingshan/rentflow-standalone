@@ -254,3 +254,36 @@ def test_open_topic_synonyms_do_not_reject_a_grounded_independent_review():
     assert not review_checks(review,plan,draft,body)
     review['question_reviews'][0]['source_ids']=['company.legal_name']
     assert 'atomic_review_unsupported_answer' in review_checks(review,plan,draft,body)
+
+
+def test_independent_review_can_remove_irrelevant_retrieved_facts_before_regeneration():
+    from email_system.semantic_retrieval import reject_irrelevant_matches
+    body='What was your annual turnover?'
+    plan,out=plan_for(body,'annual_turnover',{'company.legal_name':fact('company.legal_name','Example LLC')})
+    # Deliberately simulate an over-broad retrieval match with a valid but irrelevant fact.
+    resolve(Mock(complete=lambda _:response(ids=('company.legal_name',),missing=('annual turnover',))),plan,body,out)
+    plan['asks']=[{'id':'availability','office':'','property_ref':'','field':'rental_available','required':True}]
+    generations=[0]
+    def complete(messages):
+        p=json.loads(messages[1]['content']);q=p['plan']['answers'][0]
+        if messages[0]['content']==pipeline.GENERATOR:
+            generations[0]+=1
+            text='Example LLC' if q['disposition']=='answer' else ''
+            return {'reply':('Our company is Example LLC.\n\n' if text else '')+'Is the office available to rent?',
+                'answers':[{'question_id':'q1','text':text,'source_ids':['company.legal_name'] if text else [],
+                    'kind':'supported' if text else 'deferred'}], 'asks':[{'ask_id':'availability','text':'Is the office available to rent?'}],
+                'claims':[{'text':text,'source_ids':['company.legal_name'],'office':'','certainty':'confirmed'}] if text else []}
+        value=approved(p['plan'],p['draft'])
+        if generations[0]==1:
+            value.update(approved=False,issues=[{'code':'irrelevant_evidence','detail':'A name cannot answer annual turnover.'}])
+            value['question_reviews'][0].update(handling='deferred',substantive=False,reply_span='',source_ids=[])
+        return value
+    text,audit,draft=pipeline.compose_review(None,Mock(complete=complete),plan,body,out,{})
+    assert audit['approved'] and generations[0]==2 and draft['answers'][0]['kind']=='deferred'
+    assert plan['answers'][0]['status']=='pending_human' and not plan['answers'][0]['support_ids']
+    assert plan['answers'][0]['retrieval']['rejected_by_independent_review']
+    # The reviewer cannot use this path to remove a deterministic budget answer.
+    fixed,_=plan_for('What is your budget?','budget',{'policy.monthly_rent_limit':fact('policy.monthly_rent_limit',5000,kind='policy')})
+    review={'approved':False,'question_reviews':[{'question_id':'q1','handling':'deferred','substantive':False,'reply_span':'','source_ids':[]}]}
+    assert reject_irrelevant_matches(review,fixed)==[] and fixed['answers'][0]['disposition']=='answer'
+    assert reject_irrelevant_matches({'approved':False,'question_reviews':None},fixed)==[]

@@ -127,3 +127,27 @@ def correct_meaning(corrections,plan,understanding,current):
         questions=atomize([replacements.get(q['id'],q) for q in understanding['questions']],current)
         understanding['questions']=questions;attach(plan,questions)
     return bool(replacements)
+
+
+def reject_irrelevant_matches(audit,plan):
+    """Independent review may REMOVE open-retrieval authority, never add it.
+
+    A correct interpretation with irrelevant retrieved evidence must repair the
+    decision before regeneration; otherwise the generator is forced to reuse
+    sources that cannot answer it (e.g. company name != annual turnover).
+    """
+    if audit.get('approved'):return []
+    if not isinstance(audit.get('question_reviews'),list):return []
+    answers={q['id']:q for q in plan['answers']};rejected=[]
+    for row in audit.get('question_reviews',[]):
+        if not isinstance(row,dict) or not isinstance(row.get('question_id'),str):continue
+        q=answers.get(row['question_id'])
+        if not q or not q.get('retrieval') or q['disposition']!='answer':continue
+        if row.get('handling')!='deferred' or row.get('substantive') is not False or row.get('source_ids')!=[] or row.get('reply_span')!='':continue
+        q['retrieval']['rejected_by_independent_review']=True
+        q.update(support_ids=[],required_support_ids=[],coverage='none',disposition='defer',
+            answer_kind='deferred',must_answer=False,status='pending_human',
+            missing_aspects=list(dict.fromkeys([*q.get('missing_aspects',[]),q.get('normalized_question') or q['text']])),
+            reason='独立审核确认检索事实不能回答本项；清除无关依据，保留待确认，不编造或标为已答')
+        rejected.append(q['id'])
+    return rejected
