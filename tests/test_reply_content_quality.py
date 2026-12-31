@@ -51,9 +51,9 @@ def test_phone_request_keeps_property_quotes_questions_and_never_promises_call(r
         reply = out['reply']
         assert state['intent'] == 'business'
         assert 'Software consulting' in reply
-        assert 'request for a call has been noted' in reply
-        assert re.search(r"(reach out to you|give you a call|call you later)", reply, re.I)
-        assert re.search(r"(keep an eye on your phone|watch for our call|keep an eye out for our call)", reply, re.I)
+        assert 'request for a call has been noted' not in reply
+        assert re.search(r"(arrange a call|set up a call|offering a call|follow up to (?:confirm|arrange|set up))", reply, re.I)
+        assert re.search(r"(a couple of times|times that (?:work|suit)|follow up to (?:confirm|arrange|set up))", reply, re.I)
         assert "don't have" not in reply.casefold() and 'no phone' not in reply.casefold()
         assert 'Example Plaza' in reply and 'S-2' in reply and '1,487.50' in reply
         assert len(state['quotes'][0]['suites']) == 2
@@ -74,9 +74,9 @@ def test_contact_name_request_is_not_treated_as_a_call_request(runtime):
         reply = out['reply']
         assert 'request for a call has been noted' not in reply
         assert 'named contact person' in reply and 'pending confirmation' in reply
-        # No public phone number is shared; the sender is told we will follow up later.
+        # No public phone number is shared; the sender is told we will follow up to arrange a call.
         assert '+1 202 555 0100' not in reply
-        assert re.search(r"(reach out to you|give you a call|call you later)", reply, re.I)
+        assert re.search(r"(arrange a call|set up a call|follow up to (?:confirm|arrange|set up))", reply, re.I)
         assert "don't have" not in reply.casefold() and 'no phone' not in reply.casefold()
         assert 'Thank you for confirming the space is a separate, independent office.' in reply
         assert state['facts']['independent_office']['value'] is True
@@ -381,8 +381,8 @@ def test_contact_phone_question_never_exposes_number_and_promises_follow_up(runt
                                  preferences=preferences, state={'style_id': style})
             reply = out['reply']
             assert '+1 202 555 0100' not in reply and '202 555' not in reply
-            assert re.search(r"(reach out to you|give you a call|call you later|contact you by phone)", reply, re.I)
-            assert re.search(r"(keep an eye on your phone|watch for our call|keep an eye out for our call)", reply, re.I)
+            assert re.search(r"(arrange a call|set up a call|follow up to (?:confirm|arrange|set up))", reply, re.I)
+            assert re.search(r"(a couple of times|times that (?:work|suit)|follow up to (?:confirm|arrange|set up))", reply, re.I)
             assert not re.search(r"don't have|do not have|no phone|no direct phone|phone line|cannot schedule", reply, re.I)
             assert 'named contact person' not in reply
 
@@ -399,7 +399,7 @@ def test_company_library_answers_use_amazon_business_and_callback_for_phone():
     assert any(re.search(r'amazon', item, re.I) for item in business)
     phone = company_answers(preferences, 'What is your phone number?')
     assert phone and all('202 555 0100' not in item for item in phone)
-    assert any(re.search(r"(reach out to you|give you a call|call you later|contact you by phone)", item, re.I) for item in phone)
+    assert any(re.search(r"(arrange a call|set up a call|follow up to (?:confirm|arrange|set up))", item, re.I) for item in phone)
 
 
 def test_identity_pending_precedes_quote_and_only_asks_one_or_two_missing_items(runtime):

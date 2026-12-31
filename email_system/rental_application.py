@@ -257,6 +257,17 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
                 for office in state.get('office_contexts',{}).values():
                     office['state']['last_asked_fields']=[];office['state']['last_negotiation_fields']=[]
             result['material_reports']=material_reports
+        if result.get('reply'):
+            from .rentflow_agent.prompt_guard import sanitize_live_reply
+            guarded, guard_report = sanitize_live_reply(result['reply'])
+            if guarded and guarded != result['reply']:
+                result['reply'] = guarded
+                for item in reversed(state.get('history', [])):
+                    if item.get('speaker') == 'assistant':
+                        item['text'] = guarded
+                        break
+            if guard_report.get('hits') or guard_report.get('issues') or guard_report.get('final_hits'):
+                result['style_guard'] = guard_report
         db.execute('INSERT INTO rentflow_turns(conversation_key,message_key,version,state_json,result_json) VALUES(?,?,?,?,?)',
                    (conversation_key, str(message_key), version + 1, json.dumps(state, ensure_ascii=False),
                     json.dumps(result, ensure_ascii=False)))

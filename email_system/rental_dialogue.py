@@ -277,6 +277,21 @@ def _scope_question(style_id):
     return _formality_variant(canonical,'scope_ambiguous',_SCOPE_VARIANTS)
 
 
+def _with_policy_answers(child, text, *, general=False):
+    """Merge answers to the sender's policy questions into an early-exit reply."""
+    from .rental_requirements import _policy_answers
+    answers = _policy_answers(child, general=general)
+    extra = [answer for answer in answers if answer and answer not in text]
+    if not extra:
+        return text
+    greeting = reply_greeting(state_style(child))
+    prefix = greeting + '\n\n'
+    block = '\n\n'.join(extra)
+    if text.startswith(prefix):
+        return prefix + block + '\n\n' + text[len(prefix):]
+    return prefix + block + '\n\n' + text
+
+
 @current_location_policy
 def _render(child,decision):
     style_id=state_style(child);greeting=reply_greeting(style_id)
@@ -285,22 +300,26 @@ def _render(child,decision):
     current=child.get('current_business_text','').strip()
     if decision['status']=='waiting_options':
         if autonomous_mode():
-            return (greeting+'\n\nThank you for letting us know. We understand you do not have a suitable office of that size available at the moment. '
+            text=('Thank you for letting us know. We understand you do not have a suitable office of that size available at the moment. '
                 'We do not have a fixed floor-area requirement, so please keep us in mind if another independent office within USD 5,000 per month becomes available, or let us know if a colleague could help.')
-        if style_id==DEFAULT_STYLE:
+        elif style_id==DEFAULT_STYLE:
             text=('Thanks for letting us know. Please keep us in mind if a suitable independent commercial office '
                   'becomes available. We will respect your preferred timing for any further contact.')
         else:
             text=_formality_variant(style_id,'waiting_options',_WAITING_OPTIONS_VARIANTS)
-        return f'{greeting}\n\n{text}'
+        return _with_policy_answers(child, f'{greeting}\n\n{text}', general=False)
     if short_confusion(current) and decision['status'] not in {'withdrawn'}:
         text=('We are looking for an independent office to rent, not a shared or coworking space, with total monthly rent '
               'up to USD 5,000 and a flexible lease length. Are you the person who handles suitable offices for rent, '
               'or could you point us to the right contact?')
-        return f'{greeting}\n\n{text}'
+        return _with_policy_answers(child, f'{greeting}\n\n{text}', general=False)
     gate=child.get('identity_gate')
     if gate and decision.get('identity_suppressed'):
         parts=list(gate.get('answers') or [])
+        from .rental_requirements import _policy_answers
+        for item in _policy_answers(child, general=False):
+            if item not in parts:
+                parts.append(item)
         if decision.get('identity_invite'):
             parts.append('Please share the available properties and their terms.'
                          if gate.get('kind')=='precondition' else
@@ -313,12 +332,13 @@ def _render(child,decision):
                 'formal':('Thank you for clarifying. Could you recommend another available independent commercial office within USD 5,000 per month? We are flexible on lease length.',),
                 'neutral':('Thanks for clarifying. Do you have another available independent commercial office within USD 5,000 per month? We are flexible on lease length.',),
                 'casual':('Thanks for letting us know. Is there another separate commercial office available within USD 5,000 a month? Lease length is flexible.',)})
-            return f'{greeting}\n\n{text}'
+            return _with_policy_answers(child, f'{greeting}\n\n{text}', general=False)
         if style_id==DEFAULT_STYLE:
-            return (f'{greeting}\n\nThank you for clarifying. This particular office does not meet our requirements. '
+            text=('Thank you for clarifying. This particular office does not meet our requirements. '
                     'Do you have or know of another available independent commercial office, not shared/coworking, '
                     'with full separate water and electricity bills and a monthly rent of no more than USD 5,000? '
                     'We are flexible on lease length.')
+            return _with_policy_answers(child, f'{greeting}\n\n{text}', general=False)
         active=('not_explicit_stop_request','signing_not_confirmed','payment_not_confirmed','identity_not_asked')
         refusal=_styled_answer(child,'hold_refuse_stop','refuse','hold_refuse_stop',
                                active=(*active,'no_alternative_request'),salt='not_suitable')
@@ -331,7 +351,7 @@ def _render(child,decision):
         if not text:
             text=('This particular office does not meet our requirements. Do you have or know of another available '
                   'independent commercial office within our budget?')
-        return f'{greeting}\n\n{text}'
+        return _with_policy_answers(child, f'{greeting}\n\n{text}', general=False)
     from .rental_requirements import _policy_answers
     listing_fields={'rental_available','shared_office','independent_office','monthly_rent'}
     if (not child.get('facts') and not child.get('quotes') and decision['status']=='collecting'
@@ -383,6 +403,15 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
             raw['intent']='business'
     if control:
         raw={'intent':'stop_contact' if control=='stop' else 'human','updates':[],'questions':[]}
+    prior_replies=[]
+    if isinstance(previous,dict):
+        for item in previous.get('history') or []:
+            if isinstance(item,dict) and item.get('speaker')=='assistant' and item.get('text'):
+                prior_replies.append(str(item['text']))
+        for item in previous.get('recent_replies') or []:
+            if isinstance(item,str) and item.strip():
+                prior_replies.append(item)
+    prior_replies=list(dict.fromkeys(prior_replies))[-6:]
     state=_prepare(previous,property_id);contexts=state['office_contexts'];active=state.get('active_office','base')
     if active not in contexts:active=next(iter(contexts))
     raw=raw if isinstance(raw,dict) else {}
@@ -444,8 +473,12 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
         questions=raw.get('questions',[])
         if not isinstance(questions,list):questions=[]
         reply=preface_answers({'reply_preferences':dict(preferences or {}),'intent':'business',
-            'style_id':state.get('style_id'),
+            'style_id':state.get('style_id'),'current_message_key':str(message_key),
+            'recent_replies':list(prior_replies),
             'questions':[q for q in questions if isinstance(q,str) and q and q in current]},reply)
+        from .rentflow_agent.prompt_guard import sanitize_live_reply
+        reply,_guard_report=sanitize_live_reply(reply)
+        state['recent_replies']=list(prior_replies)
         return state,[(active,office,child,decision)],{'reply':reply,'active_plan':decision,
             'handoff_after_send':False,'stop_contact':False,'metadata':metadata,'clarification':True,'scope_ambiguous':True}
     results=[];bodies=[];targets=[]
@@ -458,8 +491,9 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
         child['reply_preferences']=dict(preferences or {})
         child['current_business_text']=sources['current']
         child['current_message_key']=str(message_key)
+        child['recent_replies']=list(prior_replies)
         child['office_reference']=ref
-        child['identity_gate']=identity_answer(sources['current'],preferences,style_id=state_style(state)) or None
+        child['identity_gate']=identity_answer(sources['current'],preferences,style_id=state_style(state),salt=str(message_key)) or None
         # Bare acknowledgements can only answer a single actually submitted target.
         allowed=actual_question_confirmed and (not previous_targets or (len(previous_targets)==1 and previous_targets[0]['office_id']==office_id))
         if not allowed:
@@ -521,6 +555,12 @@ def process_turn(previous,raw,sources,message_key,property_id,last_question='',a
         greeting=reply_greeting(state_style(state))
         parts=[f"Regarding {ref or 'this office'}:\n"+body.removeprefix(greeting+'\n\n') for ref,body in bodies]
         reply=greeting+'\n\n'+'\n\n'.join(parts) if parts else ''
+    from .rentflow_agent.prompt_guard import sanitize_live_reply
+    reply,_guard_report=sanitize_live_reply(reply)
+    recent_replies=[*prior_replies,*([reply] if reply else [])][-6:]
+    for _,office,child_state,_decision in results:
+        child_state['recent_replies']=list(recent_replies)
+    state['recent_replies']=list(recent_replies)
     other_collecting=any(office_id not in (controlled_offices or set()) and (office.get('reference') or office['state'].get('facts'))
         and office.get('decision',plan(office['state']))['status'] in {'collecting','waiting_options'} for office_id,office in contexts.items())
     terminal=all(i[3]['status'] in {'ready_for_application','review_required'} for i in results) and not other_collecting

@@ -215,7 +215,14 @@ def registration_answer(profile):
     return prefix + 'Our registration details on file are: ' + ', '.join(parts) + '.'
 
 
-def company_answers(preferences, question, style_id='standard', *, exclude_topics=()):
+_SIGN_CONTEXT = re.compile(
+    r'\b(?:sign|signage|door|entrance|outside|outdoor|video|film|record|logo|plaque|parking)\b|门牌|招牌', re.I)
+_EXPLICIT_IDENTITY = re.compile(
+    r'\b(?:legal name|who are you|what(?:\'s| is) your company name|company details|company profile|'
+    r'company identity|registered|registration|LLC|EIN)\b', re.I)
+
+
+def company_answers(preferences, question, style_id='standard', *, exclude_topics=(), salt='', avoid_texts=()):
     from .rental_business import business_sentence, callback_sentence
     preferences = preferences if isinstance(preferences, dict) else {}
     profile=preferences.get('company_profile')
@@ -224,15 +231,17 @@ def company_answers(preferences, question, style_id='standard', *, exclude_topic
     excluded=set(exclude_topics or ())
     answers=[]
     groups=(
-        ('company_name',r'company.{0,20}name|name.{0,20}company|which company|what company|your company|who are you|identity.{0,30}tenant|legal (?:name|entity)|公司名称|哪家|什么公司',('legal_name',),'The tenant company is'),
+        ('company_name',r'\bcompany name\b|\bname of (?:the|your) company\b|\bwhich company\b|\bwhat company\b|\bwhat(?:\'s| is) (?:your|the) company\b(?![\'’]?s?\s+(?:business|activity|do|work|industry))|\b(?:your|the) company(?:\'s)?\s+(?:name|registration|details|info|information|profile|entity|legal)\b|\bwho are you\b|\btenant company\b|\bcompany behind\b|\bwho is (?:the )?tenant\b|\blegal (?:name|entity)\b|identity.{0,30}tenant|公司名称|哪家|什么公司',('legal_name',),'The tenant company is'),
         ('website',r'website|web site|官网|网址',('website',),'Our company website on file is'),
         ('address',r'(?:company|business|registered|mailing).{0,12}address|公司地址|注册地址',('street','city','state','postal_code'),'Our company address on file is'),
         ('ein',r'\bEIN\b|tax (?:id|number)|税号',('ein',),'Our company EIN is'),
-        ('registration',r'registration(?:\s+(?:number|state|date|details?|info))?|\bregistered\b|incorporat|formation|\bformed\b|entity type|legal entity|注册|成立|注册号|注册日期',(),''),
+        ('registration',r'registration(?:\s+(?:number|state|date|details?|info))?|\bregistered\b|\bincorporat(?:ed|ion)\b|articles of (?:organization|incorporation)|certificate of formation|\bformation\b|\bformed\b|\bLLC\b|entity type|legal entity|legal structure|注册|成立|注册号|注册日期',(),''),
         ('email',r'(?:company|business).{0,15}(?:e-?mail)|公司.{0,6}邮箱',('email',),'Our company email is'),
     )
     for topic, pattern, keys, label in groups:
         if topic in excluded or not re.search(pattern,question,re.I):
+            continue
+        if topic=='company_name' and _SIGN_CONTEXT.search(question) and not _EXPLICIT_IDENTITY.search(question):
             continue
         if topic=='registration':
             answer=registration_answer(profile)
@@ -240,14 +249,16 @@ def company_answers(preferences, question, style_id='standard', *, exclude_topic
             continue
         values=[profile[key] for key in keys if profile.get(key)]
         if values: answers.append(label+': '+', '.join(values)+'.')
-    if 'business' not in excluded and re.search(r'business (?:activity|type)|type of (?:business|company)|main business|what (?:type of )?business|主营业务|经营',question,re.I):
-        sentence=business_sentence(profile.get('business_activity'),style_id,salt=profile.get('legal_name',''))
+    if 'business' not in excluded and re.search(r'business (?:activity|type)|type of (?:business|company)|main business|what (?:type of )?business|what does (?:your|the) company do|what (?:is|\'s) (?:your|the) company(?:\'s)? business|what industry|what (?:kind|type) of (?:work|industry|sector)|line of business|主营业务|经营',question,re.I):
+        sentence=business_sentence(profile.get('business_activity'),style_id,salt=salt or profile.get('legal_name',''))
         if sentence: answers.append(sentence)
-    if 'contact_phone' not in excluded and re.search(r'(?:company|business).{0,15}(?:phone|telephone)|contact.{0,20}(?:number|phone)|phone number|telephone number|联系电话|电话',question,re.I):
-        answers.append(callback_sentence(style_id,salt='company_answers_phone'))
+    if 'contact_phone' not in excluded and re.search(r'(?:your|company|company\'s|business|tenant|our)\b[^?.\n]{0,25}\b(?:phone|telephone|contact number)\b|\bcontact (?:number|phone)\b|\b(?:phone|telephone) number\b(?=[^?.\n]{0,20}\b(?:reach|call|contact) (?:you|your company)\b)|联系电话',question,re.I):
+        answers.append(callback_sentence(style_id,salt='company_answers_phone',avoid_texts=avoid_texts))
     if not answers and not excluded and re.search(r'company (?:info|details|profile)|公司资料|公司信息',question,re.I):
+        if _SIGN_CONTEXT.search(question) and not _EXPLICIT_IDENTITY.search(question):
+            return answers
         if profile.get('legal_name'): answers.append('The tenant company is '+profile['legal_name']+'.')
-        sentence=business_sentence(profile.get('business_activity'),style_id,salt=profile.get('legal_name',''))
+        sentence=business_sentence(profile.get('business_activity'),style_id,salt=salt or profile.get('legal_name',''))
         if sentence: answers.append(sentence)
         if profile.get('website'): answers.append('Our company website on file is '+profile['website']+'.')
     return answers

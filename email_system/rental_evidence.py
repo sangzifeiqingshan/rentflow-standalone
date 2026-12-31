@@ -21,7 +21,15 @@ def boolean_contradiction(field, value, evidence):
     for clause in re.split(r'[.!?;。！？；\n]|\bbut\b|\bhowever\b',evidence,flags=re.I):
         if not re.search(subject,clause,re.I):continue
         text=re.sub(r'\bnot only\b','',clause,flags=re.I)
-        if re.search(r"\b(?:cannot|can't|unable|unavailable|never)\b|\b(?:do|does|will|would|can|is|are)\s+not\b|\b(?:isn|aren|don|won|couldn|wouldn)['’]t\b|\bno\s+(?:separate\s+|independent\s+)?(?:water|electricity|internet|garbage|waste|shared|sublease|bills?)\b|不能|无法|不提供|不接受|不是|并非",text,re.I):
+        negatives=(r"\b(?:cannot|can't|unable|unavailable|never)\b|\b(?:do|does|will|would|can|is|are)\s+not\b"
+                   r"|\b(?:isn|aren|don|won|couldn|wouldn)['’]t\b"
+                   r"|\bno\s+(?:separate\s+|independent\s+)?(?:water|electricity|internet|garbage|waste|sublease|bills?)\b"
+                   r"|不能|无法|不提供|不接受|不是|并非")
+        if field=='shared_office':
+            # "no shared space / not shared" contradicts a shared-office confirmation,
+            # but is consistent wording for an independent office or separate bill.
+            negatives+=r"|\bno\s+(?:shared|cowork\w*|shared[- ]office)\b|\bnot\s+(?:a\s+)?(?:shared|cowork\w*)\b"
+        if re.search(negatives,text,re.I):
             return True
     return False
 
@@ -44,13 +52,17 @@ def rent_total_uncertain(text, amount=None):
         re.search(r'video|filming|letters?|photos?|mail receiving|company.name sign',line,re.I)
         and not re.search(r'\brent\b|\blease\b|NNN|CAM|tax|operating expenses',line,re.I))]
     text='\n'.join(lines)
+    nnn_mention = re.search(r'\b(?:NNN|CAM)\b', text, re.I)
+    nnn_included = re.search(
+        r'\b(?:including|includes?|included|inclusive of)\b[^\n.!?]{0,40}\b(?:NNN|CAM)\b'
+        r'|\b(?:NNN|CAM)\b[^\n.!?]{0,20}\b(?:is\s+|are\s+)?(?:included|inclusive)\b', text, re.I)
     risk = re.search(
         r'\bbase rent\b|\b(?:plus|excluding|excludes?|additional|extra)\b[^\n.!?]{0,100}'
         r'(?:NNN|CAM|tax|insurance|maintenance|operating|fees?|charges?|utilities)|'
         r'\b(?:NNN|CAM|taxes|operating expenses)\b[^\n.!?]{0,60}'
         r'(?:extra|additional|not included|excluded|TBD)|'
-        r'\b(?:NNN|CAM)\b(?![^\n.!?]{0,20}\bincluded\b)|另[加付].{0,20}(?:费用|税|物业)',
-        text, re.I)
+        r'另[加付].{0,20}(?:费用|税|物业)',
+        text, re.I) or (nnn_mention and not nnn_included)
     if not risk:
         return False
     if re.search(r'\b(?:NNN|CAM|fees?|charges?|taxes|operating expenses)\b[^\n]{0,60}'
@@ -62,9 +74,12 @@ def rent_total_uncertain(text, amount=None):
             continue
         if not re.search(r'per month|monthly|/mo\b', line, re.I):
             continue
-        if not re.search(r'includ(?:es?|ing) all|all[- ]in|no (?:additional|extra|other) (?:mandatory )?(?:fees|charges)', line, re.I):
+        if not re.search(r'includ(?:es?|ing) all|all[- ]in|no (?:additional|extra|other) (?:mandatory )?(?:fees|charges)'
+                         r'|\binclud(?:es?|ing)\b[^\n]{0,40}\b(?:NNN|CAM|taxes?|operating expenses?|mandatory)\b'
+                         r'|\b(?:NNN|CAM|taxes?|operating expenses?)\b[^\n]{0,20}\b(?:is\s+|are\s+)?(?:included|inclusive)\b'
+                         r'|\binclusive of\b', line, re.I):
             continue
-        if re.search(r'\bplus\b|\bexclud|\bTBD\b|unknown|estimat|approximately|pending|subject to', line, re.I):
+        if re.search(r'\bplus\b|\bexclud|\bTBD\b|unknown|estimat|approximately|pending|subject to|\bbase rent\b', line, re.I):
             continue
         if amount is not None:
             numbers = re.findall(r'\d+(?:,\d{3})*(?:\.\d+)?', line)
