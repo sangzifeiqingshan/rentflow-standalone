@@ -291,3 +291,59 @@ def test_independent_review_can_remove_irrelevant_retrieved_facts_before_regener
     resolve(Mock(complete=lambda _:response()),known,'mail',out)
     review['question_reviews'][0]['evidence_relevant']=True
     assert reject_irrelevant_matches(review,known)==[] and known['answers'][0]['support_ids']==['company.entity_type']
+
+
+def test_open_topic_review_accepts_descriptive_label_but_requires_one():
+    from email_system.question_loop import review_checks
+    body='Why not?';plan,out=plan_for(body,'other',{'policy.business_purpose':fact('policy.business_purpose','rent a separate independent office',kind='policy')})
+    resolve(Mock(complete=lambda _:response(ids=('policy.business_purpose',))),plan,body,out)
+    draft={'reply':'We need a separate independent office.','answers':[{'question_id':'q1','text':'We need a separate independent office.',
+        'source_ids':['policy.business_purpose'],'kind':'supported'}]}
+    review=approved(plan,draft);review['question_reviews'][0]['topic']='reason for independent office requirement'
+    assert not review_checks(review,plan,draft,body)
+    review['question_reviews'][0]['topic']=''
+    assert 'atomic_review_topic_mismatch' in review_checks(review,plan,draft,body)
+    review['question_reviews'][0]['topic']=None
+    assert 'atomic_review_topic_mismatch' in review_checks(review,plan,draft,body)
+
+
+def test_paraphrased_condition_is_never_trusted_as_quoted_prerequisite():
+    text='The alternative is a shared desk.'
+    raw=semantic(text,observations=[{'kind':'information','field':'shared_office','certainty':'confirmed','value':None,
+        'condition':'If we accept the alternative, it would be shared','evidence':{'source_id':'current','quote':text}}])
+    extraction,out=parse(raw,{'current':text})
+    assert out['observations'][0]['certainty']=='unconfirmed' and out['observations'][0]['condition']==''
+    assert not extraction['conditions']
+    literal=semantic(text,observations=[{'kind':'conditional_promise','field':'shared_office','certainty':'confirmed','value':None,
+        'condition':'shared desk','evidence':{'source_id':'current','quote':text}}])
+    extraction,out=parse(literal,{'current':text})
+    assert out['observations'][0]['certainty']=='unconfirmed' and out['observations'][0]['condition']=='shared desk'
+    assert extraction['conditions'] and extraction['conditions'][0]['condition']=='shared desk'
+
+
+def test_unconfirmed_historical_intent_annotation_is_not_a_current_intent():
+    current='Would that arrangement work for you?';prior='The alternative is a shared coworking desk.'
+    raw=semantic(current,intents=[('question',current),('property_relation',prior)])
+    raw['understanding']['intents'][1].update(certainty='unconfirmed',evidence={'source_id':'history_0','quote':prior})
+    _,out=parse(raw,{'current':current,'history_0':prior})
+    assert out['intents'][1]['evidence']['source_id']=='history_0' and out['intents'][1]['certainty']=='unconfirmed'
+    raw['understanding']['intents'][1]['certainty']='confirmed'
+    with pytest.raises(SemanticError):parse(raw,{'current':current,'history_0':prior})
+
+
+def test_fieldless_unconfirmed_observation_does_not_add_clarify_ask(layered):
+    from email_system.pipeline_decision import build
+    from email_system.rental_application import _identity
+    app,db,ids,companies=layered;body='Why not?'
+    r=seed_turn(db,ids[0],companies[0],body);account,recipient,_=_identity(db,r,'layered')
+    state={'office_contexts':{'base':{'reference':'','property_id':'','state':{'facts':{}},
+        'decision':{'status':'collecting','missing':['shared_office'],'next_fields':['shared_office']}}},
+        'active_office':'base','history':[]}
+    understanding={'intents':[{'type':'question','certainty':'confirmed','property_ref':'',
+        'evidence':{'source_id':'current','quote':body}}],
+        'questions':[{'id':'q1','text':body,'topic':'shared_office_rejection_reason','normalized_question':'Why?',
+            'semantic_request':'reason','context_evidence':[],'property_ref':'','evidence':{'source_id':'current','quote':body}}],
+        'observations':[{'kind':'negation','field':'','certainty':'unconfirmed','property_ref':'','value':None,
+            'condition':'','evidence':{'source_id':'current','quote':body}}]}
+    plan=build(app,db,r,account,recipient,'layered',state,understanding)
+    assert not any(a['purpose']=='clarify' for a in plan['asks']) and plan['next_step']!='clarify'

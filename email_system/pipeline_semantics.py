@@ -59,8 +59,10 @@ This is the UNDERSTANDING stage only. Return an object with TWO required keys:
 "rental_extraction": the ordinary evidence-backed rental extraction described above,
 "understanding": {"intents":[{"type":"question|information|negation|conditional_promise|quote_change|property_relation|phone_request|viewing|application|wait|courtesy|stop_contact|human_request","certainty":"confirmed|unconfirmed|contradictory","evidence":{"source_id":"current","quote":"literal quote"},"property_ref":"exact office reference or empty"}],
 "questions":[{"text":"literal focus span for ONE independently answerable question","topic":"descriptive_snake_case_topic, existing or NEW","normalized_question":"the actual request including resolved context; never a compound summary","semantic_request":"describe the actual information requested, not merely its label","context_evidence":[{"source_id":"history_N","quote":"literal antecedent, only if needed"}],"evidence":{"source_id":"current","quote":"literal enclosing question/request"},"property_ref":"exact reference or empty"}],
-"observations":[{"kind":"information|negation|conditional_promise|quote_change|property_relation","field":"existing allowed rental field or empty","certainty":"confirmed|unconfirmed|contradictory","value":null,"property_ref":"exact reference or empty","evidence":{"source_id":"current|attachment_N|link_N|history_N","quote":"literal quote"},"condition":"literal prerequisite or empty"}]}.
-Use MULTIPLE intents simultaneously. Include EVERY question and request, all explicit denials,
+"observations":[{"kind":"information|negation|conditional_promise|quote_change|property_relation","field":"existing allowed rental field or empty","certainty":"confirmed|unconfirmed|contradictory","value":null,"property_ref":"exact reference or empty","evidence":{"source_id":"current|attachment_N|link_N|history_N","quote":"literal quote"},"condition":"literal verbatim prerequisite copied from that same quote or empty; never paraphrase"}]}.
+Use MULTIPLE intents simultaneously. Confirmed intents must cite the current mail; historical
+antecedents belong only in questions[].context_evidence, and unconfirmed background annotations
+may cite history_N without becoming current intent. Include EVERY question and request, all explicit denials,
 prerequisites, revised prices and office relationships. A call request never discards other questions.
 Use new descriptive intent types and question topics when needed; the examples are NOT a closed list.
 Capture implicit information requests even without question marks. 'Tell us about your company' or
@@ -68,6 +70,9 @@ Capture implicit information requests even without question marks. 'Tell us abou
 use company_profile for a broad introduction; explicit separately requested attributes remain atomic.
 Resolve 'that', 'there', 'why not' against literal historical evidence and the scoped context. If the
 antecedent is ambiguous, retain the ambiguity instead of guessing a property or a company identity.
+Every questions[].text and focus span must be one contiguous exact substring of its evidence.quote:
+never abbreviate with '...' or join separated words. For a short follow-up such as 'Why not?' the
+literal focus is that exact text; put the resolved meaning only in normalized_question/semantic_request.
 Historical questions/hypothetical suggestions used as antecedents belong in context_evidence, not
 in factual observations/updates. Do not create an unconfirmed property fact from a mere question.
 Split compound questions into independently answerable facets. A request for company name, rental
@@ -99,7 +104,7 @@ def parse(raw,sources,known_refs=()):
     for item in data['intents']:
         if not isinstance(item,dict) or not isinstance(item.get('type'),str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,79}',item['type']) or not isinstance(item.get('certainty'),str) or item['certainty'] not in CERTAINTIES:
             raise SemanticError('意图或确认状态无效')
-        cite=_citation(item.get('evidence'),sources,current_only=True)
+        cite=_citation(item.get('evidence'),sources,current_only=item['certainty']=='confirmed')
         ref=str(item.get('property_ref') or '')
         if ref and ref not in known_refs and not any(ref.casefold() in t.casefold() for t in sources.values()):raise SemanticError('房源对应关系无出处')
         out['intents'].append({'type':item['type'],'certainty':item['certainty'],'evidence':cite,'property_ref':ref})
@@ -130,8 +135,12 @@ def parse(raw,sources,known_refs=()):
         condition=str(item.get('condition') or '')
         ref=str(item.get('property_ref') or '')
         if ref and ref not in known_refs and not any(ref.casefold() in t.casefold() for t in sources.values()):raise SemanticError('结论的房源引用无出处')
-        if condition and condition not in cite['quote']:raise SemanticError('条件承诺缺少原文')
-        certainty='unconfirmed' if condition or item['kind']=='conditional_promise' else item['certainty']
+        conditional=bool(condition) or item['kind']=='conditional_promise'
+        if condition and condition not in cite['quote']:
+            # A paraphrased condition is never trusted as quoted prerequisite:
+            # drop it and keep the observation conservatively unconfirmed.
+            condition=''
+        certainty='unconfirmed' if conditional else item['certainty']
         out['observations'].append({'kind':item['kind'],'field':field,'certainty':certainty,
             'property_ref':ref,'value':item.get('value'),
             'condition':condition,'evidence':cite})

@@ -115,7 +115,7 @@ def build(app,db,root,account,recipient,message_key,state,understanding,*,extra_
                 office=office_id,certainty='unconfirmed',freshness='historical_report',
                 evidence=[{'source_id':quote.get('source_id',''),'quote':quote.get('evidence','')}])
         # Model observations annotate uncertainty; they cannot authorize an action.
-        uncertain=[o for o in understanding.get('observations',[]) if o['certainty']!='confirmed'
+        uncertain=[o for o in understanding.get('observations',[]) if o['certainty']!='confirmed' and o.get('field')
             and (o.get('resolved_office_id')==office_id if o.get('resolved_office_id') else
                  ((not o['property_ref'] and not multi) or o['property_ref'].casefold()==ref.casefold()))]
         all_uncertain.extend(uncertain)
@@ -152,6 +152,7 @@ def build(app,db,root,account,recipient,message_key,state,understanding,*,extra_
                 'purpose':'clarify' if is_conflict else 'negotiate' if is_negotiation else 'confirm',
                 'required':True})
         for i,item in enumerate(uncertain[:2]):
+            if not item.get('field'):continue
             if not any(a['office']==office_id and a['field']==item['field'] for a in asks):
                 asks.append({'id':'clarify.'+office_id+'.'+str(i),'office':office_id,'property_ref':ref,
                     'field':item['field'],'purpose':'clarify','evidence':item['evidence'],'required':True})

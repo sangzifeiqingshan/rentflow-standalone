@@ -31,18 +31,24 @@ questions listed in plan.asks. Do not invent extra questions, company details, l
 prices, phone numbers, payment or signing promises. Never present an old quote as newly confirmed.
 Return EXACTLY ONE answers[] entry for EVERY plan.answers ID, INCLUDING deferred and clarification
 items. A deferred item is omitted only from the EMAIL BODY, never from the JSON answers array.
-For clarification, put the same exact request span in both answers[] and its approved asks[] entry.
+For clarification, put the same exact request span in both its answers[] entry and its approved asks[] entry.
+answers[] must contain ONLY plan.answers IDs; never put an ask_id in answers[]. A standalone
+plan.asks item without a plan.answers item belongs only in asks[].
 Use each ID's topic/normalized_question, not its whole enclosing evidence paragraph, to identify it.
 Each answer span addresses that ONE question and MUST cite its own support_ids. Prefer focused
 substrings; a shared sentence may additionally cite other confirmed authorized facts actually in
 that span, but never use those extra facts instead of this question's own proof or mix properties.
 Unconfirmed/contradictory/conditional facts remain uncertain internally. For disposition=answer,
 give a substantive specific answer using only that question's support_ids.
+For a why/why-not/reason question, state the confirmed requirement or policy fact as the reason
+in one grounded sentence; never invent motives, benefits or explanations absent from the ledger.
 For retrieved and company-profile questions, cover EVERY required_support_id substantively, not
 just a name or a generic 'happy to share'. A partial coverage item answers the confirmed aspects;
 omit unsupported aspects without implying they are confirmed. They remain pending internally.
-For disposition=clarify, ask its approved clarification question naturally. For disposition=defer, omit this issue from the
-outgoing email and return kind=deferred, text="", source_ids=[]. It stays pending internally, NOT
+For disposition=clarify, ask its approved clarification question naturally. For disposition=defer, the
+outgoing email body must contain NOTHING about this item: no sentence, apology, placeholder or
+polite decline such as "I don't have that information" or "we can't share that figure". Return only
+kind=deferred, text="", source_ids=[] in answers[]. It stays pending internally, NOT
 answered. Never evade a known answer or imply unknown facts are known. Avoid stock "we are unsure"
 phrases; a valid broad answer such as a genuinely flexible lease must still cite its authorized fact.
 For a payment-method clarification, simply ask what methods are accepted; do not add an unnecessary
@@ -78,13 +84,18 @@ The plan and retrieval matches may be WRONG: reject misclassification, an irrele
 vague filler, incomplete company introductions, or missing supported aspects even if citations
 are valid. A related fact is not necessarily an answer. Partial answers must not imply that
 missing information is confirmed. Never call deferred/fallback language a substantive answer.
+For a why/why-not question, a confirmed requirement or policy that states the basis for our
+position is a substantive answer; do not reject it merely because no separate motive is
+recorded, and still reject any invented rationale.
 Verify all independent subquestions/requests were captured. Five requested facets require five IDs,
 even in one sentence. Compare each to its own confirmed sources and final reply span. For an
 authorized disposition=defer, ensure it was omitted without any fabricated or vague substitute;
 keep it pending, never call it answered. Known supported questions may NOT be silently skipped.
 For a deferred item set substantive=false, reply_span="", source_ids=[]. For answered/clarified
 items set substantive=true only after checking the actual content. A focus_quote must address
-ONE facet, not copy the whole compound sentence into every question review.
+ONE facet, not copy the whole compound sentence into every question review. focus_quote and
+evidence_quote must be copied verbatim from current_mail, never a paraphrase of the resolved
+meaning: for a short follow-up such as 'Why not?' the focus_quote is 'Why not?'.
 For disposition=clarify, substantive=true means a meaningful clarification REQUEST is actually
 present, NOT that the original unknown fact has been answered. Set handling=clarification_requested
 and copy that exact request span when it exists; its internal status remains pending_clarification.
@@ -108,9 +119,11 @@ Return JSON only: {"approved":true|false,"checks":[
 "question_corrections":[{"question_id":"misinterpreted existing q ID only","topic":"correct descriptive topic",
 "semantic_request":"actual request in context","focus_quote":"literal corrected one-facet focus",
 "evidence_quote":"literal enclosing CURRENT request"}],
-"question_reviews":[{"question_id":"one atomic q ID","topic":"same atomic topic","focus_quote":"literal one-facet focus from ORIGINAL mail","evidence_quote":"literal enclosing ORIGINAL question","handling":"answered|clarification_requested|deferred","substantive":true,"reply_span":"exact final body span, empty for deferred","source_ids":["specific confirmed fact IDs, empty for deferred"]}],
+"question_reviews":[{"question_id":"one atomic q ID","topic":"same atomic topic","focus_quote":"literal one-facet focus from ORIGINAL mail","evidence_quote":"literal enclosing ORIGINAL question","evidence_relevant":true,"handling":"answered|clarification_requested|deferred","substantive":true,"reply_span":"exact final body span, empty for deferred","source_ids":["specific confirmed fact IDs, empty for deferred"]}],
 "issues":[{"code":"short error code","detail":"specific correction needed","source_ids":["ledger id"]}]}.
 All TEN check codes are required. If any question, factual claim or scope remains uncertain, approve=false.
+If approved=true, issues MUST be []: put explanatory confirmations in checks[].detail, never in
+issues[]. If you list ANY issue in issues[], approved MUST be false and the issue must request a correction.
 In EACH question_reviews entry add evidence_relevant=true|false: do the plan's supporting facts
 actually provide an answer to THIS question? A company name cannot answer annual turnover.
 If the facts answer it but the draft is vague/missing, evidence_relevant=true: require rewriting,

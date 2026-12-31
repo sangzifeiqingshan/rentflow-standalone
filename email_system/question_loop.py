@@ -269,7 +269,9 @@ def review_checks(raw,plan,draft,current):
             errors.append('atomic_review_wrong_facet')
         if q.get('topic') in TOPICS and q.get('topic')!='other':
             if item.get('topic')!=q.get('topic'):errors.append('atomic_review_topic_mismatch')
-        elif not isinstance(item.get('topic'),str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,79}',item['topic']):
+        elif not isinstance(item.get('topic'),str) or not item['topic'].strip() or len(item['topic'])>200:
+            # Open topics are bound by question ID, original evidence and
+            # grounded facts; a reviewer may label them with a descriptive phrase.
             errors.append('atomic_review_topic_mismatch')
         disposition=q['disposition'];span=item.get('reply_span','');sources=item.get('source_ids',[])
         if disposition=='answer':
