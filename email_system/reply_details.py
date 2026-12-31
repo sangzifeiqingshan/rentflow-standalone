@@ -85,7 +85,7 @@ def detail_page(app,reply_id):
             detail['boards'].append(board)
     if not detail['boards']:detail['boards']=[pending_board(db,detail)]
     detail['history']=[dict(r) for r in db.execute('''SELECT id,subject,question,reply_body,status,error_message,received_at,replied_at
-        FROM auto_reply_messages WHERE account_id=? AND sender=? ORDER BY id DESC LIMIT 50''',(detail['account_id'],detail['sender']))]
+        FROM auto_reply_messages WHERE account_id=? AND LOWER(TRIM(sender))=? ORDER BY id DESC LIMIT 50''',(detail['account_id'],detail['sender'].strip().lower()))]
     for item in detail['history']:
         item['reply_body']=render_location_policy(item.get('reply_body') or '')
     detail['calls']=[dict(r) for r in db.execute('''SELECT id,status,assignee,note,request_text FROM rental_call_requests

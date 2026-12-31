@@ -75,6 +75,42 @@ def classify(row):
             'business_category':category,'business_category_label':category_label,'business_category_reason':category_reason}
 
 
+def _sender_key(sender):
+    return str(sender or '').strip().casefold()
+
+
+def _contact_links(db):
+    """Operator-level contact merges; thread-scoped cc links stay conversation-local."""
+    try:
+        rows=db.execute('SELECT alias,canonical,account_id,thread_key,source FROM rental_contact_links').fetchall()
+    except Exception:
+        return {}
+    links={}
+    for row in rows:
+        alias=_sender_key(row['alias']);canonical=_sender_key(row['canonical'])
+        if alias and canonical:links[alias]=(canonical,row['account_id'],row['thread_key'] or '',row['source'] or '')
+    return links
+
+
+def _contact_key(account_id,sender,links):
+    email=_sender_key(sender)
+    if not email:return ''
+    seen=set()
+    while email in links and email not in seen:
+        seen.add(email)
+        canonical,link_account,thread_key,source=links[email]
+        if link_account is not None and link_account!=account_id:break
+        if source!='operator' and link_account and thread_key:break
+        if canonical==email:break
+        email=canonical
+    return email
+
+
+def _message_summary(row):
+    return {k:row.get(k) for k in ('id','sender','subject','received_at','status','message_kind',
+        'review_label','business_category_label','processing_label','preview')}
+
+
 def page(db,view='useful',query='',page=1,account_id=None):
     if view not in VIEWS:view='useful'
     # Only short previews and metadata are loaded; full MIME is read on demand.
@@ -87,20 +123,43 @@ def page(db,view='useful',query='',page=1,account_id=None):
         LEFT JOIN reply_resources r ON r.reply_id=m.id
         LEFT JOIN external_inbound i ON i.account_id=m.account_id AND i.message_id=m.message_id
         ORDER BY m.id DESC""")]
-    counts={k:0 for k in VIEWS};archive={'bounce':0,'automatic':0,'stopped':0}
-    category_counts={k:0 for k in BUSINESS_CATEGORIES}
+    links=_contact_links(db)
+    records=[];by_key={}
     for row in rows:
         try:row['has_property_content']=bool(json.loads(row.pop('resource_json') or '{}').get('has_property_content'))
         except (ValueError,TypeError):row['has_property_content']=False
-        row.update(classify(row));counts['all']+=1;counts[row['review_bucket']]+=1;row.pop('evidence_json',None)
-        if row['business_category']:category_counts[row['business_category']]+=1
-        if row['review_bucket']=='archived':archive['bounce'if row['message_kind']=='退信通知'else'automatic'if row['message_kind']=='自动邮件'else'stopped']+=1
-    selected=[r for r in rows if view=='all'or r['review_bucket']==view]
+        row.update(classify(row));row.pop('evidence_json',None)
+        # Only real contact mail is grouped; bounces and pure automatic notices keep one row per message.
+        sender_key=_contact_key(row['account_id'],row['sender'],links)
+        if row['message_kind']=='业务来信' and sender_key:
+            key=('contact',row['account_id'],sender_key);group_key=f'contact:{row["account_id"]}:{sender_key}'
+        else:
+            key=('message',row['id']);group_key=f'message:{row["id"]}'
+        summary=_message_summary(row)
+        existing=by_key.get(key)
+        if existing:
+            existing['messages'].append(summary);existing['message_count']+=1;existing['message_ids'].append(row['id'])
+            continue
+        record={**row,'group_key':group_key,'message_count':1,'message_ids':[row['id']],'messages':[summary]}
+        by_key[key]=record;records.append(record)
+    counts={k:0 for k in VIEWS};archive={'bounce':0,'automatic':0,'stopped':0}
+    category_counts={k:0 for k in BUSINESS_CATEGORIES}
+    for record in records:
+        counts['all']+=1;counts[record['review_bucket']]+=1
+        if record['business_category']:category_counts[record['business_category']]+=1
+        if record['review_bucket']=='archived':archive['bounce'if record['message_kind']=='退信通知'else'automatic'if record['message_kind']=='自动邮件'else'stopped']+=1
+    selected=[r for r in records if view=='all'or r['review_bucket']==view]
     search=query.strip().casefold()[:200]
-    selected=[r for r in selected if (not account_id or r['account_id']==account_id)and(not search or search in ' '.join([r['sender'],r['subject'],r['account_email']]).casefold())]
+    def matches(record):
+        if account_id and record['account_id']!=account_id:return False
+        if not search:return True
+        text=' '.join([record['sender'] or '',record['subject'] or '',record['account_email'] or '',
+            *[m['subject'] or '' for m in record['messages']],*[m['sender'] or '' for m in record['messages']]])
+        return search in text.casefold()
+    selected=[r for r in selected if matches(r)]
     total=len(selected);pages=max(1,(total+49)//50);page=max(1,min(int(page),pages))
-    return {'metric':'replies','label':VIEWS[view],
-        'definition':'默认只看有业务正文、可继续跟进的来信。退信和纯自动通知归档，未整理邮件单列；可用信息数仅表示有业务正文的来信数，不是合格房源数，也不等于独立客户数。业务分类：身份待补 / 已有房源报价 / 需澄清 / 无当前匹配 / 待投递核对。',
+    return {'metric':'replies','label':VIEWS[view],'unit':'条',
+        'definition':'列表按联系人合并：同一我方邮箱下、同一发件邮箱（忽略大小写和首尾空白，并沿用操作员建立的联系人归并关系）的业务来信合并为一行，展示最近一封的判定、状态与处理进度，并标出共几封；点开可查看该联系人的全部来信。退信通知和自动通知等系统邮件仍逐封单列，不并入联系人。列表、各视图统计和业务分类按记录条数计数（联系人记录或系统通知封），不是邮件总封数；概览卡片的回复总数仍按邮件封数。可用信息数仅表示有业务正文的来信记录数，不是合格房源数，也不等于独立客户数。业务分类：身份待补 / 已有房源报价 / 需澄清 / 无当前匹配 / 待投递核对。',
         'view':view,'review_counts':counts,'archive_breakdown':archive,
         'business_category_counts':category_counts,'business_category_labels':BUSINESS_CATEGORIES,
         'rows':selected[(page-1)*50:page*50],'total':total,'page':page,'pages':pages,'query':query[:200]}
