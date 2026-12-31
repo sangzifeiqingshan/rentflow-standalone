@@ -32,7 +32,7 @@ def reply_memory_sync():
     from .reply_memory import backfill
     db=get_db()
     try:
-        result=backfill(current_runtime,db)
+        result=backfill(current_runtime,db,env=request.form.get('environment') or None)
         db.commit()
     except ValueError as exc:
         db.rollback();return jsonify(error=str(exc)),400

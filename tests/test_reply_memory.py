@@ -132,6 +132,22 @@ def test_expiry_conflict_bare_answers_and_unfixed_identity_do_not_train_memory(c
     assert not prepared(app,db,ids[0],companies[0])['facts']
 
 
+def test_cached_pdf_or_link_evidence_is_rechecked_without_fetching(ctx):
+    app,db,ids,companies=ctx
+    ident,r,state=fact_case(db,ids[0],companies[0])
+    label=r.split(':',2)[2]
+    quote=state['facts']['monthly_rent']['evidence']
+    state['facts']['monthly_rent']['source_id']='link_0'
+    db.execute('UPDATE rental_application_cases SET state_json=? WHERE id=?',(json.dumps(state),ident))
+    db.execute("UPDATE auto_reply_messages SET question='Please see the attached brochure.' WHERE message_id=?",(label,))
+    reply_id=db.execute('SELECT id FROM auto_reply_messages WHERE message_id=?',(label,)).fetchone()['id']
+    db.execute("INSERT INTO reply_resources(reply_id,status,result_json) VALUES(?,'done',?)",(reply_id,json.dumps({'sources':[{'label':'https://listing.test/brochure.pdf','text':quote}],'warnings':[]})))
+    data=prepared(app,db,ids[0],companies[0]);assert data['facts']
+    db.execute("UPDATE reply_resources SET result_json='{}' WHERE reply_id=?",(reply_id,))
+    assert not memory.validate_context(app,db,data)
+    assert not prepared(app,db,ids[0],companies[0])['facts']
+
+
 def test_memory_never_overrides_current_facts_conflicts_or_conditional_terms(ctx):
     app,db,ids,companies=ctx
     fact_case(db,ids[0],companies[0]);data=prepared(app,db,ids[0],companies[0])
@@ -189,12 +205,15 @@ def test_exclusion_and_duplicate_ingestion_are_durable(ctx):
     with memory.store(app,db) as mem:
         before=mem.execute('SELECT COUNT(*) n FROM reply_memory_records').fetchone()['n']
         mem.execute("INSERT INTO reply_memory_exclusions(record_id,reason) VALUES(?,'wrong')",(row['id'],))
-    memory.backfill(app,db);memory.backfill(app,db)
+    memory.backfill(app,db)
+    with memory.store(app,db) as mem:
+        after_first_import=mem.execute('SELECT COUNT(*) n FROM reply_memory_records').fetchone()['n']
+    memory.backfill(app,db)
     assert not memory.validate_context(app,db,data)
     assert not prepared(app,db,ids[0],companies[0])['facts']
     with memory.store(app,db) as mem:
-        # Repeated source imports are idempotent (one newly archived incoming message).
-        assert mem.execute('SELECT COUNT(*) n FROM reply_memory_records').fetchone()['n']==before+1
+        assert after_first_import>before
+        assert mem.execute('SELECT COUNT(*) n FROM reply_memory_records').fetchone()['n']==after_first_import
 
 
 def test_archive_failure_does_not_rollback_an_already_saved_delivery(ctx,monkeypatch):
@@ -204,6 +223,37 @@ def test_archive_failure_does_not_rollback_an_already_saved_delivery(ctx,monkeyp
     monkeypatch.setattr(memory,'remember_reply',fail)
     memory.safe_remember_reply(app,db,1);db.commit()
     assert db.execute("SELECT status FROM auto_reply_messages WHERE message_id='accepted'").fetchone()['status']=='replied'
+
+
+def test_queued_reply_jobs_are_archived_but_never_promoted(ctx):
+    app,db,ids,companies=ctx
+    pin(db,root(ids[0],'thread'),ids[0],companies[0])
+    ident=db.execute("INSERT INTO mail_jobs(account_id,recipients,subject,body,scheduled_at,status,external_thread_key) VALUES(?,'broker@example.test','Re: office','Incorrect old reply','2026-12-01 08:00:00','sent','thread') RETURNING id",(ids[0],)).fetchone()['id']
+    memory.safe_remember_job(app,db,ident)
+    with memory.store(app,db) as mem:
+        row=mem.execute('SELECT * FROM reply_memory_records WHERE source_key=?',('job:'+str(ident),)).fetchone()
+        assert row['status']=='quarantined' and row['answer']=='Incorrect old reply'
+
+
+def test_authenticated_page_filters_and_exclusion_and_test_environment(ctx):
+    from fastapi.testclient import TestClient
+    from asgi import create_app as create_http
+    from test_fastapi_frontend import login
+    app,db,ids,companies=ctx
+    data=prepared(app,db,ids[0],companies[0]);db.commit()
+    client=TestClient(create_http(runtime=app))
+    assert client.get('/api/ui/reply-memory').json()['redirect']=='/login'
+    csrf=login(client)
+    response=client.get('/api/ui/reply-memory?company='+str(companies[0]))
+    assert response.status_code==200
+    assert response.json()['page']=='reply_memory' and response.json()['data']['environment']=='test'
+    assert all(r['company_id']==str(companies[0]) for r in response.json()['data']['rows'])
+    ident=data['answers'][0]['id']
+    assert client.post(f'/api/ui/reply-memory/{ident}/exclude').status_code==400
+    assert client.post(f'/api/ui/reply-memory/{ident}/exclude',data={'csrf_token':csrf}).status_code==200
+    assert not any(r['id']==ident for r in prepared(app,db,ids[0],companies[0])['answers'])
+    assert client.get('/api/ui/reply-memory?environment=live').status_code==400
+    assert not client.get('/api/ui/reply-memory?q=%27%20OR%201=1%20--').json()['data']['rows']
 
 
 def test_current_application_flow_restores_property_memory_and_records_trace(ctx,monkeypatch):

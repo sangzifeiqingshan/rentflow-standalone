@@ -209,7 +209,9 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
               'application_status': decision['status'], 'reason': '；'.join(decision['review_reasons']),
               'requirements': decision, 'workflow_version': VERSION}
     result['history_memory']={'environment':memory['environment'],'company_id':memory['scope']['company_id'],
-        'contact':memory_contact,'references':[r['id'] for r in memory['facts']],
+        'contact':memory_contact,'references':sorted({int(f['source_id'].split(':',1)[1])
+            for _oid,_office,child,_plan in office_results for f in child.get('facts',{}).values()
+            if str(f.get('source_id','')).startswith('memory:') and str(f['source_id']).split(':',1)[1].isdigit()}),
         'qa_retrieved':[r['id'] for r in memory['answers']],'qa_used':memory_answers_used,
         'historic_outgoing_answers_reused':0}
     if application_documents:result['application_documents']=application_documents

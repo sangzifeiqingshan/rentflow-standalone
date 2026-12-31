@@ -43,7 +43,7 @@ QUESTIONS = {
  'lease': ('What lease length do you need?', r'lease.*(?:length|term)|how long|租期'),
 }
 TOPICS = {
- 'monthly_rent': r'rent|price|quote|cost|租金|报价',
+ 'monthly_rent': r'\b(?:rent|rental|price|quote|cost)\b|租金|报价',
  'lease_term': r'lease|term|租期',
  'independent_water_bill': r'water|水费',
  'independent_electricity_bill': r'electric|电费',
@@ -51,6 +51,16 @@ TOPICS = {
  'independent_office': r'independent|private|独立', 'shared_office': r'shared|cowork|共享',
  'rental_available': r'available|vacan|可租',
  'rent_payment_methods': r'payment|pay|付款', 'deposit_one_pay_one': r'deposit|押',
+ 'payment_terms_detail':r'deposit|payment|prepay|押|付',
+ 'walkthrough_video':r'indoor|interior|inside|室内',
+ 'exterior_video':r'outdoor|outside|exterior|室外',
+ 'door_sign_video':r'sign|company.{0,15}name|门牌|公司名',
+ 'video_fee':r'video|film|record|视频|拍摄',
+ 'mail_receiving':r'\bmail\b|letter|post|收信|代收',
+ 'mail_photo':r'photo|picture|scan|照片|拍照',
+ 'mail_fee':r'\bmail\b|letter|post|收信|代收',
+ 'sublease_allowed':r'sublease|sublet|转租',
+ 'b_tenant_a_guarantor':r'guarant|担保',
 }
 
 
@@ -104,6 +114,7 @@ def scope(db, root, account, contact):
     from .rental_contacts import canonical
     profile = company_for_conversation(db, root, pin=False)
     return {'company_id':str(profile['id']) if profile else '', 'account_id':int(account),
+            'company_name':str(profile.get('legal_name') or '') if profile else '',
             'contact_email':canonical(db, contact, account, root.split(':',2)[-1]),
             'conversation_key':root, 'profile_hash':_hash(profile or {})}
 
@@ -115,14 +126,14 @@ def _insert(mem, env, ctx, *, kind, source_key, fingerprint, question='', answer
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(environment,kind,source_key,source_hash) DO NOTHING''',
         (env,ctx['company_id'],ctx['account_id'],ctx['contact_email'] if kind!='company_qa' else '',property_ref,
          ctx['conversation_key'],kind,source_key,fingerprint,question[:16000],answer[:24000],field,_json(value),
-         evidence[:12000],_json(metadata or {}),status,reason,expires))
+         evidence[:12000],_json({**(metadata or {}),'company_name':ctx.get('company_name','')}),status,reason,expires))
 
 
 def _record_message(mem, db, env, row):
     root = 'mail:'+str(row['account_id'])+':'+(row['thread_key'] or row['message_id'])
     ctx = scope(db,root,row['account_id'],row['sender'])
     if not db.execute('SELECT 1 FROM company_conversation_bindings WHERE conversation_key=?',(root,)).fetchone():
-        ctx['company_id']=''
+        ctx['company_id']='';ctx['company_name']=''
     reason = '历史回复仅供核对；发送成功也不等于内容正确，禁止直接作为答案'
     if row['status'] != 'replied': reason = '草稿、失败、忽略或投递未确认；禁止作为成功回答复用'
     if not ctx['company_id']: reason = '公司绑定缺失；隔离保存，禁止跨身份复用'
@@ -139,7 +150,7 @@ def _record_job(mem,db,env,row):
     task=db.execute('SELECT root_key FROM rental_tasks WHERE job_id=? ORDER BY id LIMIT 1',(row['id'],)).fetchone()
     root=(task['root_key'] if task else '') or 'mail:'+str(row['account_id'])+':'+row['external_thread_key']
     ctx=scope(db,root,row['account_id'],peer)
-    if not db.execute('SELECT 1 FROM company_conversation_bindings WHERE conversation_key=?',(root,)).fetchone():ctx['company_id']=''
+    if not db.execute('SELECT 1 FROM company_conversation_bindings WHERE conversation_key=?',(root,)).fetchone():ctx['company_id']='';ctx['company_name']=''
     incoming=db.execute('SELECT body FROM external_inbound WHERE reply_job_id=? AND account_id=? LIMIT 1',(str(row['id']),row['account_id'])).fetchone()
     _insert(mem,env,ctx,kind='history',source_key='job:'+str(row['id']),
         fingerprint=_hash([row['body'],row['status'],ctx['company_id']]),question=incoming['body'] if incoming else '',
@@ -160,6 +171,28 @@ def _evidence_source(db, row, fact):
         body = current_business_text(message['body'] or '')
         if fact.get('evidence') and fact['evidence'] in body:
             return body, message['received_at'], message['message_id']
+    # Reuse ONLY an already stored, readable extraction for the cited source.
+    # No URL fetch, IMAP request, OCR or PDF parser runs in memory retrieval.
+    match=re.fullmatch(r'(attachment|link)_(\d+)',str(fact.get('source_id','')))
+    if match:
+        kind,index=match[1],int(match[2])
+        if kind=='link':
+            cached=db.execute("""SELECT r.result_json,m.received_at,m.message_id FROM reply_resources r
+                JOIN auto_reply_messages m ON m.id=r.reply_id WHERE m.account_id=? AND LOWER(m.sender)=?
+                AND m.message_id=? AND r.status IN ('done','partial')""",(row['account_id'],row['recipient'].lower(),key)).fetchone()
+        else:
+            cached=db.execute('''SELECT a.result_json,i.created_at received_at,i.message_id
+                FROM inbound_attachment_analysis a JOIN external_inbound i ON i.id=a.inbound_id
+                WHERE i.account_id=? AND LOWER(i.sender)=? AND (i.message_id=? OR CAST(i.id AS TEXT)=?)''',
+                (row['account_id'],row['recipient'].lower(),key,key)).fetchone()
+        if cached:
+            try:
+                parsed=json.loads(cached['result_json']);sources=parsed.get('sources',[])
+                source=sources[index] if index<len(sources) else {}
+                text=source.get('text','')
+                if not parsed.get('warnings') and fact.get('evidence') and fact['evidence'] in text:
+                    return text,cached['received_at'],cached['message_id']
+            except (ValueError,TypeError,KeyError,IndexError):pass
     return None
 
 
@@ -170,6 +203,7 @@ def _usable_property(value):
 def _case_fact_records(mem, db, env, case):
     from .rental_requirements import apply_extraction, VERSION, RequirementsError
     state = json.loads(case['state_json'])
+    if case['outcome'] in {'lost','leased'} or case['status'] in {'withdrawn','not_suitable'} or state.get('automation',{}).get('phase')=='stopped': return
     ctx = scope(db,case['root_key'] or case['conversation_key'],case['account_id'],case['recipient'])
     root=(case['root_key'] or case['conversation_key']).split('#office:',1)[0]
     pinned=db.execute('SELECT company_id,created_at FROM company_conversation_bindings WHERE conversation_key=?',(root,)).fetchone()
@@ -183,6 +217,11 @@ def _case_fact_records(mem, db, env, case):
         body, timestamp, message_id = source
         if timestamp < pinned['created_at']: continue  # Historic identity was not fixed when this evidence arrived.
         if '?' in fact.get('evidence','') or '？' in fact.get('evidence',''): continue
+        if not re.search(TOPICS[field],fact.get('evidence',''),re.I):continue
+        from .rental_dialogue import REFERENCE
+        several=len({_norm(r) for r in REFERENCE.findall(body)})>1
+        cached_source=str(fact.get('source_id','')).startswith(('attachment_','link_'))
+        if (several or cached_source) and _norm(prop) not in _norm(fact['evidence']): continue
         if field in state.get('conflicts',{}) or field in state.get('conditions',{}): continue
         try:
             # Revalidate with NO previous question: bare Yes/No cannot train memory.
@@ -192,7 +231,7 @@ def _case_fact_records(mem, db, env, case):
             if validated.get('facts',{}).get(field,{}).get('value') != fact['value']: continue
             moment = datetime.fromisoformat(timestamp).replace(tzinfo=timezone.utc)
         except (ValueError, TypeError, KeyError, RequirementsError): continue
-        expires = _stamp(moment+timedelta(days=7 if field in {'monthly_rent','rental_available'} else 30))
+        expires = _stamp(moment+timedelta(days=7 if field in {'monthly_rent','rental_available','video_fee','mail_fee'} else 30))
         key = 'case:'+str(case['id'])+':'+field
         fingerprint = _hash([ctx['company_id'],prop,fact,source])
         _insert(mem,env,ctx,kind='property_fact',source_key=key,fingerprint=fingerprint,field=field,
@@ -226,7 +265,21 @@ def backfill(app, db, *, env=None, limit=2000):
         jobs=db.execute("SELECT id,account_id,recipients,external_thread_key,body,status FROM mail_jobs WHERE external_thread_key<>'' ORDER BY id LIMIT ?",(max(1,min(int(limit),10000)),)).fetchall()
         for row in jobs:_record_job(mem,db,target,dict(row))
         for row in db.execute('SELECT * FROM rental_application_cases ORDER BY id'): _case_fact_records(mem,db,target,dict(row))
-        return {'messages_checked':len(messages),'queued_replies_checked':len(jobs),'historic_answers_auto_approved':0}
+        from .rental_preferences import reply_preferences
+        from .company_library import company_for_conversation
+        seeded=set()
+        for binding in db.execute('SELECT account_id,company_id FROM company_mailbox_bindings ORDER BY account_id'):
+            if binding['company_id'] in seeded:continue
+            virtual_root='mail:'+str(binding['account_id'])+':memory-company-reference'
+            profile=company_for_conversation(db,virtual_root,pin=False)
+            if not profile:continue
+            ctx={'company_id':str(profile['id']),'company_name':str(profile.get('legal_name') or ''),
+                 'profile_hash':_hash(profile),'account_id':binding['account_id'],'contact_email':'',
+                 'conversation_key':virtual_root}
+            _company_qa_records(mem,db,target,ctx,reply_preferences(db,virtual_root,pin=False))
+            seeded.add(binding['company_id'])
+        return {'messages_checked':len(messages),'queued_replies_checked':len(jobs),
+                'companies_refreshed':len(seeded),'historic_answers_auto_approved':0}
 
 
 def _valid_fact(db,row,ctx,now):
@@ -241,6 +294,7 @@ def _valid_fact(db,row,ctx,now):
     if other['profile_hash']!=meta.get('company_hash'): return False
     if _norm(source['office_reference'] or source['property_id'])!=_norm(row['property_ref']): return False
     state=json.loads(source['state_json']);field=row['field_name']
+    if source['outcome'] in {'lost','leased'} or source['status'] in {'withdrawn','not_suitable'} or state.get('automation',{}).get('phase')=='stopped': return False
     if field in state.get('conflicts',{}) or field in state.get('conditions',{}): return False
     fact=state.get('facts',{}).get(field)
     if fact!=meta.get('fact'): return False
@@ -411,6 +465,6 @@ def page(app,db,*,env=None,company='',contact='',property_ref='',status='all',qu
         row['excluded']=row['id'] in excluded
         row['detail_href']='/inbox/replies/'+str(row['metadata']['reply_id']) if row['kind']=='history' and env=='live' else ''
     companies=[dict(r) for r in db.execute('SELECT id,legal_name FROM company_profiles ORDER BY id')]
-    return {'rows':rows,'total':total,'page':page,'pages':pages,'counts':counts,'environment':env,'companies':companies,
+    return {'rows':rows,'total':total,'page':page,'pages':pages,'counts':counts,'environment':env,'companies':companies,'can_sync':env==environment(app),
         'filters':{'company':company,'contact':contact,'property_ref':property_ref,'status':status,'q':query},
         'note':'历史回复默认隔离，不因发送成功自动变成标准答案；可复用条目每次都校验当前公司、联系人、房源、出处、冲突与时效。'}

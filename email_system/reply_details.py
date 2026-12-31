@@ -94,4 +94,10 @@ def detail_page(app,reply_id):
     thread=db.execute('SELECT thread_key FROM auto_reply_messages WHERE id=?',(reply_id,)).fetchone()
     company=company_for_conversation(db,f"mail:{detail['account_id']}:{thread['thread_key']}")
     detail['company_name']=company['legal_name'] if company else ''
+    import json
+    saved=db.execute('SELECT evidence_json FROM auto_reply_messages WHERE id=?',(reply_id,)).fetchone()
+    try:
+        audit=json.loads(saved['evidence_json'] or '{}')
+        detail['history_memory']=audit.get('history_memory') if isinstance(audit,dict) else None
+    except (ValueError,TypeError):detail['history_memory']=None
     return detail
