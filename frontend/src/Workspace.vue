@@ -163,5 +163,5 @@ onBeforeUnmount(()=>{clearInterval(timer);controller?.abort()})
  </el-dialog>
 </template>
 <PagePager v-if="paginatedPages.includes(page) && page!=='accounts' && (page!=='follow_up'||route.query.view==='contacts')" :page="d.page||1" :total="pageTotal" @change="goPage"/>
-<div v-else-if="!paginatedPages.includes(page) && !['landlord_knowledge','overview_detail','rental_contacts'].includes(page) && pages>1" class="pagination"><el-pagination background :current-page="d.page||1" :page-count="pages" layout="prev, pager, next" @current-change="goPage"/><span>共 {{pages}} 页</span></div>
+<div v-else-if="!paginatedPages.includes(page) && !['landlord_knowledge','overview_detail','rental_contacts','reply_memory'].includes(page) && pages>1" class="pagination"><el-pagination background :current-page="d.page||1" :page-count="pages" layout="prev, pager, next" @current-change="goPage"/><span>共 {{pages}} 页</span></div>
 </section><footer>MailPilot 邮件管理平台<span>除注明加州时间外，时间以 UTC 显示</span></footer></template>
