@@ -171,3 +171,13 @@ def test_new_dashboard_drilldowns_require_auth_and_return_selected_date(board_db
     data=client.get('/api/ui/overview/day_submitted?date=2026-12-30&q=literal_100%25&page=2').json()['data']
     assert data['total']==1 and data['date']=='2026-12-30'
     assert client.get('/api/ui/overview/day_submitted?date=invalid').status_code==404
+
+
+def test_reply_drilldown_labels_received_time_as_california_and_keeps_stored_utc(board_db):
+    _,db,a=board_db
+    mail(db,a,1)
+    data=details(db,'reply_waiting',now=NOW)
+    columns={c['key']:c['label'] for c in data['columns']}
+    assert columns['received_at']=='收件时间（加州时间）'
+    assert columns['next_retry_at']=='继续处理时间（UTC）'
+    assert data['rows'][0]['received_at']=='2026-12-30 17:00:00'

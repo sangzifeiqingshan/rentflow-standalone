@@ -4,6 +4,7 @@ import {useRoute,useRouter} from 'vue-router'
 import DataTable from './DataTable.vue'
 import PagePager from './PagePager.vue'
 import {readPage} from './api'
+import {californiaTime} from './time'
 const props=defineProps<{data:any}>(),router=useRouter(),query=ref(''),selected=ref<any>(null)
 const route=useRoute()
 const views=[['all','全部来信','包含业务来信、退信和自动通知'],['useful','可用信息','有业务正文，可查看并继续跟进'],['archived','已归档通知','退信和纯自动通知，日常无需关注']]
@@ -22,9 +23,10 @@ watch(()=>props.data.metric,()=>selected.value=null)
 const contact=computed(()=>['pending','contacted'].includes(props.data.metric))
 const columns=computed(()=>{
  if(props.data.columns)return props.data.columns
- const fields=contact.value?'email:联系邮箱,names:姓名,companies:公司,label:备注,timezone:时区,sent_count:成功发信数,last_sent_at:最近发信（UTC）':props.data.metric==='replies'?'id:ID,review_label:邮件判定,business_category_label:业务分类,sender:联系人,account_email:我方邮箱,subject:主题,processing_label:自动处理进度,received_at:收件时间（UTC）':'id:ID,recipients:收件人,account_email:发件邮箱,subject:主题,status:状态,attempts:尝试次数,sent_at:成功时间（UTC）,error_message:说明'
+ const fields=contact.value?'email:联系邮箱,names:姓名,companies:公司,label:备注,timezone:时区,sent_count:成功发信数,last_sent_at:最近发信（UTC）':props.data.metric==='replies'?'id:ID,review_label:邮件判定,business_category_label:业务分类,sender:联系人,account_email:我方邮箱,subject:主题,processing_label:自动处理进度,received_at:收件时间（加州时间）':'id:ID,recipients:收件人,account_email:发件邮箱,subject:主题,status:状态,attempts:尝试次数,sent_at:成功时间（UTC）,error_message:说明'
  return fields.split(',').map(v=>{const [key,label]=v.split(':');return {key,label}})
 })
+const displayRows=computed(()=>(props.data.rows||[]).map((r:any)=>({...r,_key:r.email||String(r.source_type||'')+r.id,received_at:r.received_at?californiaTime(r.received_at):r.received_at})))
 function search(page=1){router.push({path:props.data.metric==='replies'?route.path:'/overview/'+props.data.metric,query:{...route.query,q:query.value||undefined,view:props.data.view,date:props.data.date||undefined,page}})}
 </script>
 <template>
@@ -38,7 +40,7 @@ function search(page=1){router.push({path:props.data.metric==='replies'?route.pa
   <RouterLink v-if="data.metric==='records'" to="/overview/cancelled">查看已取消历史任务（不会发送）</RouterLink>
   <form class="overview-search" @submit.prevent="search()"><el-input v-model="query" placeholder="搜索邮箱、发件人或主题" clearable aria-label="搜索明细"/><el-button native-type="submit" type="primary">查询</el-button></form>
  </section>
- <DataTable :rows="(data.rows||[]).map((r:any)=>({...r,_key:r.email||String(r.source_type||'')+r.id}))" :columns="columns"><template #actions="{row}">
+ <DataTable :rows="displayRows" :columns="columns"><template #actions="{row}">
   <RouterLink v-if="row.detail_href" :to="row.detail_href">查看详情</RouterLink>
   <RouterLink v-else-if="contact" :to="{path:'/rental-contacts',query:{q:row.email}}">联系人资料</RouterLink>
  <RouterLink v-else-if="data.metric==='replies'" :to="'/inbox/replies/'+row.id">查看详情</RouterLink><el-button v-else text type="primary" @click="openDetail(row)">查看详情</el-button>

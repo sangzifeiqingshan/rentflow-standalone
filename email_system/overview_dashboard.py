@@ -243,7 +243,7 @@ def details(db, metric, query='', page=1, day=None, now=None):
         elif metric == 'calls_open': fields = 'id:编号,recipient:联系人,account_email:我方邮箱,processing_label:状态,assignee:负责人,created_at:创建时间（UTC）'
         elif metric in {'negotiating', 'applications_open', 'leased_offices'}: fields = 'recipient:联系人,account_email:我方邮箱,office_reference:办公室,property_id:房源标识,processing_label:当前阶段,updated_at:更新时间（UTC）'
         elif metric == 'delivery_unknown': fields = 'id:编号,source_type_label:记录类型,sender:来信方,recipients:任务收件人,account_email:我方邮箱,subject:主题,error_message:说明'
-        else: fields = 'id:ID,contact_name:联系人,account_email:我方邮箱,subject:主题,processing_label:自动处理进度,received_at:收件时间（UTC）,next_retry_at:继续处理时间（UTC）'
+        else: fields = 'id:ID,contact_name:联系人,account_email:我方邮箱,subject:主题,processing_label:自动处理进度,received_at:收件时间（加州时间）,next_retry_at:继续处理时间（UTC）'
     return dict(metric=metric, label=METRICS[metric][0], definition=METRICS[metric][2], unit=METRICS[metric][1],
         date=day if metric in DAY_KEYS else '', rows=rows, total=total, page=page, pages=pages, query=query,
         columns=[dict(key=k, label=v) for k, v in (field.split(':', 1) for field in fields.split(','))])

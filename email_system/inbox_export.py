@@ -11,6 +11,7 @@ from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 
 from .db import begin_write, get_db
+from .display_time import california_time
 from .inbox import read_inbox, read_message_detail
 from .inbox_summary import summarize_message
 from .knowledge import has_registered_email
@@ -159,7 +160,7 @@ def workbook_export(database, export_id):
 
     headings = [
         ["收件邮箱", "客户邮箱", "客户名称", "对方提出的问题", "需要我们提供的资料", "已整理来信数", "未完成来信数", "已获得的可用信息"],
-        ["收件邮箱", "客户邮箱", "邮件主题（中文）", "邮件时间（UTC）", "对方的问题", "所需资料", "依据（中文）", "邮件UID", "来源附件", "附件解析说明", "已获得的可用信息"],
+        ["收件邮箱", "客户邮箱", "邮件主题（中文）", "邮件时间（加州时间）", "对方的问题", "所需资料", "依据（中文）", "邮件UID", "来源附件", "附件解析说明", "已获得的可用信息"],
         ["收件邮箱", "客户邮箱", "失败原因", "邮件UID"],
     ]
     for sheet, titles in zip((summary, detail, errors), headings):
@@ -204,7 +205,7 @@ def workbook_export(database, export_id):
                     for field in ("questions", "materials", "information") for q in item.get(field, [])]
         source_labels = [q.get("source", "邮件正文") for field in ("questions", "materials", "information")
                          for q in item.get(field, [])]
-        append(detail, [*key, item.get("subject_zh", "客户来信"), item["date"],
+        append(detail, [*key, item.get("subject_zh", "客户来信"), california_time(item["date"]),
                         "\n".join(questions) or ("已解析部分未提取到问题，请核对未完成记录" if attachment_warnings else "未提出明确问题"),
                         "\n".join(materials) or ("已解析部分未提取到资料要求，请核对未完成记录" if attachment_warnings else "未明确要求提供资料"),
                         "\n".join(dict.fromkeys(evidence)), item["uid"],

@@ -107,19 +107,20 @@ def export(db,status='all',query=''):
 
 EXPORT_HEADERS=['编号','中介姓名','中介公司','联系人邮箱','对方电话号码（未核验）','电话来源/类型','我方邮箱','承租公司',
         '房源地址','房号/套间','面积','报价/费用原话（非确认全包月租）','房源信息来源','房源核实状态','待沟通事项',
-        '原始请求','状态','负责人','备注','来源邮件主题','收信时间（UTC）','来源邮件编号','Message-ID','来源邮件路径',
+        '原始请求','状态','负责人','备注','来源邮件主题','收信时间（加州时间）','来源邮件编号','Message-ID','来源邮件路径',
         '资料原话依据','中介办公地址（非房源）','资料提醒','创建时间（UTC）','更新时间（UTC）']
 
 
 def export_values(requests):
     """One authoritative row projection for both CSV and formatted Excel."""
+    from .display_time import california_time
     for r in requests:
         for prop in r['properties'] or [{}]:
             yield [r['id'],r['broker_name'],r['broker_company'],r['recipient'],' / '.join(r['phone_numbers']),
                 ' / '.join(p['label']+': '+p['number'] for p in r['phone_details']),r['account_email'],r['tenant_company'],
                 prop.get('address') or '尚未提供',prop.get('suite',''),prop.get('area',''),prop.get('rent_quote',''),
                 prop.get('source',''),prop.get('verification','待提供房源信息'),r['talking_points'],r['request_text'],
-                r['status_label'],r['assignee'],r['note'],r['source_subject'],r['source_received_at'],r['reply_id'],
+                r['status_label'],r['assignee'],r['note'],r['source_subject'],california_time(r['source_received_at']),r['reply_id'],
                 r['message_id'],r['source_href'],prop.get('evidence',''),r['broker_office_address'],'；'.join(r['warnings']),r['created_at'],r['updated_at']]
 
 

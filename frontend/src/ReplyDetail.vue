@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {endpoint} from './api'
+import {californiaTime} from './time'
 import RentalApplication from './RentalApplication.vue'
 import RentalProgress from './RentalProgress.vue'
 import {watch,nextTick,computed,ref} from 'vue'
@@ -34,7 +35,7 @@ const stateNames:Record<string,string>={pending:'等待后台识别',processing:
   <p v-for="warning in data.resources?.warnings||[]" :key="warning" class="resource-warning">{{warning}}</p>
  </article>
  <article class="panel"><h2>电话跟进与邮件往来</h2><p v-if="!data.calls?.length">暂无电话请求</p><p v-for="call in data.calls||[]" :key="call.id"><RouterLink to="/call-requests?status=all">电话事项 #{{call.id}}</RouterLink> · {{call.status}} · {{call.assignee||'待分配业务员'}}</p>
-  <h3>同一联系人与我方邮箱的邮件往来</h3><article v-for="mail in data.history||[]" :key="mail.id"><p><RouterLink :to="'/inbox/replies/'+mail.id">#{{mail.id}} {{mail.subject}}</RouterLink> · {{mail.received_at}} UTC · {{mail.status}}</p><details><summary>往来正文</summary><pre>{{mail.question||'正文请进入该封详情读取'}}</pre><h4>已保存的回复内容</h4><pre>{{mail.reply_body||'暂无'}}</pre></details></article>
+  <h3>同一联系人与我方邮箱的邮件往来</h3><article v-for="mail in data.history||[]" :key="mail.id"><p><RouterLink :to="'/inbox/replies/'+mail.id">#{{mail.id}} {{mail.subject}}</RouterLink> · {{californiaTime(mail.received_at)}} 加州时间 · {{mail.status}}</p><details><summary>往来正文</summary><pre>{{mail.question||'正文请进入该封详情读取'}}</pre><h4>已保存的回复内容</h4><pre>{{mail.reply_body||'暂无'}}</pre></details></article>
  </article>
 </template>
 <style scoped>pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:65vh;overflow:auto}[id]{scroll-margin-top:90px}summary{cursor:pointer;padding:10px 0}.resource-warning{color:#9b5800}a{overflow-wrap:anywhere}</style>

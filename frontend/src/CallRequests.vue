@@ -2,6 +2,7 @@
 import {computed,ref,watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {endpoint} from './api'
+import {californiaTime} from './time'
 import FormPanel from './FormPanel.vue'
 const props=defineProps<{data:any}>(),router=useRouter()
 const emit=defineEmits<{submit:[path:string,data:FormData]}>()
@@ -57,7 +58,7 @@ function fields(item:any){
   <p v-else>尚未获得可明确关联的房源。请通话时确认地址、房号、面积及报价后补录。</p>
   <h3>待沟通事项</h3><pre>{{item.talking_points}}</pre>
   <details><summary>查看对方电话请求原文</summary><pre>{{item.request_text}}</pre></details>
-  <p v-if="item.reply_id"><RouterLink :to="item.source_href">打开来源邮件、附件及租赁进度 #{{item.reply_id}}</RouterLink><br>{{item.source_subject}} · {{item.source_received_at}} UTC</p>
+  <p v-if="item.reply_id"><RouterLink :to="item.source_href">打开来源邮件、附件及租赁进度 #{{item.reply_id}}</RouterLink><br>{{item.source_subject}} · {{californiaTime(item.source_received_at)}} 加州时间</p>
   <details><summary>分配业务员 / 补全资料 / 记录通话结果</summary><p class="call-hint">补充资料保存在本条电话事项中；姓名和公司留空时继续使用关联资料。人工补充房源单独保留，不覆盖邮件或附件原始信息。</p><FormPanel :key="item.id+':'+item.updated_at+':'+JSON.stringify(item.manual_details)" :fields="fields(item)" submit="保存资料与跟进情况" @submit="emit('submit','/call-requests/'+item.id,$event)"/></details>
  </article>
 </template>

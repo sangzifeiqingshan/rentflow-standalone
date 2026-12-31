@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {computed} from 'vue'
 import DataTable from './DataTable.vue'
+import {californiaTime} from './time'
 const props=defineProps<{data:any}>()
 defineEmits<{action:[path:string,values:Record<string,any>,confirm:string]}>()
 const o=computed(()=>props.data.overview||{})
@@ -19,7 +20,7 @@ const recentColumns=[{key:'contact_name',label:'联系人'},{key:'subject',label
     <div class="switches"><el-button :disabled="data.busy" @click="$emit('action','/scheduled-inquiries/toggle',{enabled:data.scheduled_enabled?'0':'1'},'确认更改定时发送开关？开启后后台可能创建发送任务。')">{{data.scheduled_enabled?'暂停':'开启'}}定时发送</el-button><el-button @click="$emit('action','/auto-reply/toggle',{enabled:data.auto_reply_enabled?'0':'1'},'确认更改自动回复开关？')">{{data.auto_reply_enabled?'暂停':'开启'}}自动回复</el-button></div>
    </div>
    <div class="clock-line"><span><b>加州</b> {{o.california_now}}</span><span><b>北京时间</b> {{o.china_now}}</span><span>{{o.within_hours?'当前处于工作时段':'下次工作时段：'+o.next_window}}</span></div>
-   <div class="runtime-notes"><span>固定加州周一至周五 08:00–18:00，自动处理夏令时</span><RouterLink to="/rental-ops">调度心跳：{{o.heartbeat_fresh?'近期有记录':'未观察到近期记录'}}{{o.heartbeat_at?' · '+o.heartbeat_at+' UTC':''}}</RouterLink><span>最近收信：{{o.latest_received_at?o.latest_received_at+' UTC':'暂无记录'}}</span></div>
+   <div class="runtime-notes"><span>固定加州周一至周五 08:00–18:00，自动处理夏令时</span><RouterLink to="/rental-ops">调度心跳：{{o.heartbeat_fresh?'近期有记录':'未观察到近期记录'}}{{o.heartbeat_at?' · '+o.heartbeat_at+' UTC':''}}</RouterLink><span>最近收信：{{o.latest_received_at?californiaTime(o.latest_received_at)+' 加州时间':'暂无记录'}}</span></div>
    <p v-if="!o.heartbeat_fresh" class="notice">开关表示已启用的配置；近期未观察到调度心跳，请查看运行状态确认后台是否正常执行。</p>
    <p v-if="data.launch_campaign?.pause_reason" class="notice danger">活动暂停原因：{{data.launch_campaign.pause_reason}} · <RouterLink to="/operation-logs?category=system">查看暂停日志 →</RouterLink></p>
   </section>
