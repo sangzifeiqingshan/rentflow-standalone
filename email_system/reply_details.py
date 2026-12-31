@@ -100,4 +100,6 @@ def detail_page(app,reply_id):
         audit=json.loads(saved['evidence_json'] or '{}')
         detail['history_memory']=audit.get('history_memory') if isinstance(audit,dict) else None
     except (ValueError,TypeError):detail['history_memory']=None
+    from .reply_pipeline import last_report
+    detail['reply_pipeline']=last_report(db,detail['account_id'],detail['message_id'])
     return detail

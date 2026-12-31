@@ -58,7 +58,7 @@ def save_projection(db, conversation_key, message_key, property_id, version, sta
 
 
 def run_turn(app, db, conversation_key, message_key, property_id, content, history, inbound_id=None):
-    row = db.execute('SELECT version,result_json FROM rentflow_turns WHERE conversation_key=? AND message_key=?',
+    row = db.execute('SELECT version,state_json,result_json FROM rentflow_turns WHERE conversation_key=? AND message_key=?',
                      (conversation_key, str(message_key))).fetchone()
     if row:
         owned=db.execute("SELECT 1 FROM rental_application_cases WHERE (root_key=? OR conversation_key=?) AND last_message_key=? AND (status='application_in_progress' OR outcome IN ('leased','lost'))",(conversation_key,conversation_key,str(message_key))).fetchone()
@@ -72,7 +72,10 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
             newer=db.execute('SELECT 1 FROM rentflow_turns WHERE conversation_key=? AND version>?',(conversation_key,row['version'])).fetchone()
             if newer:return {**result,'action':'none','reply':'','application_documents':[],'reason':'已有新来信与处理结果，取消此邮件的旧拟回复'}
             from .rental_fulfillment import refresh_cached_application
-            return refresh_cached_application(db,conversation_key,message_key,result,content,inbound_id)
+            result=refresh_cached_application(db,conversation_key,message_key,result,content,inbound_id)
+            if app.config.get('REPLY_PIPELINE_ENABLED'):
+                return _pipeline_cached(app,db,conversation_key,message_key,result,content,history,inbound_id)
+            return result
         return result
     from .rental_dialogue import process_turn, DIALOGUE_EXTENSION, SWITCH, REFERENCE, case_key
     controlled = db.execute("SELECT * FROM rental_application_cases WHERE (root_key=? OR conversation_key=?) AND (status='application_in_progress' OR outcome IN ('leased','lost'))",(conversation_key,conversation_key)).fetchall()
@@ -119,15 +122,16 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
     # treated as delivered history for bare-answer targeting.
     actual_history = history[-24:]
     delivered_assistant = [item for item in actual_history
-                           if item.get('speaker') == 'assistant' and item.get('delivered', True)]
+                           if item.get('speaker') == 'assistant' and (item.get('delivered') is True if app.config.get('REPLY_PIPELINE_ENABLED') else item.get('delivered',True))]
     prior_assistant = [{'text': str(item.get('text', ''))[:4000],
-                        'delivered': bool(item.get('delivered', True))}
+                        'delivered': item.get('delivered') is True if app.config.get('REPLY_PIPELINE_ENABLED') else bool(item.get('delivered',True))}
                        for item in actual_history if item.get('speaker') == 'assistant'][-6:]
     from .mail_content import current_business_text
     sources = {'current': current_business_text(content[:50000])}
     for index, item in enumerate(actual_history):
         if item.get('speaker') == 'customer':
-            sources[f'history_{index}'] = str(item.get('text', ''))[:12000]
+            value=str(item.get('text', ''))[:12000]
+            sources[f'history_{index}'] = current_business_text(value) if app.config.get('REPLY_PIPELINE_ENABLED') else value
     from .reply_attachments import attachment_context
     documents = attachment_context(db, inbound_id)
     if documents:
@@ -148,6 +152,8 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
             state['last_question_targets']=[{'office_id':office_id,'field':f} for f in json.loads(returned['payload_json'])['fields']]
             saved_draft=last_question
     question_confirmed = bool(last_question and last_question == saved_draft)
+    pipeline_sent_targets=list(state.get('last_question_targets',[])) if question_confirmed else []
+    pipeline_sent_ask_ids=list(state.get('_pipeline_asked_ids',[])) if question_confirmed else []
     if not question_confirmed:
         state['last_asked_fields'] = []
         state['last_negotiation_fields'] = []
@@ -168,12 +174,28 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
     if state.get('office_contexts'):
         messages.append({'role':'system','content':'Existing office references: '+json.dumps(
             {k:v['reference'] for k,v in state['office_contexts'].items()},ensure_ascii=False)})
-    raw = {'intent':'business','updates':[],'questions':[]} if direct_action else client.complete(messages)
+    understanding=None
+    if app.config.get('REPLY_PIPELINE_ENABLED'):
+        from .reply_pipeline import understand
+        from .pipeline_semantics import control_understanding
+        if direct_action:
+            raw={'intent':'business','updates':[],'questions':[]}
+            understanding=control_understanding(sources['current'],direct_action)
+        else:
+            raw,understanding=understand(client,messages,state,sources,actual_history)
+    else:
+        raw = {'intent':'business','updates':[],'questions':[]} if direct_action else client.complete(messages)
     protected={r['conversation_key'].split('#office:',1)[1] if '#office:' in r['conversation_key'] else 'base' for r in controlled}
     protected|={k.split('#office:',1)[1] if '#office:' in k else 'base' for k in office_stops}
     state, office_results, output = process_turn(state,raw,sources,str(message_key),property_id,last_question,
                                                 question_confirmed,protected,
                                                 preferences=scoped_preferences)
+    if understanding is not None:
+        from .pipeline_semantics import apply_certainty
+        state,office_results,output=apply_certainty(state,office_results,output,understanding,str(message_key),actual_history)
+    if understanding is not None:
+        state['_pipeline_sent_targets']=pipeline_sent_targets
+        state['_pipeline_sent_ask_ids']=pipeline_sent_ask_ids
     application_documents=[]
     if not output.get('scope_ambiguous') and not output.get('stop_contact') and not direct_action:
         output['reply'],memory_answers_used=reply_memory.answer_notes(memory,state,content,output.get('reply',''))
@@ -215,6 +237,10 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
         'qa_retrieved':[r['id'] for r in memory['answers']],'qa_used':memory_answers_used,
         'historic_outgoing_answers_reused':0}
     if application_documents:result['application_documents']=application_documents
+    if understanding is not None:
+        result['_pipeline_requirements']=[note] if application_documents and note else []
+        result['_pipeline_understanding']=understanding
+        result['_pipeline_scope_ambiguous']=bool(output.get('scope_ambiguous'))
     if application_documents or result['requirements'].get('automation',{}).get('application_proposed'):
         from .rental_fulfillment import configuration_hash
         result['application_configuration_hash']=configuration_hash(db)
@@ -230,6 +256,8 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
                             (conversation_key, str(message_key))).fetchone()
         if cached:
             db.commit()
+            if app.config.get('REPLY_PIPELINE_ENABLED'):
+                return _pipeline_cached(app,db,conversation_key,message_key,json.loads(cached['result_json']),content,history,inbound_id)
             return json.loads(cached['result_json'])
         current = db.execute('SELECT MAX(version) AS version FROM rentflow_turns WHERE conversation_key=?',
                              (conversation_key,)).fetchone()['version'] or 0
@@ -300,7 +328,37 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
             for item in reversed(state.get('history',[])):
                 if item.get('speaker')=='assistant':
                     item['text']=signed;break
+    if understanding is not None:
+        from .reply_pipeline import finalize
+        requirements=[*result.get('_pipeline_requirements',[]),
+            *[report['question'] for report in result.get('material_reports',[]) if report.get('question')]]
+        return finalize(app,db,client,conversation_key,message_key,memory_account,memory_contact,
+            state,result,understanding,sources['current'],extra_requirements=requirements)
     return result
+
+
+def _pipeline_cached(app,db,root,message_key,result,content,history,inbound_id):
+    from .reply_pipeline import resume_cached
+    from .mail_content import current_business_text
+    account,recipient,_thread=_identity(db,root,message_key)
+    latest=db.execute('SELECT state_json FROM rentflow_turns WHERE conversation_key=? ORDER BY version DESC LIMIT 1',(root,)).fetchone()
+    state=json.loads(latest['state_json']) if latest else {}
+    for case in db.execute('SELECT * FROM rental_application_cases WHERE root_key=? OR conversation_key=?',(root,root)):
+        oid=case['conversation_key'].split('#office:',1)[1] if '#office:' in case['conversation_key'] else 'base'
+        state.setdefault('office_contexts',{})[oid]={'reference':case['office_reference'],
+            'property_id':case['property_id'],'state':json.loads(case['state_json']),'decision':json.loads(case['plan_json'])}
+    sources={'current':current_business_text(content[:50000])}
+    for i,item in enumerate(history[-24:]):
+        if item.get('speaker')=='customer':sources['history_'+str(i)]=current_business_text(str(item.get('text',''))[:12000])
+    from .reply_attachments import attachment_context
+    docs=attachment_context(db,inbound_id)
+    for i,source in enumerate(docs.get('sources',[])[:10]):sources['attachment_'+str(i)]=source['text'][:24000]
+    resources=db.execute("SELECT r.result_json FROM reply_resources r JOIN auto_reply_messages m ON m.id=r.reply_id WHERE m.account_id=? AND m.message_id=? AND r.status IN ('done','partial')",(account,str(message_key))).fetchone()
+    if resources:
+        for i,source in enumerate(json.loads(resources['result_json']).get('sources',[])[:8]):sources['link_'+str(i)]=source['text'][:24000]
+    client=OpenAICompatibleClient(app.config['LLM_BASE_URL'],app.config['LLM_API_KEY'],app.config['LLM_MODEL'],
+        timeout=app.config['LLM_TIMEOUT'],connect_retries=app.config['LLM_RETRIES'])
+    return resume_cached(app,db,client,root,message_key,account,recipient,state,result,sources['current'],sources,history)
 
 
 def delivered(db, account_id, thread_key, *, message_key=None, job_id=None):

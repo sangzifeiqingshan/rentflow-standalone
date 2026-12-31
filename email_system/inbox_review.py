@@ -65,6 +65,7 @@ def classify(row):
     elif status=='processing':processing='系统处理中 · 尚未确认回复成功'
     elif status=='retrying':processing='等待加州工作时段'if'加州'in error else'等待自动重试'
     elif status=='failed':processing='自动处理失败 · 查看原因'
+    elif status=='handoff' and '审核' in error:processing='回复审核未通过 · 已阻止发送，待异常核对'
     elif status=='replied':processing='已自动回复 · 服务器已接收'
     elif status=='forwarded':processing='已进入自动协商流程'
     elif status=='ignored':processing='本轮未自动回复 · 查看原因'

@@ -286,14 +286,16 @@ def _rentflow_reply(app, db, account_id, thread_key, message_id, question):
         (account_id, thread_key),
     ).fetchone()
     prior = db.execute(
-        """SELECT question,reply_body,status FROM auto_reply_messages WHERE account_id=? AND thread_key=?
+        """SELECT question,reply_body,status,message_id,received_at FROM auto_reply_messages WHERE account_id=? AND thread_key=?
            AND status IN ('replied','uncertain') ORDER BY id DESC LIMIT 20""", (account_id, thread_key),
     ).fetchall()
     history = [{"speaker": "assistant", "text": (original["body"] or original["subject"])[:12000], "delivered": True}] if original else []
     for turn in reversed(prior):
         # Unknown delivery stays traceable as context but is never marked delivered.
         delivered = turn["status"] == "replied"
-        history.append({"speaker": "customer", "text": turn["question"], "delivered": True})
+        customer={"speaker": "customer", "text": turn["question"], "delivered": True}
+        if app.config.get('REPLY_PIPELINE_ENABLED'):customer.update(source_message_key=turn['message_id'],received_at=turn['received_at'])
+        history.append(customer)
         if turn["reply_body"]:
             from .rental_location_policy import render_location_policy
             history.append({"speaker": "assistant", "text": render_location_policy(turn["reply_body"]), "delivered": delivered})
@@ -704,6 +706,7 @@ def _handle_message(app, account, raw, message_id):
                     "is_html": 0,
                     "outbound_id": outbound,
                     "auto_submitted": True,
+                    "_reply_pipeline_audit_id": decision.get('reply_pipeline',{}).get('audit_id'),
                     "reply_to_id": message_id if MESSAGE_ID_PATTERN.fullmatch(message_id) else "",
                     "references_header": " ".join(dict.fromkeys(
                         MESSAGE_ID_PATTERN.findall(f"{key} {parent} {wire_references} {message_id}")

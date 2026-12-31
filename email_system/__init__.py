@@ -139,6 +139,7 @@ def create_app(test_config=None):
         LLM_RETRIES=int(os.getenv("LLM_RETRIES", "5")),
         LLM_MAX_CANDIDATES=int(os.getenv("LLM_MAX_CANDIDATES", "100")),
         LLM_GENERATE_BODY=os.getenv("LLM_GENERATE_BODY", "true").lower() in ("1", "true", "yes", "on"),
+        REPLY_PIPELINE_ENABLED=os.getenv('REPLY_PIPELINE_ENABLED','true').lower() in ('1','true','yes','on'),
         QUEUE_BACKEND=os.getenv("QUEUE_BACKEND", "thread"),
         REDIS_URL=os.getenv("REDIS_URL", "redis://redis:6379/0"),
         AUTO_REPLY_ENABLED=os.getenv("AUTO_REPLY_ENABLED", "false").lower() in ("1", "true", "yes", "on"),
@@ -169,6 +170,8 @@ def create_app(test_config=None):
         if app.config.get("TESTING") and "LLM_ENABLED" not in test_config:
             app.config["LLM_ENABLED"] = False
             app.config["LLM_GENERATE_BODY"] = False
+        if app.config.get('TESTING') and 'REPLY_PIPELINE_ENABLED' not in test_config:
+            app.config['REPLY_PIPELINE_ENABLED']=False
         if app.config.get("TESTING") and "FEISHU_WEBHOOK_URL" not in test_config:
             app.config["FEISHU_WEBHOOK_URL"] = ""
 

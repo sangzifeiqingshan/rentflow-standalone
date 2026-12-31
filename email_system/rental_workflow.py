@@ -179,6 +179,8 @@ def guard_task(db,job):
         switch=db.execute("SELECT value FROM settings WHERE key='auto_reply_enabled'").fetchone()
         if not (switch['value']=='1' if switch else current_runtime.config.get('AUTO_REPLY_ENABLED')):raise SuppressedRentalContact('自动沟通已暂停，不发送申请信息')
         case=db.execute('SELECT * FROM rental_application_cases WHERE id=?',(row['case_id'],)).fetchone()
+        if case and current_runtime.config.get('REPLY_PIPELINE_ENABLED') and json.loads(case['state_json']).get('pipeline_application_allowed') is False:
+            raise SuppressedRentalContact('当前回复决策尚未允许申请推进，保留资料等待条件澄清')
         current=(document_payload(db,case) if row['kind']=='auto_documents' else application_payload(db,case)) if case else None;previous=json.loads(row['payload_json'])
         if not current or current['profile_hash']!=previous['profile_hash'] or current['source_message_key']!=previous['source_message_key']:
             raise SuppressedRentalContact('申请条件或资料已更新，取消旧申请信息任务')

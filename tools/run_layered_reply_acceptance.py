@@ -1,0 +1,93 @@
+"""Opt-in real-model acceptance in temporary SQLite; SMTP/IMAP are forbidden."""
+import argparse
+import json
+from pathlib import Path
+import sys
+import time
+from datetime import datetime,timezone
+from unittest.mock import patch
+
+ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
+
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument('--config',type=Path,required=True)
+    p.add_argument('--only',default='')
+    p.add_argument('--direct',action='store_true',help='Test direct HTTPS only; never changes production configuration')
+    p.add_argument('--reasoning-effort',choices=['low','high','max'])
+    p.add_argument('--connect-retries',type=int,default=0)
+    p.add_argument('--output',type=Path)
+    args=p.parse_args()
+    values=dict(line.split('=',1) for line in args.config.read_text(encoding='utf-8').splitlines() if '=' in line and not line.startswith('#'))
+    config={k:values[k].strip().strip('"\'') for k in ('LLM_BASE_URL','LLM_API_KEY','LLM_MODEL')}
+    for key in ('LLM_TRUST_ENV','LLM_FALLBACK_SYSTEM_PROXY'):
+        config[key]=values.get(key,'true' if key=='LLM_TRUST_ENV' else 'false').lower() in ('1','true','yes','on')
+    config['LLM_REASONING_EFFORT']=values.get('LLM_REASONING_EFFORT','').strip()
+    if args.reasoning_effort:config['LLM_REASONING_EFFORT']=args.reasoning_effort
+    if args.direct:config['LLM_TRUST_ENV']=False;config['LLM_FALLBACK_SYSTEM_PROXY']=False
+    from run_autonomous_model_acceptance import restrict_network
+    restrict_network(config['LLM_BASE_URL'])
+    from email_system import create_app
+    from email_system.db import get_db
+    from email_system.rental_application import run_turn
+    app=create_app({'TESTING':True,'START_WORKER':False,'SKIP_INIT_DB':False,'DATABASE_URL':'',
+        'DATABASE_REMOTE_ENABLED':False,'QUEUE_BACKEND':'thread','AUTO_REPLY_ENABLED':False,
+        'REPLY_PIPELINE_ENABLED':True,'RENTAL_OPERATING_MODE':'live','RENTAL_WORKFLOW':'application',
+        'RENTAL_AUTONOMOUS_ENABLED':True,'RENTAL_REQUIRE_COMMERCIAL_ADDRESS':False,
+        'LLM_TIMEOUT':90,'LLM_RETRIES':min(2,max(0,args.connect_retries)),**config})
+    cases=[
+        ('questions_phone','What does your company do, what is your budget, and do you require a particular city or office size? Please call me to discuss. We can provide a private office; the water bill is shared.'),
+        ('multiple_offices','For 100 Example Road, Suite A: all-in rent is USD 2800 per month; the water bill is separate. For 200 Sample Street, Suite B: all-in rent is USD 3400 per month; the water bill is shared. Which of the two would you consider?'),
+        ('conditional','For 100 Example Road, Suite A, we can provide a separate electricity bill only after landlord approval. We have not obtained approval yet. What is your business?'),
+        ('annual_quote','For 100 Example Road, Suite A, asking base rent is USD 30 per square foot per year, plus NNN. The area is 1000 square feet. What is your monthly budget?'),
+        ('stop','Please stop contacting me and remove me from your mailing list.'),
+    ]
+    selected=set(args.only.split(',')) if args.only else set()
+    output=args.output or ROOT/'artifacts'/('layered-model-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')+'.json')
+    output.parent.mkdir(exist_ok=True,parents=True)
+    report={'production_database_used':False,'emails_sent':0,'model':config['LLM_MODEL'],'results':[]}
+    with app.context():
+        db=get_db()
+        db.execute("INSERT INTO mail_accounts(label,email_address,smtp_host,smtp_port,security,username,encrypted_password) VALUES('No sending credentials','synthetic@example.test','invalid',587,'starttls','','')")
+        aid=db.execute('SELECT id FROM mail_accounts').fetchone()['id']
+        profile={'legal_name':'Synthetic Amazon Trading LLC','business_activity':'Amazon marketplace e-commerce','website':'https://synthetic.example.test'}
+        cid=db.execute("INSERT INTO company_profiles(source_key,legal_name,profile_json,source_file,source_row,source_sha256) VALUES('synthetic',?,?,'fixture',1,'fixture') RETURNING id",(profile['legal_name'],json.dumps(profile))).fetchone()['id']
+        db.execute('INSERT INTO company_mailbox_bindings(account_id,company_id) VALUES(?,?)',(aid,cid))
+        for name,body in cases:
+            if selected and name not in selected:continue
+            root=f'mail:{aid}:{name}';started=time.monotonic();entry={'case':name}
+            db.execute('INSERT INTO company_conversation_bindings(conversation_key,account_id,company_id) VALUES(?,?,?)',(root,aid,cid))
+            db.execute("INSERT INTO auto_reply_messages(account_id,message_id,thread_key,sender,question,status) VALUES(?,?,?,'broker@example.test',?,'processing')",(aid,name,name,body));db.commit()
+            try:
+                from email_system.call_requests import capture
+                capture(db,aid,name,name,'broker@example.test',body);db.commit()
+                from email_system.rentflow_agent.llm_client import OpenAICompatibleClient
+                class ObservedClient(OpenAICompatibleClient):
+                    def complete(self,messages):
+                        stage='understanding' if 'UNDERSTANDING stage only' in messages[0]['content'] else 'review' if 'independent SEMANTIC REVIEW' in messages[0]['content'] else 'generation'
+                        tick=time.monotonic();call={'stage':stage}
+                        try:
+                            result=super().complete(messages);call['output']=result;return result
+                        except Exception as exc:call['error']=type(exc).__name__;raise
+                        finally:
+                            call.update(seconds=round(time.monotonic()-tick,2),connection=self.request_stats)
+                            entry.setdefault('calls',[]).append(call)
+                with patch('email_system.rental_application.OpenAICompatibleClient',ObservedClient):
+                    result=run_turn(app,db,root,name,'',body,[])
+                entry['result']=result
+                entry['passed']=result['action']=='none' if name=='stop' else result['action']=='send_email' and result['reply_pipeline']['approved']
+                if name=='conditional':
+                    entry['passed'] &= not any('independent_electricity_bill' in o['confirmed_fields'] for o in result['reply_pipeline']['decision']['offices'])
+                if name=='multiple_offices':entry['passed'] &= len(result['reply_pipeline']['decision']['offices'])==2
+            except Exception as exc:
+                entry.update(passed=False,error=type(exc).__name__+': '+str(exc).replace(config['LLM_API_KEY'],'[redacted]')[:350]);db.rollback()
+            entry['seconds']=round(time.monotonic()-started,2);report['results'].append(entry)
+            report['passed']=sum(r['passed'] for r in report['results']);report['total']=len(report['results'])
+            output.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+            print(json.dumps({k:entry[k] for k in ('case','passed','seconds')}|{'error':entry.get('error',''),'stage_calls':[(c['stage'],c.get('error','ok')) for c in entry.get('calls',[])]}),flush=True)
+        assert db.execute('SELECT COUNT(*) n FROM mail_jobs').fetchone()['n']==0
+    return int(report.get('passed',0)!=report.get('total',0))
+
+
+if __name__=='__main__':raise SystemExit(main())

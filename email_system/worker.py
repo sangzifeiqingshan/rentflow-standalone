@@ -365,6 +365,8 @@ def process_one(app):
                 job=dict(job,body=strip_human_handoff_promises(job['body']))
             from .rental_location_policy import render_location_policy
             job=dict(job,body=render_location_policy(job['body']))
+            from .reply_pipeline import finalize_job
+            job=finalize_job(app,database,job)
             # 在 SMTP 提交前先持久化 Message-ID；若进程在提交后崩溃，
             # 运维可据此核对投递结果，且超时任务不会被误判为可安全重发。
             from .contact_timezone import fixed_california_hours

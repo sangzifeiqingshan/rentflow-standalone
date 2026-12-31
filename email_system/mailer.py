@@ -256,6 +256,8 @@ def _staged_send_message(client, message, from_addr, to_addrs, before_data=None)
 
 
 def send_job(account, job):
+    from .reply_pipeline import wire_guard
+    guard=wire_guard(account,dict(job))
     from .local_simulation import capture
     if capture(account,job):return
     """连接 SMTP 并发送一封邮件任务。"""
@@ -292,6 +294,12 @@ def send_job(account, job):
     stage = "准备提交"
     staged = isinstance(client, smtplib.SMTP)
     before_data = job["_before_data"] if hasattr(job, "keys") and "_before_data" in job.keys() else None
+    if guard:
+        original_before_data=before_data
+        def checked_before_data():
+            guard()
+            if original_before_data:original_before_data()
+        before_data=checked_before_data
     try:
         stage = "提交邮件"
         if staged:
@@ -299,6 +307,7 @@ def send_job(account, job):
                 client, message, account["email_address"], envelope_recipients, before_data
             )
         else:
+            if guard and before_data:before_data()
             refusals = client.send_message(
                 message,
                 from_addr=account["email_address"],
