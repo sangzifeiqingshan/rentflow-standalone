@@ -792,6 +792,9 @@ def _handle_message(app, account, raw, message_id):
             *args,
         ),
     )
+    from .reply_memory import safe_remember_reply
+    remembered=db.execute('SELECT id FROM auto_reply_messages WHERE account_id=? AND message_id=?',args).fetchone()
+    if remembered: safe_remember_reply(app,db,remembered['id'])
     if status != "retrying":
         next_state = "handoff"
         if success or status == "failed" or (no_reply and status == "ignored"):

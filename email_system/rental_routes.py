@@ -11,6 +11,49 @@ from .rental_contacts import save_contact,list_contacts,approve_candidate,suppre
 from .rental_workflow import workboard,update_case,export_cases,stamp
 
 
+@router.get('/reply-memory')
+@http_endpoint
+@login_required
+def reply_memory_page():
+    from .reply_memory import page
+    try:
+        data=page(current_runtime,get_db(),env=request.args.get('environment') or None,
+            company=request.args.get('company',''),contact=request.args.get('contact',''),
+            property_ref=request.args.get('property_ref',''),status=request.args.get('status','all'),
+            query=request.args.get('q',''),page=request.args.get('page',1,type=int))
+    except ValueError as exc:return jsonify(error=str(exc)),400
+    return render_page('reply_memory.html',**data)
+
+
+@router.post('/reply-memory/sync')
+@http_endpoint
+@login_required
+def reply_memory_sync():
+    from .reply_memory import backfill
+    db=get_db()
+    try:
+        result=backfill(current_runtime,db)
+        db.commit()
+    except ValueError as exc:
+        db.rollback();return jsonify(error=str(exc)),400
+    return redirect('/reply-memory',code=303)
+
+
+@router.post('/reply-memory/{ident:int}/exclude')
+@http_endpoint
+@login_required
+def reply_memory_exclude(ident):
+    from .reply_memory import store,environment
+    db=get_db()
+    with store(current_runtime,db) as mem:
+        row=mem.execute('SELECT id FROM reply_memory_records WHERE id=? AND environment=?',(ident,environment(current_runtime))).fetchone()
+        if not row:return jsonify(error='记录不存在'),404
+        mem.execute('INSERT INTO reply_memory_exclusions(record_id,reason) VALUES(?,?) ON CONFLICT(record_id) DO UPDATE SET reason=excluded.reason',
+            (ident,'管理员标记不可复用'))
+    db.commit()
+    return redirect('/reply-memory',code=303)
+
+
 @router.get('/inbox/replies/{ident:int}')
 @http_endpoint
 @login_required

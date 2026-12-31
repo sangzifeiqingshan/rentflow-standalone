@@ -952,6 +952,8 @@ from .reply_resources import SCHEMA as REPLY_RESOURCE_SCHEMA
 SCHEMA += REPLY_RESOURCE_SCHEMA
 from .bounces import SCHEMA as BOUNCE_SCHEMA
 SCHEMA += BOUNCE_SCHEMA
+from .reply_memory import SCHEMA as REPLY_MEMORY_SCHEMA
+SCHEMA += REPLY_MEMORY_SCHEMA
 
 
 def _primary_key_columns(database, table, postgres):

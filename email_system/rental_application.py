@@ -154,6 +154,10 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
         state['last_question_targets'] = []
     from .rental_preferences import reply_preferences
     scoped_preferences=reply_preferences(db,conversation_key,pin=True)
+    from . import reply_memory
+    memory_account,memory_contact,_memory_thread=_identity(db,conversation_key,message_key)
+    memory=reply_memory.prepare(app,db,conversation_key,memory_account,memory_contact,state,content,scoped_preferences)
+    state=reply_memory.restore(state,memory,content)
     db.commit()
     client = OpenAICompatibleClient(app.config['LLM_BASE_URL'], app.config['LLM_API_KEY'],
         app.config['LLM_MODEL'], timeout=app.config['LLM_TIMEOUT'], connect_retries=app.config['LLM_RETRIES'])
@@ -171,6 +175,9 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
                                                 question_confirmed,protected,
                                                 preferences=scoped_preferences)
     application_documents=[]
+    if not output.get('scope_ambiguous') and not output.get('stop_contact') and not direct_action:
+        output['reply'],memory_answers_used=reply_memory.answer_notes(memory,state,content,output.get('reply',''))
+    else: memory_answers_used=[]
     from .rental_autonomy import enabled as autonomous
     if autonomous() and len(office_results)==1 and output['reply']:
         from .rental_fulfillment import package,package_note,prepare_forms
@@ -201,6 +208,10 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
               'human_control': bool(output.get('human_control')),
               'application_status': decision['status'], 'reason': '；'.join(decision['review_reasons']),
               'requirements': decision, 'workflow_version': VERSION}
+    result['history_memory']={'environment':memory['environment'],'company_id':memory['scope']['company_id'],
+        'contact':memory_contact,'references':[r['id'] for r in memory['facts']],
+        'qa_retrieved':[r['id'] for r in memory['answers']],'qa_used':memory_answers_used,
+        'historic_outgoing_answers_reused':0}
     if application_documents:result['application_documents']=application_documents
     if application_documents or result['requirements'].get('automation',{}).get('application_proposed'):
         from .rental_fulfillment import configuration_hash
@@ -227,6 +238,8 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
         if ((latest_source['state_json'] if latest_source else None) != source_state
                 or case_revisions() != source_cases or configuration_hash(db) != source_configuration):
             raise RuntimeError('案件进度或申请配置已更新，系统将按原消息重新读取后继续')
+        if not reply_memory.validate_context(app,db,memory):
+            raise RuntimeError('公司或联系人资料已更新，按原消息重新检索回复记忆')
         latest_control={r['conversation_key'] for r in db.execute("SELECT conversation_key FROM rental_application_cases WHERE (root_key=? OR conversation_key=?) AND (status='application_in_progress' OR outcome IN ('leased','lost'))",(conversation_key,conversation_key))}
         if latest_control!={r['conversation_key'] for r in controlled}:
             raise RuntimeError('人工处理状态已更新，请按原消息重新处理')
@@ -245,6 +258,7 @@ def run_turn(app, db, conversation_key, message_key, property_id, content, histo
             if output.get('human_control'):
                 db.execute("UPDATE rental_application_cases SET handoff_delivery='not_required' WHERE conversation_key=?",(key,))
         record_turn(app,db,conversation_key,str(message_key),state,output,inbound_id=inbound_id)
+        reply_memory.remember_turn(app,db,conversation_key)
         if autonomous() and inbound_id:
             from .rental_materials import process as process_materials
             cases=db.execute('SELECT * FROM rental_application_cases WHERE root_key=? OR conversation_key=?',(conversation_key,conversation_key)).fetchall()

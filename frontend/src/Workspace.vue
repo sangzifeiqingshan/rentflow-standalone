@@ -20,6 +20,7 @@ import OverviewDetail from './OverviewDetail.vue'
 import DashboardOverview from './DashboardOverview.vue'
 import OperationLogs from './OperationLogs.vue'
 import CompanyKnowledge from './CompanyKnowledge.vue'
+import ReplyMemory from './ReplyMemory.vue'
 import ReplyDetail from './ReplyDetail.vue'
 import CallRequests from './CallRequests.vue'
 import {Refresh,Download,ArrowLeft,View,Search,ChatLineSquare,CircleCheck,Timer} from '@element-plus/icons-vue'
@@ -67,7 +68,7 @@ const factDialog=ref(false),factCategory=ref<'questions'|'materials'|'informatio
 const factSections=[{key:'questions',label:'问题'},{key:'materials',label:'所需资料'},{key:'information',label:'可用信息'}] as const
 const factTitle=computed(()=>factSections.find(s=>s.key===factCategory.value)?.label||'')
 function openFacts(key:typeof factCategory.value){factCategory.value=key;factDialog.value=true}
-const title=computed(()=>page.value==='overview_detail'?(d.value.label||'概览明细'):({dashboard:'概览',reply_detail:'邮件详情与联系人进度',call_requests:'电话跟进',company_knowledge:'公司资料库',operation_logs:'运行日志',login:'登录',setup:'初始化管理员',accounts:'发件邮箱',account_form:'邮箱配置',account_import:'批量导入邮箱',account_draft:'待配置邮箱',quick_send:'批量联系',jobs:'投递记录',auto_reply_logs:'投递记录',knowledge:'房源资料',reply_knowledge:'内部参考',backups:'运行与备份',inbox:'邮件原文',follow_up:'收件箱',follow_up_detail:'联系人进度与往来',reply_history:'邮件往来详情',landlord_knowledge:d.value.is_test?'测试中心':'联系人与档案',rental_contacts:'联系人与档案',rental_work:'自动租赁工作台',rental_trial:'测试中心',rental_ops:'运行与备份',rental_simulation:'测试中心',rental_lab:'测试中心',rental_applications:'自动租赁工作台'}[page.value]||'MailPilot'))
+const title=computed(()=>page.value==='overview_detail'?(d.value.label||'概览明细'):({dashboard:'概览',reply_detail:'邮件详情与联系人进度',call_requests:'电话跟进',reply_memory:'历史回复知识库',company_knowledge:'公司资料库',operation_logs:'运行日志',login:'登录',setup:'初始化管理员',accounts:'发件邮箱',account_form:'邮箱配置',account_import:'批量导入邮箱',account_draft:'待配置邮箱',quick_send:'批量联系',jobs:'投递记录',auto_reply_logs:'投递记录',knowledge:'房源资料',reply_knowledge:'内部参考',backups:'运行与备份',inbox:'邮件原文',follow_up:'收件箱',follow_up_detail:'联系人进度与往来',reply_history:'邮件往来详情',landlord_knowledge:d.value.is_test?'测试中心':'联系人与档案',rental_contacts:'联系人与档案',rental_work:'自动租赁工作台',rental_trial:'测试中心',rental_ops:'运行与备份',rental_simulation:'测试中心',rental_lab:'测试中心',rental_applications:'自动租赁工作台'}[page.value]||'MailPilot'))
 const informationLabel=(r:any)=>r.information_state==='yes'?'已获得':r.information_state==='unknown'?'待核对':'未获得'
 const replyPath=(r:any)=>`/inbox/follow-up/${r.account_id}/${encodeURIComponent(r.peer)}`
 const replyTable=computed(()=>(d.value.contacts||[]).map((r:any)=>({...r,_key:replyPath(r),latest_reply:californiaTime(r.latest_reply),questions_count:(r.questions||[]).length,materials_count:(r.materials||[]).length,information_label:informationLabel(r)})))
@@ -98,6 +99,7 @@ onBeforeUnmount(()=>{clearInterval(timer);controller?.abort()})
 <OperationLogs v-if="page==='operation_logs'" :data="d"/>
 <ReplyDetail v-if="page==='reply_detail'" :data="d" @action="action"/>
 <CallRequests v-if="page==='call_requests'" :data="d" @submit="submit"/>
+<ReplyMemory v-if="page==='reply_memory'" :data="d" @action="action"/>
 <CompanyKnowledge v-if="page==='company_knowledge'" :data="d"/>
 <OverviewDetail v-if="page==='overview_detail'" :data="d"/>
 <LandlordKnowledge v-if="page==='landlord_knowledge'" :data="d" @submit="submit" @action="action" @navigate="(path,query)=>router.push({path,query})"/>

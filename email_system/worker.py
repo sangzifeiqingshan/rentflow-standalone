@@ -479,6 +479,8 @@ def process_one(app):
         if uncertain:
             database.execute("UPDATE rental_tasks SET status='uncertain',note='SMTP投递结果待确认，禁止自动重发' WHERE job_id=?",(job['id'],))
         finish_outreach(database, job, sent_successfully, uncertain)
+        from .reply_memory import safe_remember_job
+        safe_remember_job(app,database,job['id'])
         current_status=database.execute('SELECT status FROM mail_jobs WHERE id=?',(job['id'],)).fetchone()['status']
         from .launch_campaign import observe
         observe(database,job,delivery_error)
