@@ -99,6 +99,8 @@ def enqueue_scheduled_inquiries(app, now=None):
             recipients[email] = (record, address_key, estimate)
 
         targets = list(recipients)
+        from .rental_contacts import outreach_block_reason
+        blocked = {email for email in targets if outreach_block_reason(database, email)}
         capped = {row["recipient"] for row in database.execute(
             """SELECT recipient FROM outreach_deliveries WHERE state IN ('reserved','sent','uncertain')
                GROUP BY recipient HAVING COUNT(*)>=?""", (LIMIT,),
@@ -111,7 +113,7 @@ def enqueue_scheduled_inquiries(app, now=None):
                 email = targets[(round_index + offset) % len(targets)]
                 record, address_key, estimate = recipients[email]
                 key = (account["id"], email)
-                if email in capped:
+                if email in capped or email in blocked:
                     continue
                 if key in existing:
                     database.execute(

@@ -518,9 +518,14 @@ def _handle_message(app, account, raw, message_id):
                 from .reply_resources import capture_message
                 reply_row=db.execute('SELECT id FROM auto_reply_messages WHERE account_id=? AND message_id=?',args).fetchone()
                 capture_message(db,reply_row['id'],msg,question)
+                if error == "系统邮箱或自动邮件":
+                    from .bounces import record_bounce
+                    record_bounce(db,reply_row['id'],aid,sender=sender,subject=subject,body=question)
         if registered and valid_sender:
             from .call_requests import capture
             capture(db,aid,message_id,key,sender,question)
+            from .rental_contacts import cancel_cold_outreach_for_recipient
+            cancel_cold_outreach_for_recipient(db,sender,'收件人已回复，取消其他账号的冷外联')
         if not row and not error and thread['state']=='processing' and thread['pending_id']!=message_id:
             pending=db.execute('SELECT id,error_message FROM auto_reply_messages WHERE account_id=? AND message_id=?',(aid,thread['pending_id'])).fetchone()
             authenticated=db.execute('SELECT a.status FROM external_inbound i JOIN inbound_sender_auth a ON a.inbound_id=i.id WHERE i.account_id=? AND i.message_id=?',(aid,message_id)).fetchone()

@@ -1872,8 +1872,8 @@ def quick_send():
     from .rental_requirements import enabled as rental_enabled
     rental_mode=rental_enabled(current_runtime.config)
     if rental_mode:
-        from .rental_contacts import list_contacts,suppression,owner_for
-        all_emails=[c['email'] for c in list_contacts(database) if c['active'] and not c['suppressed']]
+        from .rental_contacts import list_contacts,outreach_block_reason,owner_for
+        all_emails=[c['email'] for c in list_contacts(database) if c['active'] and not c['suppressed'] and not outreach_block_reason(database,c['email'])]
     emails = list(all_emails)
     start_email = all_emails[0] if all_emails else ""
     end_email = all_emails[-1] if all_emails else ""
@@ -1940,6 +1940,8 @@ def quick_send():
                 if not records:
                     raise ValueError("名单已变动，以下邮箱没有匹配房源，请刷新后重新确认：" + email)
                 if rental_mode:
+                    from .rental_contacts import outreach_block_reason
+                    if outreach_block_reason(database, email):continue
                     if database.execute("SELECT 1 FROM mail_jobs WHERE LOWER(recipients)=? AND external_thread_key='' AND status IN ('queued','sending','sent')",(email.lower(),)).fetchone():continue
                     targets.append((email,records[0]))
                 else:targets.extend((email, record) for record in records)

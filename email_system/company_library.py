@@ -196,29 +196,56 @@ def conversational_fields(profile):
     return {key:profile[key] for key in keys if profile.get(key)}
 
 
-def company_answers(preferences, question, style_id='standard'):
+def registration_answer(profile):
+    """Consistent registration disclosure using only the bound company profile."""
+    profile = profile if isinstance(profile, dict) else {}
+    parts = []
+    if profile.get('entity_type'):
+        parts.append(str(profile['entity_type']))
+    if profile.get('registration_state'):
+        parts.append('registered in ' + str(profile['registration_state']))
+    if profile.get('registration_number'):
+        parts.append('registration number ' + str(profile['registration_number']))
+    if profile.get('formed_on'):
+        parts.append('formed on ' + str(profile['formed_on']))
+    if not parts:
+        return ''
+    legal = str(profile.get('legal_name') or '').strip()
+    prefix = ('The tenant company is ' + legal + '. ') if legal else ''
+    return prefix + 'Our registration details on file are: ' + ', '.join(parts) + '.'
+
+
+def company_answers(preferences, question, style_id='standard', *, exclude_topics=()):
     from .rental_business import business_sentence, callback_sentence
-    profile=preferences.get('company_profile') or {}
+    preferences = preferences if isinstance(preferences, dict) else {}
+    profile=preferences.get('company_profile')
+    profile=profile if isinstance(profile, dict) else {}
     if not profile: return []
+    excluded=set(exclude_topics or ())
     answers=[]
     groups=(
-        (r'company.{0,20}name|name.{0,20}company|which company|what company|your company|who are you|identity.{0,30}tenant|legal (?:name|entity)|公司名称|哪家|什么公司',('legal_name',),'The tenant company is'),
-        (r'website|web site|官网|网址',('website',),'Our company website on file is'),
-        (r'(?:company|business|registered|mailing).{0,12}address|公司地址|注册地址',('street','city','state','postal_code'),'Our company address on file is'),
-        (r'\bEIN\b|tax (?:id|number)|税号',('ein',),'Our company EIN is'),
-        (r'registration (?:number|state)|registered in|incorporat|formation|注册|成立',('entity_type','registration_state','registration_number','formed_on'),'Our registration details on file are'),
-        (r'(?:company|business).{0,15}(?:e-?mail)|公司.{0,6}邮箱',('email',),'Our company email is'),
+        ('company_name',r'company.{0,20}name|name.{0,20}company|which company|what company|your company|who are you|identity.{0,30}tenant|legal (?:name|entity)|公司名称|哪家|什么公司',('legal_name',),'The tenant company is'),
+        ('website',r'website|web site|官网|网址',('website',),'Our company website on file is'),
+        ('address',r'(?:company|business|registered|mailing).{0,12}address|公司地址|注册地址',('street','city','state','postal_code'),'Our company address on file is'),
+        ('ein',r'\bEIN\b|tax (?:id|number)|税号',('ein',),'Our company EIN is'),
+        ('registration',r'registration(?:\s+(?:number|state|date|details?|info))?|\bregistered\b|incorporat|formation|\bformed\b|entity type|legal entity|注册|成立|注册号|注册日期',(),''),
+        ('email',r'(?:company|business).{0,15}(?:e-?mail)|公司.{0,6}邮箱',('email',),'Our company email is'),
     )
-    for pattern,keys,label in groups:
-        if re.search(pattern,question,re.I):
-            values=[profile[key] for key in keys if profile.get(key)]
-            if values: answers.append(label+': '+', '.join(values)+'.')
-    if re.search(r'business (?:activity|type)|type of (?:business|company)|main business|what (?:type of )?business|主营业务|经营',question,re.I):
+    for topic, pattern, keys, label in groups:
+        if topic in excluded or not re.search(pattern,question,re.I):
+            continue
+        if topic=='registration':
+            answer=registration_answer(profile)
+            if answer: answers.append(answer)
+            continue
+        values=[profile[key] for key in keys if profile.get(key)]
+        if values: answers.append(label+': '+', '.join(values)+'.')
+    if 'business' not in excluded and re.search(r'business (?:activity|type)|type of (?:business|company)|main business|what (?:type of )?business|主营业务|经营',question,re.I):
         sentence=business_sentence(profile.get('business_activity'),style_id,salt=profile.get('legal_name',''))
         if sentence: answers.append(sentence)
-    if re.search(r'(?:company|business).{0,15}(?:phone|telephone)|contact.{0,20}(?:number|phone)|phone number|telephone number|联系电话|电话',question,re.I):
+    if 'contact_phone' not in excluded and re.search(r'(?:company|business).{0,15}(?:phone|telephone)|contact.{0,20}(?:number|phone)|phone number|telephone number|联系电话|电话',question,re.I):
         answers.append(callback_sentence(style_id,salt='company_answers_phone'))
-    if not answers and re.search(r'company (?:info|details|profile)|公司资料|公司信息',question,re.I):
+    if not answers and not excluded and re.search(r'company (?:info|details|profile)|公司资料|公司信息',question,re.I):
         if profile.get('legal_name'): answers.append('The tenant company is '+profile['legal_name']+'.')
         sentence=business_sentence(profile.get('business_activity'),style_id,salt=profile.get('legal_name',''))
         if sentence: answers.append(sentence)

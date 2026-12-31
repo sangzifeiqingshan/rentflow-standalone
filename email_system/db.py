@@ -950,6 +950,8 @@ from .call_requests import SCHEMA as CALL_REQUEST_SCHEMA
 SCHEMA += CALL_REQUEST_SCHEMA
 from .reply_resources import SCHEMA as REPLY_RESOURCE_SCHEMA
 SCHEMA += REPLY_RESOURCE_SCHEMA
+from .bounces import SCHEMA as BOUNCE_SCHEMA
+SCHEMA += BOUNCE_SCHEMA
 
 
 def _primary_key_columns(database, table, postgres):
@@ -1077,7 +1079,7 @@ def init_db():
     _migrate_cross_send_schema(database, columns_for, _is_postgres(current_runtime))
     for table, fields in {
         "auto_reply_poll_state": ("last_error_at",),
-        "mail_jobs": ("outbound_id", "failed_at", "external_case_id", "external_thread_key", "reply_to_id", "references_header", "delivery_stage"),
+        "mail_jobs": ("outbound_id", "failed_at", "external_case_id", "external_thread_key", "reply_to_id", "references_header", "delivery_stage", "bounce_type", "bounced_at"),
         "auto_reply_threads": ("peer", "expected_id", "pending_id", "external_case_id"),
         "auto_reply_messages": ("question", "reply_body", "parent_id", "outbound_id", "failed_at", "evidence_json", "model_config_hash", "delivery_stage"),
         "rental_application_cases": ("root_key", "office_reference", "outcome", "outcome_note", "outcome_at", "last_inbound_at", "needs_attention"),

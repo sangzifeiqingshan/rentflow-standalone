@@ -116,6 +116,75 @@ def suppression(db, email, root_key='', office_key=''):
     return ''
 
 
+COLD_OUTREACH_REPLIED_REASON = '收件人已回复，不再发送冷外联'
+COLD_OUTREACH_SUPPRESSED_PREFIX = '收件人已停止联系：'
+COLD_OUTREACH_CANCELLED_NOTE = '收件人已回复或已停止联系，取消冷外联'
+
+
+def outreach_block_reason(db, email):
+    """Return a reason when cold outreach must not contact this address again.
+
+    Applies to every sending account: a contact who replied to us or who is in
+    rental_suppressions (including hard-bounced addresses) is excluded.
+    """
+    address = str(email or '').strip().lower()
+    if not address:
+        return ''
+    canonical_address = canonical(db, address)
+    targets = list(dict.fromkeys(target for target in (address, canonical_address) if target))
+    for target in targets:
+        reason = suppression(db, target)
+        if reason:
+            return COLD_OUTREACH_SUPPRESSED_PREFIX + reason
+    if targets:
+        placeholders = ','.join('?' for _ in targets)
+        aliases = [r['alias'] for r in db.execute(
+            f"SELECT alias FROM rental_contact_links WHERE canonical IN ({placeholders}) "
+            f"UNION SELECT alias FROM rental_participant_links WHERE canonical IN ({placeholders})",
+            (*targets, *targets)).fetchall()]
+        lookup = list(dict.fromkeys([*targets, *aliases]))
+        placeholders = ','.join('?' for _ in lookup)
+        if db.execute(
+                f"SELECT 1 FROM auto_reply_messages WHERE status IN ('replied','uncertain','handoff','failed') "
+                f"AND LOWER(TRIM(sender)) IN ({placeholders}) LIMIT 1", tuple(lookup)).fetchone():
+            return COLD_OUTREACH_REPLIED_REASON
+    return ''
+
+
+def cancel_cold_outreach_for_recipient(db, email, reason=''):
+    """Cancel queued cold-outreach jobs for one recipient across all accounts."""
+    address = str(email or '').strip().lower()
+    if not address:
+        return 0
+    canonical_address = canonical(db, address)
+    targets = list(dict.fromkeys(target for target in (address, canonical_address) if target))
+    if not targets:
+        return 0
+    placeholders = ','.join('?' for _ in targets)
+    aliases = [r['alias'] for r in db.execute(
+        f"SELECT alias FROM rental_contact_links WHERE canonical IN ({placeholders}) "
+        f"UNION SELECT alias FROM rental_participant_links WHERE canonical IN ({placeholders})",
+        (*targets, *targets)).fetchall()]
+    targets = list(dict.fromkeys([*targets, *aliases]))
+    placeholders = ','.join('?' for _ in targets)
+    rows = db.execute(
+        f"""SELECT id FROM mail_jobs WHERE status='queued' AND external_thread_key=''
+            AND (campaign_send=1 OR scheduled_inquiry=1)
+            AND LOWER(TRIM(recipients)) IN ({placeholders})""", tuple(targets)).fetchall()
+    ids = [row['id'] for row in rows]
+    if not ids:
+        return 0
+    note = str(reason or COLD_OUTREACH_CANCELLED_NOTE)[:500]
+    id_placeholders = ','.join('?' for _ in ids)
+    db.execute(f"UPDATE mail_jobs SET status='cancelled', error_message=? "
+               f"WHERE id IN ({id_placeholders}) AND status='queued'", (note, *ids))
+    db.execute(f"UPDATE rental_tasks SET status='cancelled', note=?, updated_at=CURRENT_TIMESTAMP "
+               f"WHERE job_id IN ({id_placeholders}) AND status IN ('open','blocked','queued')",
+               (note, *ids))
+    event(db, 'outreach.cancelled', {'recipient': canonical_address or address, 'job_ids': ids, 'reason': note})
+    return len(ids)
+
+
 def suppress(db, scope, target, reason):
     if scope not in {'contact', 'conversation', 'office'} or not target:
         raise ValueError('停止联系范围无效')
@@ -128,6 +197,7 @@ def suppress(db, scope, target, reason):
         for email in emails:
             db.execute("UPDATE rental_tasks SET status='cancelled',note=? WHERE recipient=? AND status IN ('open','blocked','queued')",
                        (reason, email))
+        cancel_cold_outreach_for_recipient(db, target, '已停止联系：' + str(reason)[:200])
     elif scope == "office":
         db.execute("UPDATE rental_tasks SET status='cancelled',note=? WHERE case_id IN (SELECT id FROM rental_application_cases WHERE conversation_key=?) AND status IN ('open','blocked','queued')",(reason,target))
     else:

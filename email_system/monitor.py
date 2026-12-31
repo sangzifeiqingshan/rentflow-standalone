@@ -51,6 +51,32 @@ def snapshot():
             """SELECT 1 FROM auto_reply_poll_state WHERE last_error_at>=? LIMIT 1""", (cutoff,)
         ).fetchone():
             alerts.append("邮箱收件轮询异常")
+        now_dt = datetime.now(timezone.utc)
+        window_minutes = max(1, int(config.get("BOUNCE_RATE_WINDOW_MINUTES", 120)))
+        threshold = float(config.get("BOUNCE_RATE_ALERT_THRESHOLD", 0.10))
+        min_sent = max(1, int(config.get("BOUNCE_RATE_ALERT_MIN_SENT", 20)))
+        since = (now_dt - timedelta(minutes=window_minutes)).strftime("%Y-%m-%d %H:%M:%S")
+        now_text = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        sent = db.execute(
+            "SELECT COUNT(*) AS n FROM mail_jobs WHERE status='sent' AND sent_at>=? AND sent_at<=?",
+            (since, now_text),
+        ).fetchone()["n"]
+        breakdown = {
+            r["bounce_type"]: r["n"]
+            for r in db.execute(
+                """SELECT bounce_type, COUNT(*) AS n FROM mail_bounces
+                   WHERE created_at>=? AND created_at<=? GROUP BY bounce_type""",
+                (since, now_text),
+            ).fetchall()
+        }
+        bounced = sum(breakdown.values())
+        rate = (bounced / sent) if sent else 0.0
+        result["bounce"] = {
+            "window_minutes": window_minutes, "sent": sent, "bounced": bounced,
+            "rate": round(rate, 4), "by_type": breakdown,
+        }
+        if sent >= min_sent and rate >= threshold:
+            alerts.append(f"近期退信率过高（{rate * 100:.1f}%）")
         db.commit()
     except Exception:
         current_runtime.logger.exception("监控查询失败")

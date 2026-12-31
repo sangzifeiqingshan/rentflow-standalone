@@ -932,14 +932,16 @@ def _policy_answers(state):
         viewing = viewing_prefix + viewing_suffix
 
     for question in state.get('questions', []):
-        if classify_identity(question).get('topics'):
+        identity_topics = classify_identity(question).get('topics')
+        from .company_library import company_answers
+        known_company_answers = company_answers(preferences, question, style_id=style_id,
+                                                exclude_topics=identity_topics or ())
+        for answer in known_company_answers:
+            if answer not in answers: answers.append(answer)
+        if identity_topics:
             # Already answered above from configured company/profile values or
             # explicitly listed as pending confirmation.
             continue
-        from .company_library import company_answers
-        known_company_answers = company_answers(preferences, question, style_id=style_id)
-        for answer in known_company_answers:
-            if answer not in answers: answers.append(answer)
         matched = bool(known_company_answers)
         for pattern, answer in (
             (r'is this (?:an? )?AI|are you (?:an? )?(?:AI|bot)|你是.{0,5}(?:AI|机器人)',

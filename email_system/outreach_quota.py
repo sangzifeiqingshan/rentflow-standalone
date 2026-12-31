@@ -45,8 +45,14 @@ def eligible(database, job):
     """Check every destination inside the worker's atomic claim transaction."""
     if not is_outreach(job):
         return True
+    from .rental_contacts import outreach_block_reason
     sender = sender_identity(database, job)
     for address in recipients(job):
+        blocked = outreach_block_reason(database, address)
+        if blocked:
+            database.execute("UPDATE mail_jobs SET status='cancelled',error_message=? WHERE id=? AND status='queued'",
+                             (blocked, job["id"]))
+            return False
         prior = database.execute("SELECT state FROM outreach_deliveries WHERE job_id=? AND recipient=?",
                                  (job["id"], address)).fetchone()
         if prior and prior["state"] in ("sent", "uncertain"):

@@ -128,6 +128,11 @@ def answer(text, preferences=None, *, style_id='standard', salt=''):
         add('The following tenant identity details are still pending confirmation on our side: '
             + ', '.join(dict.fromkeys(pending))
             + '. We cannot provide or confirm them yet and will not invent them; we will share them once they are confirmed.')
+    # Bound-company facts that identity topics do not cover (EIN, registration,
+    # address, company email) come only from the conversation's bound company.
+    from .company_library import company_answers
+    for message in company_answers(preferences, text, style_id=style_id, exclude_topics=topics):
+        add(message)
     bound = bool(legal_name or business or website or contact)
     info.update(bound=bound, answers=answers, pending=list(dict.fromkeys(pending)),
                 legal_name=legal_name, business=business, website=website, phone='', contact=contact)

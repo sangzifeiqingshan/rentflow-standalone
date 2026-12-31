@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .db import begin_write, get_db
-from .rental_contacts import canonical, list_contacts, owner_for, registered, suppression
+from .rental_contacts import canonical, list_contacts, outreach_block_reason, owner_for, registered, suppression
 from .mailer import PermanentDeliveryError
 
 
@@ -91,7 +91,7 @@ def schedule_openings(app, now=None):
                 for contact in contacts:
                     if created>=batch_limit:break
                     email=contact['email']
-                    if not contact['active'] or suppression(db,email):
+                    if not contact['active'] or outreach_block_reason(db,email):
                         continue
                     used_accounts=set(used_by_recipient.get(email,()))
                     if len(used_accounts)>=RECIPIENT_LIMIT:
@@ -146,7 +146,7 @@ def schedule_openings(app, now=None):
             else:
                 for contact in contacts:
                     email=contact['email'];key='opening:'+email
-                    if not contact['active'] or suppression(db,email):
+                    if not contact['active'] or outreach_block_reason(db,email):
                         continue
                     task=db.execute('SELECT * FROM rental_tasks WHERE task_key=?',(key,)).fetchone()
                     if task and task['status'] not in {'blocked'}:

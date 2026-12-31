@@ -189,7 +189,10 @@ def inspect(app,db,reply_id,*,reader=None):
             from .auto_reply import _message_body
             body=_message_body(message,limit=200000)
         result={'sources':[],'warnings':[],'has_property_content':False,'note':'退信附件不作为新房源推广资料'}
-        db.execute("UPDATE reply_resources SET source_body=?,status='done',last_error='',next_retry_at=NULL,result_json=?,updated_at=CURRENT_TIMESTAMP WHERE reply_id=?",(body,json.dumps(result,ensure_ascii=False),reply_id));db.commit();return result
+        db.execute("UPDATE reply_resources SET source_body=?,status='done',last_error='',next_retry_at=NULL,result_json=?,updated_at=CURRENT_TIMESTAMP WHERE reply_id=?",(body,json.dumps(result,ensure_ascii=False),reply_id))
+        from .bounces import record_bounce
+        record_bounce(db,reply_id,row['account_id'],sender=row['sender'],subject=row['subject'],body=body,received_at=row['received_at'])
+        db.commit();return result
     source=db.execute('SELECT * FROM reply_resources WHERE reply_id=?',(reply_id,)).fetchone()
     body=(source['source_body'] if source else '') or row['question']
     inbound=db.execute('SELECT * FROM external_inbound WHERE account_id=? AND message_id=?',(row['account_id'],row['message_id'])).fetchone()
