@@ -41,7 +41,7 @@
 
 同一轮理解、生成、审核复用HTTPS连接，独立请求仍使用各自完整消息，不共享模型会话；按接口、凭据、模型及连接参数分池，结束或异常时关闭，不跨轮次保留。
 
-当前仍遵守此前线上容器更新限制。独立分支完成和测试通过不代表已部署；正式启用需按本次允许的发布范围更新API、worker、sender。
+此前受线上容器更新限制，本版曾仅完成独立分支与测试。用户已明确回复“发布”，本次已按下方范围正式启用。
 
 ## 本次已验证结果（2026-12-31）
 
@@ -53,3 +53,15 @@
 - 隔离详情页实看7行问题，显示已回答0、已拟回答4、待澄清1、待人工确认2；各行关联原文、依据和实际正文片段。浏览器错误日志为空，原流程看板仍在。
 - 发布候选镜像已构建，依赖检查通过；在关闭网络且没有生产挂载的镜像内创建临时库，实际核验5个独立问题、4项有据可答、1项待澄清、发送任务为0。
 - 正式API、worker、sender、beat未重启，main工作区及远端未修改。测试使用临时库，不写回业务数据、不发送邮件。
+
+## 正式发布记录（2026-12-31 06:47 UTC）
+
+- 用户明确授权“发布”，main已快进合并至代码版本 `84d0de7`；API、worker、sender运行镜像 `rentflow-layered-replies:84d0de7`。本节为发布后的运维记录，上一节“不重启”仅指开发验证阶段。
+- 发布前确认业务处理数和发送中任务数均为0，完成PostgreSQL自定义格式备份并通过 `pg_restore --list` 检查。备份：`instance/production/runtime/system_backups/before-layered-20261231T064501Z/postgres.dump`，26126984字节。该目录另存发布前配置、状态及清单。
+- 仅新增 `reply_pipeline_audits` 表和两个索引。公司资料、邮箱绑定、会话公司绑定、电话请求/补充资料、联系人链接/参与人链接共7类表，发布前后指纹一致。发送相关开关未变；15条投递不确定记录仍为uncertain。
+- 三个服务按600秒优雅退出上限更新，等待旧worker自然结束后启动。beat容器ID `35ef728b82adce69c4dca3700b596a85f95ff6f94e21ee3de68a2d6f852ccaea` 及启动时间未变；未重建postgres、redis或monitor。
+- 当前配置：`REPLY_PIPELINE_ENABLED=true`、模型直连、`LLM_REASONING_EFFORT=low`、连接重试2次；API/worker/sender均 `MAILPILOT_SKIP_INIT_DB=true`。`instance/production/layered-replies.override.yaml` 和既有 `reply-memory.override.yaml` 均保存当前配置，后续up需继续带上其中一份覆盖文件。
+- API ready=200，worker与sender两个节点均响应Celery ping。新worker以数据库只读事务验证真实会话的公司知识取用和5问题决策：4项ready、1项待澄清，没有创建发送任务或调用邮箱。
+- 新worker使用正式模型配置进行纯合成连通检查，直连HTTP200，low，6.128秒。线上历史邮件详情页与原流程分支看板正常，浏览器错误日志为空。
+- 后续新处理的来信启用四层与逐问题清单。历史已处理邮件不为展示新清单而重放发送；新状态只依据真实处理与投递记录形成。前端旧标签页需刷新加载新资源。
+- 旧镜像回滚标签：`rentflow-live:before-layered-20261231-0645`。紧急回退可使用备份目录内的 `reply-memory.override.yaml` 配合原compose，仅恢复API/worker/sender；新增审核表保留，不用回滚业务库。未推送远端。
