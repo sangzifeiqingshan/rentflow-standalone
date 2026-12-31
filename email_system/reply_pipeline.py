@@ -66,6 +66,10 @@ Return JSON only: {"approved":true|false,"checks":[
 "missing_question_texts":["literal current question missed by understanding or draft"],
 "issues":[{"code":"short error code","detail":"specific correction needed","source_ids":["ledger id"]}]}.
 All TEN check codes are required. If any question, factual claim or scope remains uncertain, approve=false.
+A check's pass flag means that its RULE WAS OBEYED, not the value of the underlying fact.
+For example, stop_contact=false in the plan and no stop request in the original mail means the
+stop_contact check PASSES. If a check fails, supply a concrete detail and an issue explaining the
+violation; never mark an absent stop request as a failed stop-contact check.
 '''
 CHECKS={'question_coverage','grounding','office_scope','freshness','conditions','business_limits',
         'stop_contact','no_repetition','answer_order','company_authorization'}
