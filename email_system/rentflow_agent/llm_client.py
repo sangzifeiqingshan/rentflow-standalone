@@ -4,9 +4,35 @@ import re
 import time
 import hashlib
 import threading
-from contextlib import ExitStack
+from contextlib import ExitStack,contextmanager
+from contextvars import ContextVar
+from functools import wraps
 
 import httpx
+
+_CONNECTION_SCOPE=ContextVar('rental_model_connection_scope',default=None)
+
+
+def model_connection_scope(function):
+    """Reuse TLS only within one rental turn; model requests stay independent."""
+    @wraps(function)
+    def wrapped(*args,**kwargs):
+        if _CONNECTION_SCOPE.get() is not None:return function(*args,**kwargs)
+        with ExitStack() as stack:
+            token=_CONNECTION_SCOPE.set((stack,{}))
+            try:return function(*args,**kwargs)
+            finally:_CONNECTION_SCOPE.reset(token)
+    return wrapped
+
+
+@contextmanager
+def _request_clients(key):
+    scope=_CONNECTION_SCOPE.get()
+    if scope is not None:
+        stack,pools=scope
+        yield stack,pools.setdefault(key,{})
+    else:
+        with ExitStack() as stack:yield stack,{}
 
 
 def configuration_fingerprint(config):
@@ -82,8 +108,8 @@ class OpenAICompatibleClient:
         stats={'route':'system' if self.trust_env else 'direct','routes':[],'attempts':0,'transport_failures':[],'reasoning_effort':self.reasoning_effort or 'provider_default'}
         self._request_state.stats=stats
         started=time.monotonic()
-        with ExitStack() as stack:
-            clients={}
+        connection_key=(self.base_url,self.api_key,self.model,id(self.transport),self.timeout,self.connect_timeout,self.trust_env,self.fallback_system_proxy)
+        with _request_clients(connection_key) as (stack,clients):
             for attempt in range(self.connect_retries + 1):
                 route=self.trust_env or (self.fallback_system_proxy and attempt%2==1)
                 if route not in clients:

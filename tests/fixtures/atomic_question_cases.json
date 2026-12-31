@@ -1,0 +1,21 @@
+[
+ {"id":"legacy-318","source":"legacy-sanitized","body":"Would you like an office in Yuma, AZ?","topics":["location"]},
+ {"id":"legacy-308","source":"legacy-sanitized","body":"An ecommerce company would need a warehouse, right?\nWhere in San Diego?","topics":["rental_use","location"]},
+ {"id":"legacy-301","source":"legacy-sanitized","body":"Where in San Diego?\nWhat type of business?","topics":["location","business_activity"]},
+ {"id":"legacy-168","source":"legacy-sanitized","body":"Who am I communicating with and what type of business do you have?\nHow many offices do you need?\nReception area?\nBreak room?\nApproximately how large of space do you need (in SF)?\nDoes your $5k budget include NNN fees or are you prepared to pay those in addition to that?\nCan you please answer the following questions:","topics":["contact_name","business_activity","office_count","reception","break_room","office_size","budget_scope"]},
+ {"id":"legacy-121","source":"legacy-sanitized","body":"What is SIOR?","topics":["other"]},
+ {"id":"legacy-118","source":"legacy-sanitized","body":"Please provide a contact name and number to discuss further,","topics":["contact_name","phone"]},
+ {"id":"legacy-102","source":"legacy-sanitized","body":"Who are you & your company please?","topics":["contact_name","company_name"]},
+ {"id":"legacy-77","source":"legacy-sanitized","body":"Please confirm locations of preference.","topics":["location"]},
+ {"id":"legacy-70","source":"legacy-sanitized","body":"What","topics":["other"]},
+ {"id":"legacy-67","source":"legacy-sanitized","body":"Before discussing available properties, can you please confirm your name, company, website, and the intended use of the space?","topics":["contact_name","company_name","website","rental_use"]},
+ {"id":"legacy-60","source":"legacy-sanitized","body":"What type of use do you have?\nPlease call me to discuss further or to set up a tour.","topics":["rental_use","phone","viewing"]},
+ {"id":"legacy-35","source":"legacy-sanitized","body":"Why not?","topics":["other"]},
+ {"id":"legacy-34","source":"legacy-sanitized","body":"can you tell me what type of business you are conducting?","topics":["business_activity"]},
+ {"id":"legacy-17","source":"legacy-sanitized","body":"What type of business do you have ?","topics":["business_activity"]},
+ {"id":"legacy-11","source":"legacy-sanitized","body":"What location are you looking for specifically?","topics":["location"]},
+ {"id":"example-five-en","source":"synthetic","body":"Please confirm your company name, intended use, budget, lease term and payment method?","topics":["company_name","rental_use","budget","lease_term","payment_method"]},
+ {"id":"example-five-zh","source":"synthetic","body":"请告诉我公司名称、租赁用途、预算、租期和付款方式？","topics":["company_name","rental_use","budget","lease_term","payment_method"]},
+ {"id":"unknown-two","source":"synthetic","body":"What are your headcount and EIN?","topics":["headcount","tax_id"]},
+ {"id":"explicitly-not-asked","source":"synthetic","body":"What is your company name? We don't need your budget or payment details.","topics":["company_name"]}
+]

@@ -27,16 +27,45 @@ def semantic(current,*,intents=None,questions=None,observations=None,extraction=
             'observations':observations or []}}
 
 
-def approved():
+def approved(plan=None,draft=None):
     return {'approved':True,'checks':[{'code':code,'pass':True,'detail':''} for code in sorted(pipeline.CHECKS)],
-            'missing_question_texts':[],'issues':[]}
+            'missing_question_texts':[],'issues':[],
+            'question_reviews':[{'question_id':q['id'],'topic':q.get('topic'),'focus_quote':q['text'],
+                'evidence_quote':q['evidence']['quote'],'handling':{'answer':'answered','clarify':'clarification_requested','defer':'deferred'}[q['disposition']],
+                'substantive':q['disposition']!='defer',
+                'reply_span':next((a['text'] for a in (draft or {}).get('answers',[]) if a['question_id']==q['id']),''),
+                'source_ids':next((a['source_ids'] for a in (draft or {}).get('answers',[]) if a['question_id']==q['id']),[])}
+                for q in (plan or {}).get('answers',[]) if q.get('disposition')]}
 
 
 def compose_fixture(plan):
     answers=[];claims=[];parts=['Hello,'];asks=[]
     for q in plan['answers']:
         text=q['text'].casefold()
-        if 'business' in text:
+        if q.get('disposition')=='defer':
+            answers.append({'question_id':q['id'],'text':'','source_ids':[],'kind':'deferred'});continue
+        if q.get('disposition')=='clarify':
+            ref=q.get('property_ref','');answer=(f'For {ref}, which' if ref else 'Which')+' payment methods do you accept?'
+            answers.append({'question_id':q['id'],'text':answer,'source_ids':[],'kind':'clarification'});continue
+        if q.get('topic')=='company_name':
+            answer='Our company name is '+plan['ledger']['company.legal_name']['value']+'.';refs=['company.legal_name'];kind='supported'
+        elif q.get('topic')=='rental_use':
+            answer='We need a separate independent office.';refs=['policy.business_purpose'];kind='supported'
+        elif q.get('topic')=='lease_term':
+            answer='We are flexible on lease length.';refs=['policy.lease_length'];kind='supported'
+        elif q.get('topic')=='budget_scope':
+            answer='Our monthly budget of USD 5,000 includes NNN, CAM and all mandatory property charges.';refs=['policy.monthly_rent_limit','policy.budget_scope'];kind='supported'
+        elif q.get('topic')=='contact_name':
+            answer='My name is '+plan['ledger']['policy.contact_name']['value']+'.';refs=['policy.contact_name'];kind='supported'
+        elif q.get('topic')=='location':
+            answer='We have no fixed city requirement.';refs=['policy.search_area'];kind='supported'
+        elif q.get('topic')=='office_size':
+            answer='We have no fixed floor-area requirement.';refs=['policy.office_size'];kind='supported'
+        elif q.get('topic')=='phone':
+            answer='We can continue the rental discussion by email.';refs=['policy.phone_handling'];kind='supported'
+        elif q.get('topic')=='deposit_terms':
+            answer='We seek a one-month deposit and monthly rent payments.';refs=['policy.deposit_months','policy.prepaid_months'];kind='supported'
+        elif 'business' in text:
             answer='We sell on Amazon.';refs=['company.business_activity'];kind='supported'
         elif 'budget' in text:
             answer='Our monthly rent budget is USD 5,000.';refs=['policy.monthly_rent_limit'];kind='supported'
@@ -51,7 +80,8 @@ def compose_fixture(plan):
            'independent_water_bill':'Can you provide a full separate water bill?',
            'independent_electricity_bill':'Can you provide a full separate electricity bill?'}
     for i,a in enumerate(plan['asks']):
-        text=texts.get(a['field'],'Could you clarify the specific pending condition for this office?')
+        text=next((v['text'] for v in answers if a.get('question_id')==v['question_id']),None) if a.get('question_id') else None
+        text=text or texts.get(a['field'],'Could you clarify the specific pending condition for this office?')
         parts.append(text);asks.append({'ask_id':a['id'],'text':text})
     return {'reply':'\n\n'.join(parts),'answers':answers,'asks':asks,'claims':claims}
 
@@ -66,7 +96,7 @@ def model_for(current,raw=None,*,bad_first=None,reject_review=False):
             if bad_first and gen[0]==1:return bad_first(draft,plan)
             return draft
         if system==pipeline.REVIEWER:
-            value=approved()
+            payload=json.loads(messages[1]['content']);value=approved(payload['plan'],payload['draft'])
             if reject_review:value['approved']=False;value['checks'][0]['pass']=False;value['issues']=[{'code':'unsupported_claim','detail':'Cannot establish the claim from the cited facts.'}]
             return value
         raise AssertionError('Unexpected model role')

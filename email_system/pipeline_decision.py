@@ -1,7 +1,6 @@
 """Authoritative facts and deterministic per-office reply decisions, never model actions."""
 import hashlib
 import json
-import re
 
 
 def digest(value):
@@ -24,9 +23,10 @@ def authority(app,db,root):
     from .rental_autonomy import policy
     from .rentflow_agent.llm_client import configuration_fingerprint
     from .rental_fulfillment import configuration_hash
+    from .pipeline_semantics import VERSION
     return {'preferences':reply_preferences(db,root,pin=False),'policy':policy(db),
         'commercial_required':bool(app.config.get('RENTAL_REQUIRE_COMMERCIAL_ADDRESS',False)),
-        'model_configuration':configuration_fingerprint(app.config),'application_configuration':configuration_hash(db)}
+        'model_configuration':configuration_fingerprint(app.config),'application_configuration':configuration_hash(db),'reply_contract':VERSION}
 
 
 def snapshot(app,db,root,account,recipient,message_key,job_id=0):
@@ -79,6 +79,7 @@ def build(app,db,root,account,recipient,message_key,state,understanding,*,extra_
     fixed={'monthly_rent_limit':policy['monthly_rent_limit'],'deposit_months':policy['deposit_months'],
         'prepaid_months':policy['prepaid_months'],'service_offer':policy['service_offer'],
         'video_total_limit':policy['video_total_limit'],'mail_monthly_limit':policy['mail_monthly_limit'],
+        'budget_scope':'total monthly rent including NNN, CAM and all mandatory property charges; additional mandatory charges must not exceed the configured total monthly rent limit',
         'search_area':prefs.get('search_area') or 'unrestricted city and neighborhood',
         'office_size':prefs.get('office_size') or 'no fixed minimum or maximum floor area',
         'lease_length':'flexible','business_purpose':'rent a separate independent office, not a shared/coworking office',
@@ -174,29 +175,11 @@ def build(app,db,root,account,recipient,message_key,state,understanding,*,extra_
             asks.append({'id':'scope.'+office_id,'office':office_id,'property_ref':ref,'field':'',
                 'purpose':'clarify_exact_conflicting_or_missing_office_detail','required':True})
         known_fields[office_id]=fields
-    topics={
-        'company':r'company|business|tenant|who are you|website|email|registration|ein|headcount|employees|公司|业务|网址|员工',
-        'budget':r'budget|afford|预算', 'location':r'where|location|which cit|what cit|地区|城市',
-        'size':r'size|square|how much space|面积', 'lease':r'lease|term|how long|租期',
-        'phone':r'call|phone|telephone|number|电话', 'viewing':r'visit|viewing|tour|参观|看房',
-    }
     answer_plan=[]
     for question in understanding['questions']:
         question_offices=[o['id'] for o in office_plans if question['property_ref'] and o['reference']==question['property_ref']]
         add('incoming.'+question['id'],'request',question['text'],office=question_offices[0] if len(question_offices)==1 else '',
             evidence=[question['evidence']],freshness='current_report')
-        text=question['text'];support=[];tags=[key for key,p in topics.items() if re.search(p,text,re.I)]
-        if 'company' in tags:support += [k for k,v in ledger.items() if v['kind']=='company']
-        mapping={'budget':['monthly_rent_limit'],'location':['search_area'],'size':['office_size'],
-                 'lease':['lease_length','deposit_months','prepaid_months'],'phone':['phone_handling','contact_name']}
-        for tag,fields in mapping.items():
-            if tag in tags:support += ['policy.'+f for f in fields if 'policy.'+f in ledger]
-        if not tags:
-            for key,fact in ledger.items():
-                if fact['kind']=='office' and fact['certainty']=='confirmed' and question['property_ref'] and any(p['id']==fact['office'] and p['reference']==question['property_ref'] for p in office_plans):support.append(key)
-        answer_plan.append({**question,'support_ids':list(dict.fromkeys(support)),
-            'answer_kind':'supported' if support else 'unknown_or_clarify','topics':tags,
-            'must_answer':True,'company_only_sources':bool('company' in tags)})
     stop=bool(stop_contact)
     if stop:asks=[]
     sent_ids=set(state.get('_pipeline_sent_ask_ids',[]))
@@ -214,13 +197,15 @@ def build(app,db,root,account,recipient,message_key,state,understanding,*,extra_
         asks=[{'id':'clarify.unscoped_office','office':'','property_ref':'','field':'',
             'purpose':'ask_which_exact_office_the_current_unscoped_statements_refer_to_before_using_them','required':True}]
     ready=bool(office_plans) and all(p['phase'] in {'application_preparing','application_sent','awaiting_contract','awaiting_handover'} for p in office_plans)
-    return {'version':'reply-plan-v1','scope':{'root':root,'account_id':account,'recipient':recipient,'message_key':str(message_key),'job_id':job_id},
+    reply_plan={'version':'reply-plan-v2','scope':{'root':root,'account_id':account,'recipient':recipient,'message_key':str(message_key),'job_id':job_id},
         'context':{'actually_sent_questions':interpretation_context(state,state.get('history',[]))['actually_sent_questions']},
         'ledger':ledger,'answers':answer_plan,'asks':asks,'offices':office_plans,'extra_requirement_ids':extra,
         'stop_contact':stop,'next_step':'stop_contact' if stop else 'clarify' if all_uncertain else 'answer_then_advance',
         'permissions':{'pay':False,'sign':False,'change_business_conditions':False,
             'application_progress':ready and not all_uncertain},
-        'constraints':['answer all current questions before asking ours','no unsupported company facts',
+        'constraints':['answer every supported atomic question before asking ours; authorized deferred questions remain visibly pending internally','no unsupported company facts',
             'no new budget or fee commitments','never merge offices','historical reports are not new quotes',
             'do not repeat actually sent unanswered questions without a new ambiguity',
             'only ask approved ask IDs; no extra questions','never claim document authenticity or verified rent eligibility from an attachment alone']}
+    from .question_loop import attach
+    return attach(reply_plan,understanding['questions'])

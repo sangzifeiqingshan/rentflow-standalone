@@ -7,7 +7,7 @@ from .rental_location_policy import active_field
 from .rental_requirements import (VERSION, LABELS, QUESTIONS, BUDGET_USD,
     RequirementsError, apply_extraction, extraction_messages, plan, reply_for,
     upgrade_state, compensation_question, append_note)
-from .rentflow_agent.llm_client import OpenAICompatibleClient
+from .rentflow_agent.llm_client import OpenAICompatibleClient,model_connection_scope
 
 HANDOFF_STATUSES = {'ready_for_application', 'review_required', 'not_suitable', 'withdrawn'}
 
@@ -57,6 +57,7 @@ def save_projection(db, conversation_key, message_key, property_id, version, sta
          version, str(message_key), delivery, _stamp(),root_key,office_reference,_stamp()))
 
 
+@model_connection_scope
 def run_turn(app, db, conversation_key, message_key, property_id, content, history, inbound_id=None):
     row = db.execute('SELECT version,state_json,result_json FROM rentflow_turns WHERE conversation_key=? AND message_key=?',
                      (conversation_key, str(message_key))).fetchone()
@@ -363,6 +364,10 @@ def _pipeline_cached(app,db,root,message_key,result,content,history,inbound_id):
 
 def delivered(db, account_id, thread_key, *, message_key=None, job_id=None):
     """Pause only after the corresponding acknowledgement actually sends."""
+    from .runtime import current_runtime
+    if current_runtime.config.get('REPLY_PIPELINE_ENABLED'):
+        from .question_loop import confirm_delivery
+        confirm_delivery(db,account_id,message_key=message_key,job_id=job_id)
     rows = db.execute('SELECT * FROM rental_application_cases WHERE account_id=? AND thread_key=?',
                       (account_id, thread_key)).fetchall()
     from .rental_autonomy import enabled as autonomous,delivered as auto_delivered

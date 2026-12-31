@@ -18,6 +18,8 @@ def main():
     p.add_argument('--reasoning-effort',choices=['low','high','max'])
     p.add_argument('--connect-retries',type=int,default=0)
     p.add_argument('--output',type=Path)
+    p.add_argument('--atomic',action='store_true',help='Replay labelled legacy/synthetic atomic-question cases')
+    p.add_argument('--inject-vague-use',action='store_true',help='Verify independent semantic review catches a vague rental-use answer')
     args=p.parse_args()
     values=dict(line.split('=',1) for line in args.config.read_text(encoding='utf-8').splitlines() if '=' in line and not line.startswith('#'))
     config={k:values[k].strip().strip('"\'') for k in ('LLM_BASE_URL','LLM_API_KEY','LLM_MODEL')}
@@ -43,6 +45,10 @@ def main():
         ('annual_quote','For 100 Example Road, Suite A, asking base rent is USD 30 per square foot per year, plus NNN. The area is 1000 square feet. What is your monthly budget?'),
         ('stop','Please stop contacting me and remove me from your mailing list.'),
     ]
+    expected={}
+    if args.atomic:
+        labelled=json.loads((ROOT/'tests/fixtures/atomic_question_cases.json').read_text(encoding='utf-8'))
+        cases=[(c['id'],c['body']) for c in labelled];expected={c['id']:c['topics'] for c in labelled}
     selected=set(args.only.split(',')) if args.only else set()
     output=args.output or ROOT/'artifacts'/('layered-model-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')+'.json')
     output.parent.mkdir(exist_ok=True,parents=True)
@@ -54,6 +60,7 @@ def main():
         profile={'legal_name':'Synthetic Amazon Trading LLC','business_activity':'Amazon marketplace e-commerce','website':'https://synthetic.example.test'}
         cid=db.execute("INSERT INTO company_profiles(source_key,legal_name,profile_json,source_file,source_row,source_sha256) VALUES('synthetic',?,?,'fixture',1,'fixture') RETURNING id",(profile['legal_name'],json.dumps(profile))).fetchone()['id']
         db.execute('INSERT INTO company_mailbox_bindings(account_id,company_id) VALUES(?,?)',(aid,cid))
+        db.execute("INSERT INTO settings(key,value) VALUES('rental_company_fields',?)",(json.dumps({'tenant_contact_name':'Alex Morgan'}),))
         for name,body in cases:
             if selected and name not in selected:continue
             root=f'mail:{aid}:{name}';started=time.monotonic();entry={'case':name}
@@ -68,7 +75,17 @@ def main():
                         stage='understanding' if 'UNDERSTANDING stage only' in messages[0]['content'] else 'review' if 'independent SEMANTIC REVIEW' in messages[0]['content'] else 'generation'
                         tick=time.monotonic();call={'stage':stage}
                         try:
-                            result=super().complete(messages);call['output']=result;return result
+                            result=super().complete(messages)
+                            if args.inject_vague_use and stage=='generation' and not entry.get('fault_injected'):
+                                payload=json.loads(messages[1]['content']);q=next((q for q in payload['plan']['answers'] if q.get('topic')=='rental_use'),None)
+                                answer=next((a for a in result.get('answers',[]) if q and a.get('question_id')==q['id']),None)
+                                if answer and answer.get('text'):
+                                    old=answer['text'];answer['text']='Let us leave that point for later.'
+                                    result['reply']=result['reply'].replace(old,answer['text'])
+                                    for claim in result.get('claims',[]):
+                                        if old in claim.get('text',''):claim['text']=claim['text'].replace(old,answer['text'])
+                                    entry['fault_injected']=True
+                            call['output']=result;return result
                         except Exception as exc:call['error']=type(exc).__name__;raise
                         finally:
                             call.update(seconds=round(time.monotonic()-tick,2),connection=self.request_stats)
@@ -80,6 +97,14 @@ def main():
                 if name=='conditional':
                     entry['passed'] &= not any('independent_electricity_bill' in o['confirmed_fields'] for o in result['reply_pipeline']['decision']['offices'])
                 if name=='multiple_offices':entry['passed'] &= len(result['reply_pipeline']['decision']['offices'])==2
+                if name in expected:
+                    loop=result['reply_pipeline'].get('question_loop',[])
+                    entry['passed'] &= len(loop)==len(expected[name])
+                    entry['passed'] &= all(q['status']!='answered' for q in loop)
+                    entry['atomic_count']=len(loop)
+                if args.inject_vague_use and entry.get('fault_injected'):
+                    attempts=result['reply_pipeline']['audit']['attempts']
+                    entry['passed'] &= len(attempts)==2 and not attempts[0]['deterministic_errors'] and not attempts[0]['semantic_review']['approved'] and attempts[-1]['semantic_review']['approved']
             except Exception as exc:
                 entry.update(passed=False,error=type(exc).__name__+': '+str(exc).replace(config['LLM_API_KEY'],'[redacted]')[:350]);db.rollback()
             entry['seconds']=round(time.monotonic()-started,2);report['results'].append(entry)
