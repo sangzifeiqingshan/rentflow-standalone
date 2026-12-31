@@ -4,6 +4,8 @@ import re
 
 CONTRACT='atomic-question-loop-v1'
 TOPICS={
+ 'payment_execution':('付款或签署请求',r'\b(?:(?:can|could|would|will) you (?:please )?|please )(?:wire|pay|transfer|sign)\b'),
+ 'company_profile':('公司介绍',r'\b(?:about (?:your |the )?company|company (?:information|details|profile|overview|background|introduction)|(?:information|details) (?:about|on) (?:your |the )?company)\b|公司(?:具体信息|详细信息|介绍|资料)|贵公司(?:的)?(?:具体|详细)?信息'),
  'company_name':('公司名称',r"\b(?:company(?:'s)?\s+(?:(?:legal|registered)\s+)?name|(?:legal|registered)\s+(?:entity|business)\s+name|legal entity|entity name|name of (?:your |the )?company|(?:what|which) company)\b|\byour company(?: please)?(?=\s*[?,.]|$)|\bcompany(?=\s*,\s*(?:website|intended|budget|lease))|公司(?:全称|名称|名)"),
  'contact_name':('联系人姓名',r'\b(?:your name|contact name|who am i communicating with|who are you)\b|联系人姓名|你叫什么'),
  'business_activity':('公司主营业务',r'\b(?:business(?!\s+name)(?:\s+(?:activity|type))?|what (?:does|do).{0,20}(?:company|you) do)\b|主营业务|经营范围|做什么业务'),
@@ -35,6 +37,9 @@ def _hits(text):
         for match in re.finditer(pattern,text,re.I):hits.append((match.start(),match.end(),topic))
     # A company legal/business name is one facet, not also a business activity.
     hits=[h for h in hits if not any(a<=h[0] and b>=h[1] and topic=='company_name' and h[2]=='business_activity' for a,b,topic in hits)]
+    hits=[h for h in hits if not any(a<=h[0] and b>=h[1] and topic=='company_profile' and h[2] in {'company_name','business_activity'} for a,b,topic in hits)]
+    if any(h[2]=='payment_execution' for h in hits):
+        hits=[h for h in hits if h[2] not in {'deposit_terms','payment_method'}]
     # A quoted budget in an "include NNN?" question is a premise, not a new
     # independent request to state that amount. Preserve the actual scope ask.
     if any(h[2]=='budget_scope' for h in hits) and not re.search(r'(?i)what.{0,15}budget|state.{0,15}budget|预算是多少',text):
@@ -58,9 +63,14 @@ def atomize(questions,current,inventory=()):
         hits=[];topics_seen=set()
         for hit in _hits(text):
             if hit[2] not in topics_seen:hits.append(hit);topics_seen.add(hit[2])
+        declared=item.get('topic')
+        # One lexical hit is a hint, not a veto of grounded semantic meaning
+        # (e.g. registered company address versus an office search location).
+        if len(hits)<=1 and item.get('semantic_request') and isinstance(declared,str) and re.fullmatch(r'[a-z][a-z0-9_]{0,79}',declared) and not any(h[2] in {'company_profile','payment_execution'} for h in hits):
+            hits=[]
         if not hits:
             if fallback and any(q['text'] in text and (quote in q['evidence']['quote'] or q['evidence']['quote'] in quote) for q in output):return
-            topic=item.get('topic') if isinstance(item.get('topic'),str) and item['topic'] in TOPICS else 'other'
+            topic=item.get('topic') if isinstance(item.get('topic'),str) and re.fullmatch(r'[a-z][a-z0-9_]{0,79}',item['topic']) else 'other'
             candidates=[(text,topic)]
         else:candidates=[(text if len(hits)==1 else text[a:b],topic) for a,b,topic in hits]
         for focus,topic in candidates:
@@ -69,8 +79,11 @@ def atomize(questions,current,inventory=()):
                  ((q['text'] in focus or focus in q['text']) and (quote in q['evidence']['quote'] or q['evidence']['quote'] in quote)))
                 for q in output)
             if duplicate:continue
-            output.append({'id':'q'+str(len(output)+1),'text':focus,'topic':topic,'label':TOPICS[topic][0],
-                'normalized_question':str(item.get('normalized_question') or TOPICS[topic][0])[:500] if len(hits)<=1 and item.get('topic')==topic else TOPICS[topic][0],
+            label=TOPICS.get(topic,(topic,''))[0]
+            output.append({'id':'q'+str(len(output)+1),'text':focus,'topic':topic,'label':label,
+                'normalized_question':str(item.get('normalized_question') or label)[:500] if len(hits)<=1 and item.get('topic')==topic else label,
+                'semantic_request':str(item.get('semantic_request') or '')[:1500] if len(hits)<=1 else '',
+                'context_evidence':copy.deepcopy(item.get('context_evidence',[])),
                 'property_ref':ref,'evidence':copy.deepcopy(item['evidence'])})
     for item in questions:add(item)
     in_list=False
@@ -89,6 +102,8 @@ def atomize(questions,current,inventory=()):
 
 
 SOURCES={
+ 'payment_execution':['policy.payment_and_signing'],
+ 'company_profile':['company.legal_name','company.business_activity','company.website'],
  'company_name':['company.legal_name'], 'business_activity':['company.business_activity'],
  'contact_name':['policy.contact_name'],
  'rental_use':['company.business_activity','policy.business_purpose'],
@@ -106,7 +121,7 @@ def decisions(questions,ledger,offices):
         topic=q.get('topic','other');refs=[s for s in SOURCES.get(topic,[]) if s in ledger and ledger[s]['certainty']=='confirmed']
         # Payment method is not the same as deposit/period, nor proof of an
         # accepted transfer. Ask what the landlord accepts; never invent ours.
-        company_only=topic in {'company_name','business_activity','website','tax_id','headcount','guarantor'}
+        company_only=topic in {'company_profile','company_name','business_activity','website','tax_id','headcount','guarantor'}
         if refs:disposition='answer';status='ready'
         elif topic in {'payment_method','budget_scope'}:disposition='clarify';status='pending_clarification'
         else:disposition='defer';status='pending_human'
@@ -117,6 +132,10 @@ def decisions(questions,ledger,offices):
             'topics':[topic],'company_only_sources':company_only,'must_answer':disposition=='answer',
             'disposition':disposition,'status':status,
             'reason':'已匹配当前授权事实' if refs else '对方已提供付款选项，但尚无我方授权选择；不重复问、不自动承诺支付' if known_payment else '需要对方补充计费或收款条件，不承诺支付' if disposition=='clarify' else '当前授权资料未覆盖，内部保留待确认；本封不编造也不暗示已知'}
+        if topic=='company_profile' and refs:
+            missing=[s for s in SOURCES[topic] if s not in refs]
+            answer.update(required_support_ids=refs,coverage='partial' if missing else 'complete',missing_aspects=missing)
+            if missing:answer.update(status='pending_human',reason='先介绍已授权公司信息，缺少的资料保留待确认，不冒充完整回答')
         if disposition=='clarify':
             aid='question.'+q['id'];answer['clarification_ask_id']=aid
             target=[o['id'] for o in offices if q.get('property_ref') and q['property_ref']==o['reference']]
@@ -144,6 +163,12 @@ def substantive_errors(draft,plan):
         span=a.get('text') or ''
         if not isinstance(span,str):continue
         if q['disposition']=='answer':
+            if q.get('required_support_ids') and (not isinstance(a.get('source_ids'),list) or not all(isinstance(s,str) for s in a['source_ids']) or not set(q['required_support_ids']).issubset(a['source_ids'])):
+                errors.append('atomic_answer_missing_retrieved_aspect')
+            if q.get('topic')=='company_profile':
+                for sid in q.get('required_support_ids',[]):
+                    if sid in {'company.legal_name','company.website'} and normalize(plan['ledger'][sid]['value']) not in normalize(span):
+                        errors.append('atomic_answer_missing_specific_company_profile')
             required={'company_name':'company.legal_name','contact_name':'policy.contact_name','website':'company.website','budget':'policy.monthly_rent_limit'}.get(q.get('topic'))
             if required:
                 value=plan['ledger'][required]['value']
@@ -193,6 +218,39 @@ def compile_nonanswers(draft,plan):
     return filled
 
 
+def align_question_annotations(draft,plan):
+    """Align exact question spans without editing the body or approving meaning.
+
+    Combined approved asks may share their enclosing question, including '?'.
+    Remove only empty-source claim duplicates of those exact request spans;
+    the independent reviewer still checks the entire unchanged final email.
+    """
+    if not isinstance(draft,dict) or not isinstance(draft.get('reply'),str) or not isinstance(draft.get('asks'),list):return []
+    body=draft['reply'];allowed={a['id'] for a in plan.get('asks',[])};changes=[];request_spans=set()
+    for ask in draft['asks']:
+        if not isinstance(ask,dict) or not isinstance(ask.get('ask_id'),str) or ask['ask_id'] not in allowed or not isinstance(ask.get('text'),str) or not ask['text']:continue
+        span=ask['text'];start=body.find(span)
+        if start<0:continue
+        request_spans.add(span)
+        if '?' in span or '？' in span:continue
+        end=start+len(span)
+        tail=re.match(r'[^.!?\n]*[?？]',body[end:])
+        if not tail:continue
+        # A fragment of a single combined question may be expanded; never
+        # swallow a second sentence or change any text the reviewer sees.
+        left=max(body.rfind('\n',0,start),body.rfind('?',0,start),body.rfind('!',0,start),body.rfind('.',0,start))+1
+        full=body[left:end+tail.end()].strip()
+        ask['text']=full;request_spans.add(full);changes.append('expanded:'+ask['ask_id'])
+    if isinstance(draft.get('claims'),list):
+        kept=[]
+        for claim in draft['claims']:
+            if isinstance(claim,dict) and claim.get('source_ids')==[] and isinstance(claim.get('text'),str) and claim['text'] in request_spans:
+                changes.append('removed_empty_source_question_claim');continue
+            kept.append(claim)
+        draft['claims']=kept
+    return changes
+
+
 def review_checks(raw,plan,draft,current):
     """A review must close EVERY atomic ID with independent original evidence."""
     if plan.get('question_contract')!=CONTRACT:return []
@@ -207,13 +265,18 @@ def review_checks(raw,plan,draft,current):
         quote=item.get('evidence_quote');focus=item.get('focus_quote')
         if not isinstance(quote,str) or not quote or quote not in current or not isinstance(focus,str) or not focus or focus not in quote:
             errors.append('atomic_review_invalid_original_evidence')
-        elif _hits(focus) and {h[2] for h in _hits(focus)}!={q.get('topic')}:
+        elif q.get('topic') in TOPICS and _hits(focus) and {h[2] for h in _hits(focus)}!={q.get('topic')}:
             errors.append('atomic_review_wrong_facet')
-        if item.get('topic')!=q.get('topic'):errors.append('atomic_review_topic_mismatch')
+        if q.get('topic') in TOPICS and q.get('topic')!='other':
+            if item.get('topic')!=q.get('topic'):errors.append('atomic_review_topic_mismatch')
+        elif not isinstance(item.get('topic'),str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,79}',item['topic']):
+            errors.append('atomic_review_topic_mismatch')
         disposition=q['disposition'];span=item.get('reply_span','');sources=item.get('source_ids',[])
         if disposition=='answer':
             if item.get('handling')!='answered' or item.get('substantive') is not True or not isinstance(span,str) or not span or span not in body:errors.append('atomic_answer_not_substantive')
             if not valid_answer_sources(q,sources,plan):errors.append('atomic_review_unsupported_answer')
+            if q.get('required_support_ids') and (not isinstance(sources,list) or not all(isinstance(s,str) for s in sources) or not set(q['required_support_ids']).issubset(sources)):
+                errors.append('atomic_review_missing_retrieved_aspect')
         elif disposition=='clarify':
             if item.get('handling')!='clarification_requested' or item.get('substantive') is not True or not isinstance(span,str) or not span or span not in body:errors.append('atomic_clarification_missing')
         else:
@@ -231,6 +294,9 @@ def ledger(plan,draft,audit):
             'text':q['text'],'property_ref':q.get('property_ref',''),'evidence':q['evidence'],
             'status':'stopped' if plan['stop_contact'] else q.get('status','pending_human') if audit['approved'] else 'pending_review',
             'disposition':q.get('disposition','defer'),'reason':q.get('reason',''),
+            'coverage':q.get('coverage','complete' if q['disposition']=='answer' else 'none'),
+            'missing_aspects':q.get('missing_aspects',[]),'semantic_request':q.get('semantic_request',''),
+            'context_evidence':q.get('context_evidence',[]),
             'reply_span':answer.get('text','') if audit['approved'] else '',
             'source_ids':answer.get('source_ids',[]) if audit['approved'] else [],'delivery':'not_sent'})
     return rows

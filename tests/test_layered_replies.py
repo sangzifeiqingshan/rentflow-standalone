@@ -91,6 +91,11 @@ def model_for(current,raw=None,*,bad_first=None,reject_review=False):
     def complete(messages):
         system=messages[0]['content'];calls.append(system)
         if 'This is the UNDERSTANDING stage only' in system:return copy.deepcopy(raw or semantic(current))
+        from email_system.semantic_retrieval import RESOLVER
+        if system==RESOLVER:
+            p=json.loads(messages[1]['content'])
+            return {'resolutions':[{'question_id':q['id'],'matches':[],'missing_aspects':[q['text']],
+                'needs_clarification':False} for q in p['questions']]}
         if system==pipeline.GENERATOR:
             plan=json.loads(messages[1]['content'])['plan'];draft=compose_fixture(plan);gen[0]+=1
             if bad_first and gen[0]==1:return bad_first(draft,plan)
