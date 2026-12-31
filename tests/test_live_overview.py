@@ -20,7 +20,7 @@ def overview_db():
         for status,to in [('sent','Person <sent_one@broker.test>, SENT_ONE@broker.test'),('sent','sent_one@broker.test'),('failed','failed@broker.test'),('queued','pending@broker.test')]:
             db.execute("INSERT INTO mail_jobs(account_id,recipients,subject,body,scheduled_at,status) VALUES(?,?,'subject','body','2026-12-29 00:00:00',?)",(account,to,status))
         for i in range(61):
-            db.execute("INSERT INTO auto_reply_messages(account_id,message_id,sender,status) VALUES(?,?,?,'replied')",(account,str(i),'sent_one@broker.test'))
+            db.execute("INSERT INTO auto_reply_messages(account_id,message_id,sender,status) VALUES(?,?,?,'replied')",(account,str(i),f'contact{i}@broker.test'))
         db.commit()
         yield db
 
