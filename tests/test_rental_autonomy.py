@@ -78,7 +78,8 @@ def test_requests_for_calls_or_application_prerequisites_continue_automatically(
         assert data['messages'][-1]['status']=='replied' and len(data['outbox'])==2
         assert data['cases'][0]['status']=='collecting'
         if name=='phone':
-            assert 'request for a call has been noted' in data['outbox'][-1]['body']
+            assert 'request for a call has been noted' not in data['outbox'][-1]['body']
+            assert 'arrange a call' in data['outbox'][-1]['body'] or 'follow up' in data['outbox'][-1]['body']
             assert db.execute('SELECT COUNT(*) n FROM rental_call_requests').fetchone()['n']==1
 
 

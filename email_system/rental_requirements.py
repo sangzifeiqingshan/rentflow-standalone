@@ -658,9 +658,26 @@ def compensation_question(field):
             'The fee is negotiable. What amount, currency and billing basis would you consider reasonable?')
 
 
-def _formality_variant(style_id, key, groups):
+def _normalize_wording(text):
+    return ' '.join(str(text or '').split()).casefold()
+
+
+def _formality_variant(style_id, key, groups, avoid_texts=(), salt=''):
     options = groups.get(style_formality(style_id)) or groups['neutral']
-    return style_variant(style_id, options, key)
+    options = tuple(options) if isinstance(options, (tuple, list)) else (options,)
+    if not options:
+        return ''
+    if len(options) == 1:
+        return options[0]
+    base = f'{key}|{salt}' if salt else key
+    start = zlib.crc32(f"{get_style(style_id)['id']}|{base}".encode('utf-8')) % len(options)
+    avoid = [_normalize_wording(text) for text in avoid_texts or () if _normalize_wording(text)]
+    for offset in range(len(options)):
+        candidate = options[(start + offset) % len(options)]
+        norm = _normalize_wording(candidate)
+        if not any(norm in prior for prior in avoid):
+            return candidate
+    return options[start]
 
 
 _READY_VARIANTS = {
@@ -846,17 +863,47 @@ def _reply_body(state, decision):
     return f'{greeting}\n\n' + '\n\n'.join(questions)
 
 
-def _policy_answers(state):
+_COMPANY_LEGAL_QUESTION = re.compile(
+    r'\bcompany\s+(?:name|details?|info|information|profile|registration|address|record|entity)\b'
+    r'|\bregistration(?:\s+(?:number|state|date|details?|info))?\b|\bregistered\b|\bEIN\b|\btax\s*(?:id|number)\b'
+    r'|\blegal\s+(?:name|entity|structure)\b|\bincorporat(?:ed|ion)\b|\bformation\b|\bformed\b|\bLLC\b|\bentity type\b'
+    r'|\barticles of (?:organization|incorporation)\b|公司名称|公司资料|公司信息|注册|税号', re.I)
+
+
+def _policy_answers(state, *, general=True):
     """Answer known rental preferences in the contact's style without inventing facts."""
     answers = []
     preferences = state.get('reply_preferences', {})
+    preferences = preferences if isinstance(preferences, dict) else {}
     style_id = state_style(state)
     from .rental_autonomy import enabled as autonomous
     automatic = autonomous()
     current_text = state.get('current_business_text', '')
+    turn_salt = str(state.get('current_message_key') or '')
+    prior_replies = []
+    for item in state.get('recent_replies') or []:
+        if isinstance(item, str) and item.strip():
+            prior_replies.append(item)
+    for item in state.get('history') or []:
+        if isinstance(item, dict) and item.get('speaker') == 'assistant' and item.get('text'):
+            prior_replies.append(str(item['text']))
+    avoid = list(dict.fromkeys(_normalize_wording(text) for text in prior_replies if _normalize_wording(text)))[-8:]
+
+    def reused(text):
+        norm = _normalize_wording(text)
+        return bool(norm) and any(norm in prior for prior in avoid)
+
     identity_text = current_text or '\n'.join(
         question for question in state.get('questions', []) if isinstance(question, str))
-    identity = identity_answer(identity_text, preferences, style_id=style_id) if identity_text else None
+    identity = None
+    if identity_text:
+        for attempt in range(3):
+            use_salt = f'{turn_salt}:{attempt}' if attempt else turn_salt
+            candidate = identity_answer(identity_text, preferences, style_id=style_id,
+                                        salt=use_salt, avoid_texts=avoid)
+            identity = candidate
+            if not candidate or not any(reused(item) for item in candidate['answers']):
+                break
     if identity:
         for item in identity['answers']:
             if item not in answers:
@@ -864,36 +911,82 @@ def _policy_answers(state):
     from .call_requests import requested as call_requested
     wants_call = automatic and call_requested(current_text)
 
+    def group(value):
+        return tuple(value) if isinstance(value, (tuple, list)) else (value,)
+
     def pick(key, formal, neutral, casual):
         return _formality_variant(style_id, key, {
-            'formal': (formal,), 'neutral': (neutral,), 'casual': (casual,)})
+            'formal': group(formal), 'neutral': group(neutral), 'casual': group(casual)},
+            avoid_texts=avoid, salt=turn_salt)
 
     size_value = preferences.get('office_size')
-    if size_value and re.search(r'不限|unrestricted|no fixed',size_value,re.I):
-        size='We have no fixed minimum or maximum floor area. An independent office is suitable if it meets our other requirements and total monthly rent is within USD 5,000.'
+    if size_value and re.search(r'不限|unrestricted|no fixed', size_value, re.I):
+        size = pick('policy_size_unrestricted',
+            ('We have no fixed minimum or maximum floor area. An independent office is suitable if it meets our other requirements and total monthly rent is within USD 5,000.',
+             'We have no fixed minimum or maximum floor area; an independent office works if it meets our other requirements and total monthly rent stays within USD 5,000.',
+             'We have no fixed minimum or maximum floor area in mind. Please suggest independent offices that meet our other requirements and stay within USD 5,000 total monthly rent.'),
+            ('We have no fixed minimum or maximum floor area. An independent office is suitable if it meets our other requirements and total monthly rent is within USD 5,000.',
+             'We have no fixed minimum or maximum floor area, so any independent office that fits our other requirements and the USD 5,000 total monthly rent works.',
+             'We have no fixed minimum or maximum floor area in mind. Please send independent offices that meet our other requirements and stay within USD 5,000 total monthly rent.'),
+            ('We have no fixed minimum or maximum floor area. If an independent office fits our other requirements and stays within USD 5,000 total monthly rent, it works for us.',
+             'We have no fixed minimum or maximum floor area, so send any independent office that meets our other requirements and the USD 5,000 total monthly budget.',
+             'We have no fixed minimum or maximum floor area in mind. Just share independent offices that fit our other requirements and stay within USD 5,000 a month in total.'))
     elif size_value:
         size = pick('policy_size_known',
-                    f'Our confirmed office size preference is: {size_value}. Please suggest independent commercial office options with total monthly rent up to USD 5,000.',
-                    f'Our confirmed office size preference is: {size_value}. Please suggest independent commercial office options with total monthly rent up to USD 5,000.',
-                    f'Our confirmed office size preference is: {size_value}. Please suggest independent commercial office options with total monthly rent up to USD 5,000.')
+                    (f'Our confirmed office size preference is: {size_value}. Please suggest independent office options with total monthly rent up to USD 5,000.',
+                     f'Our confirmed office size preference is: {size_value}. Please share independent office options within a total monthly rent of USD 5,000.',
+                     f'Our confirmed office size preference is: {size_value}. Any independent office within USD 5,000 total monthly rent would work if it matches that size.'),
+                    (f'Our confirmed office size preference is: {size_value}. Please suggest independent office options with total monthly rent up to USD 5,000.',
+                     f'Our confirmed office size preference is: {size_value}. Please share independent office options within a total monthly rent of USD 5,000.',
+                     f'Our confirmed office size preference is: {size_value}. Any independent office within USD 5,000 total monthly rent would work if it matches that size.'),
+                    (f'Our confirmed office size preference is: {size_value}. Please send independent office options with total monthly rent up to USD 5,000.',
+                     f'Our confirmed office size preference is: {size_value}. Send over independent office options within USD 5,000 total monthly rent.',
+                     f'Our confirmed office size preference is: {size_value}. An independent office within USD 5,000 total monthly rent works if it fits that size.'))
     else:
         size = pick('policy_size_unknown',
-                    'We have not confirmed a precise size or square-footage requirement. Please suggest independent commercial office options with total monthly rent up to USD 5,000.',
-                    'We have not confirmed a precise size or square-footage requirement. Please suggest independent commercial office options with total monthly rent up to USD 5,000.',
-                    'We have not confirmed a precise size or square-footage requirement yet. Please suggest independent commercial office options with total monthly rent up to USD 5,000.')
+                    ('We have not confirmed a precise size or square-footage requirement. Please suggest independent office options with total monthly rent up to USD 5,000.',
+                     'We have not confirmed a precise size or square-footage requirement yet. Please share independent office options with total monthly rent up to USD 5,000.',
+                     'We have not confirmed a precise size or square-footage requirement. Any independent office within USD 5,000 total monthly rent can be considered.'),
+                    ('We have not confirmed a precise size or square-footage requirement. Please suggest independent office options with total monthly rent up to USD 5,000.',
+                     'We have not confirmed a precise size or square-footage requirement yet. Please share independent office options with total monthly rent up to USD 5,000.',
+                     'We have not confirmed a precise size or square-footage requirement. Any independent office within USD 5,000 total monthly rent can be considered.'),
+                    ('We have not confirmed a precise size or square-footage requirement yet. Please send independent office options with total monthly rent up to USD 5,000.',
+                     'We have not confirmed a precise size or square-footage requirement. Just share independent office options within USD 5,000 total monthly rent.',
+                     'We have not confirmed a precise size or square-footage requirement yet. Any independent office within USD 5,000 total monthly rent works for us.'))
     location_value = preferences.get('search_area')
     if location_value and re.search(r'不限|unrestricted|no.{0,10}restriction',location_value,re.I):
-        location='We do not restrict the city or neighborhood. Please share any independent offices that meet our other requirements and total monthly rent budget of up to USD 5,000.'
+        location = pick('policy_location_unrestricted',
+            ('We do not restrict the city or neighborhood. Please share any independent offices that meet our other requirements and total monthly rent budget of up to USD 5,000.',
+             'We do not restrict the city or neighborhood, so please send any independent offices that fit our other requirements and the USD 5,000 total monthly rent budget.',
+             'We do not restrict the city or neighborhood; any independent office that meets our other requirements and stays within USD 5,000 total monthly rent works for us.'),
+            ('We do not restrict the city or neighborhood. Please share any independent offices that meet our other requirements and total monthly rent budget of up to USD 5,000.',
+             'We do not restrict the city or neighborhood, so please send any independent offices that fit our other requirements and the USD 5,000 total monthly rent budget.',
+             'We do not restrict the city or neighborhood; any independent office that meets our other requirements and stays within USD 5,000 total monthly rent works for us.'),
+            ('We do not restrict the city or neighborhood. Share any independent offices that meet our other requirements and stay within USD 5,000 total monthly rent.',
+             'We do not restrict the city or neighborhood, so send over any independent offices that fit our other requirements and the USD 5,000 total monthly budget.',
+             'We do not restrict the city or neighborhood; any independent office that fits our other requirements and stays within USD 5,000 a month in total works for us.'))
     elif location_value:
         location = pick('policy_location_known',
-                        f'Our confirmed search area is: {location_value}. Please share the locations of suitable independent commercial offices you represent; we will confirm whether they fit.',
-                        f'Our confirmed search area is: {location_value}. Please share the locations of suitable independent commercial offices you represent; we will confirm whether they fit.',
-                        f'Our confirmed search area is: {location_value}. Please share the locations of suitable independent commercial offices you represent, and we will check whether they fit.')
+                        (f'Our confirmed search area is: {location_value}. Please share the locations of suitable independent offices you represent; we will confirm whether they fit.',
+                         f'Our confirmed search area is: {location_value}. Please share suitable independent offices in that area and we will confirm whether they fit.',
+                         f'Our confirmed search area is: {location_value}. Please send the locations of suitable independent offices you represent, and we will check whether they fit.'),
+                        (f'Our confirmed search area is: {location_value}. Please share the locations of suitable independent offices you represent; we will confirm whether they fit.',
+                         f'Our confirmed search area is: {location_value}. Please share suitable independent offices in that area and we will confirm whether they fit.',
+                         f'Our confirmed search area is: {location_value}. Please send the locations of suitable independent offices you represent, and we will check whether they fit.'),
+                        (f'Our confirmed search area is: {location_value}. Please share the locations of suitable independent offices you represent, and we will check whether they fit.',
+                         f'Our confirmed search area is: {location_value}. Send over suitable independent offices in that area and we will confirm whether they fit.',
+                         f'Our confirmed search area is: {location_value}. Share the locations of suitable independent offices you represent and we will check whether they fit.'))
     else:
         location = pick('policy_location_unknown',
-                        'We have not confirmed a preferred city, neighborhood or search area. Please share the locations of suitable independent commercial offices you represent; we will confirm whether they fit.',
-                        'We have not confirmed a preferred city, neighborhood or search area. Please share the locations of suitable independent commercial offices you represent; we will confirm whether they fit.',
-                        'We have not confirmed a preferred city, neighborhood or search area yet. Please share the locations of suitable independent commercial offices you represent, and we will check whether they fit.')
+                        ('We have not confirmed a preferred city, neighborhood or search area. Please share the locations of suitable independent offices you represent; we will confirm whether they fit.',
+                         'We have not confirmed a preferred city, neighborhood or search area yet. Please share the locations of suitable independent offices you represent, and we will check whether they fit.',
+                         'We have not confirmed a preferred city, neighborhood or search area. Please send the locations of suitable independent offices you represent; we will confirm whether they work for us.'),
+                        ('We have not confirmed a preferred city, neighborhood or search area. Please share the locations of suitable independent offices you represent; we will confirm whether they fit.',
+                         'We have not confirmed a preferred city, neighborhood or search area yet. Please share the locations of suitable independent offices you represent, and we will check whether they fit.',
+                         'We have not confirmed a preferred city, neighborhood or search area. Please send the locations of suitable independent offices you represent; we will confirm whether they work for us.'),
+                        ('We have not confirmed a preferred city, neighborhood or search area yet. Please share the locations of suitable independent offices you represent, and we will check whether they fit.',
+                         'We have not confirmed a preferred city, neighborhood or search area. Send the locations of suitable independent offices you represent; we will confirm whether they fit.',
+                         'We have not confirmed a preferred city, neighborhood or search area yet. Share the locations of suitable independent offices you represent, and we will check whether they work for us.'))
     activity_value = preferences.get('tenant_business_activity')
     if automatic:
         activity_sentence = business_sentence(activity_value, style_id, salt='policy_activity') if activity_value else ''
@@ -901,41 +994,92 @@ def _policy_answers(state):
             activity = 'We are looking for independent office use. ' + activity_sentence
         elif activity_value:
             activity = pick('policy_activity_unknown',
-                            'We are looking for independent office use. The exact tenant business activity has not been supplied yet. Please share permitted office uses while we confirm the application details.',
-                            'We are looking for independent office use. The exact tenant business activity has not been supplied yet. Please share permitted office uses while we confirm the application details.',
-                            'We are looking for independent office use. We have not supplied the exact business activity yet. Please share permitted office uses while we confirm the application details.')
+                            ('We are looking for independent office use. The exact business activity is still being confirmed; please share permitted office uses while we confirm the application details.',
+                             'We are looking for independent office use. The tenant business activity is still being confirmed; please share permitted office uses in the meantime.',
+                             'We need independent office use. The exact business activity is still being confirmed, so please share permitted office uses while we confirm it.'),
+                            ('We are looking for independent office use. The exact business activity is still being confirmed; please share permitted office uses while we confirm the application details.',
+                             'We are looking for independent office use. The tenant business activity is still being confirmed; please share permitted office uses in the meantime.',
+                             'We need independent office use. The exact business activity is still being confirmed, so please share permitted office uses while we confirm it.'),
+                            ('We are looking for independent office use. We are still confirming the exact business activity; please share permitted office uses while we check.',
+                             'We need independent office use. The tenant business activity is still being confirmed, so please share permitted office uses in the meantime.',
+                             'We are looking for independent office use. The exact business activity is still being confirmed; please share permitted office uses while we confirm it.'))
         else:
             activity = pick('policy_activity_unknown',
-                            'We are looking for independent office use. The exact tenant business activity has not been supplied yet. Please share permitted office uses while we confirm the application details.',
-                            'We are looking for independent office use. The exact tenant business activity has not been supplied yet. Please share permitted office uses while we confirm the application details.',
-                            'We are looking for independent office use. We have not supplied the exact business activity yet. Please share permitted office uses while we confirm the application details.')
+                            ('We are looking for independent office use. The exact business activity is still being confirmed; please share permitted office uses while we confirm the application details.',
+                             'We are looking for independent office use. The tenant business activity is still being confirmed; please share permitted office uses in the meantime.',
+                             'We need independent office use. The exact business activity is still being confirmed, so please share permitted office uses while we confirm it.'),
+                            ('We are looking for independent office use. The exact business activity is still being confirmed; please share permitted office uses while we confirm the application details.',
+                             'We are looking for independent office use. The tenant business activity is still being confirmed; please share permitted office uses in the meantime.',
+                             'We need independent office use. The exact business activity is still being confirmed, so please share permitted office uses while we confirm it.'),
+                            ('We are looking for independent office use. We are still confirming the exact business activity; please share permitted office uses while we check.',
+                             'We need independent office use. The tenant business activity is still being confirmed, so please share permitted office uses in the meantime.',
+                             'We are looking for independent office use. The exact business activity is still being confirmed; please share permitted office uses while we confirm it.'))
     else:
         activity = pick('policy_activity_manual',
-                        'We are looking for independent office use. The application team will confirm the tenant company and its exact business activity; we will not invent those details.',
-                        'We are looking for independent office use. The application team will confirm the tenant company and its exact business activity; we will not invent those details.',
-                        'We are looking for independent office use. The application team will confirm the tenant company and its exact business activity; we will not make those details up.')
+                        ('We are looking for independent office use. The application team will confirm the tenant company and its exact business activity; we will not invent those details.',
+                         'We need independent office use. The application team will confirm the tenant company and its exact business activity, and we will not invent those details.',
+                         'Our use is an independent office. The application team will confirm the tenant company and its exact business activity; we will not invent those details.'),
+                        ('We are looking for independent office use. The application team will confirm the tenant company and its exact business activity; we will not invent those details.',
+                         'We need independent office use. The application team will confirm the tenant company and its exact business activity, and we will not invent those details.',
+                         'Our use is an independent office. The application team will confirm the tenant company and its exact business activity; we will not invent those details.'),
+                        ('We are looking for independent office use. The application team will confirm the tenant company and its exact business activity; we will not make those details up.',
+                         "We need independent office use. The application team will confirm the tenant company and its exact business activity, and we won't make those details up.",
+                         "It's for independent office use. The application team will confirm the tenant company and its exact business activity; we won't make those details up."))
     viewing_value = preferences.get('viewing_availability')
     if automatic:
         viewing = pick('policy_viewing_auto',
-                       'We can continue by email and review videos remotely. Could you send indoor and outdoor videos of the actual office, or offer a remote viewing option? No in-person visit has been booked.',
-                       'We can continue by email and review videos remotely. Could you send indoor and outdoor videos of the actual office, or offer a remote viewing option? No in-person visit has been booked.',
-                       'We can keep this by email and review videos remotely. Could you send indoor and outdoor videos of the actual office, or offer a remote viewing option? No in-person visit has been booked.')
+                       ('We can continue by email and review videos remotely. Could you send indoor and outdoor videos of the actual office, or offer a remote viewing option? No in-person visit has been booked.',
+                        'We can keep this by email and review videos remotely. Could you send indoor and outdoor videos of the actual office, or offer a remote viewing option? No in-person visit has been booked.',
+                        'We are happy to review videos remotely by email. Could you send indoor and outdoor videos of the actual office, or offer another remote viewing option? No in-person visit has been booked.'),
+                       ('We can continue by email and review videos remotely. Could you send indoor and outdoor videos of the actual office, or offer a remote viewing option? No in-person visit has been booked.',
+                        'We can keep this by email and review videos remotely. Could you send indoor and outdoor videos of the actual office, or offer a remote viewing option? No in-person visit has been booked.',
+                        'We are happy to review videos remotely by email. Could you send indoor and outdoor videos of the actual office, or offer another remote viewing option? No in-person visit has been booked.'),
+                       ('We can keep this by email and review videos remotely. Could you send indoor and outdoor videos of the actual office, or offer a remote viewing option? No in-person visit has been booked.',
+                        'We can review videos remotely by email. Could you send indoor and outdoor videos of the actual place, or offer another remote viewing option? No in-person visit has been booked.',
+                        'We can continue by email and review videos remotely. Send indoor and outdoor videos of the actual office if you can, or offer a remote viewing option. No in-person visit has been booked.'))
     else:
-        viewing_prefix = pick('policy_viewing_prefix',
-                              f'Our team has indicated this availability for discussing a viewing: {viewing_value}. ' if viewing_value else 'Our team has not confirmed its availability or a viewing time. ',
-                              f'Our team has indicated this availability for discussing a viewing: {viewing_value}. ' if viewing_value else 'Our team has not confirmed its availability or a viewing time. ',
-                              f'Our team has indicated this availability for discussing a viewing: {viewing_value}. ' if viewing_value else 'Our team has not confirmed its availability or a viewing time yet. ')
+        if viewing_value:
+            viewing_prefix = pick('policy_viewing_prefix_known',
+                                  (f'Our team has indicated this availability for discussing a viewing: {viewing_value}. ',
+                                   f'Our team has shared this availability for a viewing discussion: {viewing_value}. ',
+                                   f'For a viewing discussion, our team has indicated this availability: {viewing_value}. '),
+                                  (f'Our team has indicated this availability for discussing a viewing: {viewing_value}. ',
+                                   f'Our team has shared this availability for a viewing discussion: {viewing_value}. ',
+                                   f'For a viewing discussion, our team has indicated this availability: {viewing_value}. '),
+                                  (f'Our team has indicated this availability for discussing a viewing: {viewing_value}. ',
+                                   f'Our team can discuss a viewing around this availability: {viewing_value}. ',
+                                   f'For a viewing discussion, our team has indicated this availability: {viewing_value}. '))
+        else:
+            viewing_prefix = pick('policy_viewing_prefix',
+                                  ('Our team has not confirmed its availability or a viewing time. ',
+                                   'Our team has not confirmed its availability or a viewing time yet. ',
+                                   'Our team has not confirmed its availability or a viewing time for now. '),
+                                  ('Our team has not confirmed its availability or a viewing time. ',
+                                   'Our team has not confirmed its availability or a viewing time yet. ',
+                                   'Our team has not confirmed its availability or a viewing time for now. '),
+                                  ('Our team has not confirmed its availability or a viewing time yet. ',
+                                   'Our team has not confirmed its availability or a viewing time for now. ',
+                                   'Our team has not confirmed its availability or a viewing time. '))
         viewing_suffix = pick('policy_viewing_suffix',
-                              'Please share proposed dates, times and the time zone. Our team needs to confirm availability before any visit is booked; no appointment has been confirmed.',
-                              'Please share proposed dates, times and the time zone. Our team needs to confirm availability before any visit is booked; no appointment has been confirmed.',
-                              'Please share proposed dates, times and the time zone. Our team needs to confirm availability before any visit is booked; no appointment has been confirmed.')
+                              ('Please share proposed dates, times and the time zone. Our team needs to confirm availability before any visit is booked; no appointment has been confirmed.',
+                               'Please send proposed dates, times and the time zone. Our team must confirm availability before a visit is booked; no appointment has been confirmed.',
+                               'Could you share a few proposed dates, times and the time zone? Our team needs to confirm availability first; no appointment has been confirmed.'),
+                              ('Please share proposed dates, times and the time zone. Our team needs to confirm availability before any visit is booked; no appointment has been confirmed.',
+                               'Please send proposed dates, times and the time zone. Our team must confirm availability before a visit is booked; no appointment has been confirmed.',
+                               'Could you share a few proposed dates, times and the time zone? Our team needs to confirm availability first; no appointment has been confirmed.'),
+                              ('Please share proposed dates, times and the time zone. Our team needs to confirm availability before any visit is booked; no appointment has been confirmed.',
+                               'Send over proposed dates, times and the time zone. Our team must confirm availability before a visit is booked; no appointment has been confirmed.',
+                               'Could you share a few dates and times, with the time zone? Our team needs to confirm availability first; no appointment has been confirmed.'))
         viewing = viewing_prefix + viewing_suffix
 
     for question in state.get('questions', []):
+        if not isinstance(question, str) or not question.strip():
+            continue
         identity_topics = classify_identity(question).get('topics')
         from .company_library import company_answers
         known_company_answers = company_answers(preferences, question, style_id=style_id,
-                                                exclude_topics=identity_topics or ())
+                                                exclude_topics=identity_topics or (),
+                                                salt=turn_salt, avoid_texts=avoid)
         for answer in known_company_answers:
             if answer not in answers: answers.append(answer)
         if identity_topics:
@@ -948,62 +1092,194 @@ def _policy_answers(state):
              handler_sentence(style_id, salt='identity')),
             (r'what (?:are you looking for|kind of (?:space|office))',
              pick('policy_space',
-                  'We are looking for a separate, independent commercial office with full independent water and electricity bills. Our total monthly rent budget is up to USD 5,000.',
-                  'We are looking for a separate, independent commercial office with full independent water and electricity bills. Our total monthly rent budget is up to USD 5,000.',
-                  'We need a separate, independent commercial office with full independent water and electricity bills. Our total monthly rent budget is up to USD 5,000.')),
-            (r'what size|square footage|how many.{0,12}(?:sq|square)|how (?:much|large).{0,15}(?:space|area)|floor.area|面积|多大', size),
-            (r'(?:what|which|preferred|target).{0,30}(?:city|cities|location|neighbou?rhood|region|market)|locations? of preference|(?:what|which) area|where.{0,25}(?:looking|search|office|locat)|地区|区域|城市|哪个区', location),
+                  ('We are looking for a separate, independent commercial office with full independent water and electricity bills. Our total monthly rent budget is up to USD 5,000.',
+                   'We need a separate, independent commercial office with full independent water and electricity bills, and our total monthly rent budget is up to USD 5,000.',
+                   'Our requirement is a separate, independent commercial office with its own water and electricity bills, within a total monthly rent of USD 5,000.'),
+                  ('We are looking for a separate, independent commercial office with full independent water and electricity bills. Our total monthly rent budget is up to USD 5,000.',
+                   'We need a separate, independent commercial office with full independent water and electricity bills, and our total monthly rent budget is up to USD 5,000.',
+                   'Our requirement is a separate, independent commercial office with its own water and electricity bills, within a total monthly rent of USD 5,000.'),
+                  ('We need a separate, independent commercial office with full independent water and electricity bills. Our total monthly rent budget is up to USD 5,000.',
+                   'We are after a separate, independent commercial office with its own water and electricity bills, with total monthly rent up to USD 5,000.',
+                   'A separate, independent commercial office with full water and electricity bills is what we need, within USD 5,000 total monthly rent.'))),
+            (r'what size|square footage|how many.{0,12}(?:sq|square)|how (?:much|large).{0,15}(?:space|area)|floor.area|how big|size requirement|space requirement|面积|多大', size),
+            (r'(?:what|which|preferred|target).{0,30}(?:city|cities|location|neighbou?rhood|region|market)|locations? of preference|(?:what|which) area|(?:what|which) part of\b|where.{0,25}(?:looking|search|office|locat)|where\b[^?.\n]{0,40}(?:in|near|at|around|prefer|want|need|consider|target)|(?:looking|searching|considering|want|need)\s+(?:to be\s+)?(?:in|around)\b|(?-i:\b(?:office|space)\s+in\s+[A-Z])|地区|区域|城市|哪个区', location),
             (r'proposed use|intended use|what.{0,30}(?:use|business)|business.{0,25}(?:conduct|occup)|description of (?:the|your) use|用途|经营', activity),
+            (r'\bNNN\b|\bCAM\b|operating expenses?|\bnets\b|\bgross\b|\bnet of\b|what does the rent include|what(?:\'s| is) included in the rent|triple net|物业费|管理费|含税|包税',
+             pick('policy_nnn',
+                  ('Our USD 5,000 budget is for the total monthly rent, including NNN, CAM and any other mandatory property charges. Please quote the all-in monthly figure.',
+                   'The USD 5,000 limit covers the total monthly rent, including NNN, CAM and other mandatory charges, so please share the all-in monthly rent.',
+                   'We treat the USD 5,000 budget as total monthly rent, inclusive of NNN, CAM and any other mandatory property charges. Please send the all-in monthly amount.'),
+                  ('Our USD 5,000 budget covers the total monthly rent, including NNN, CAM and any other mandatory charges. Please quote the all-in monthly figure.',
+                   'The USD 5,000 limit is for total monthly rent, including NNN, CAM and other mandatory property charges, so please share the all-in monthly rent.',
+                   'We count NNN, CAM and other mandatory charges inside the USD 5,000 total monthly rent. Please send the all-in monthly amount.'),
+                  ('Our USD 5,000 budget is for the total monthly rent, including NNN, CAM and any other mandatory charges. Please send the all-in monthly figure.',
+                   'We look at total monthly rent, including NNN, CAM and other mandatory property charges, within USD 5,000. Please quote the all-in monthly rent.',
+                   'NNN, CAM and other mandatory charges need to be inside the USD 5,000 total monthly rent. Please send the all-in monthly amount.'))),
+            (r'\bwarehouse\b|\bstorage space\b|\bstorage\b|\bindustrial\b|\bzoning\b|\bpermitted use\b|\boffice use\b|\bfor (?:an? )?(?:office|warehouse|storage)\b',
+             pick('policy_use_type',
+                  ('We only need a separate, independent office for our own use, not a warehouse or storage space.',
+                   'Our requirement is a separate, independent office rather than a warehouse, storage space or industrial unit.',
+                   'We are looking for a private, independent office, not a warehouse or storage space.'),
+                  ('We only need a separate, independent office, not a warehouse or storage space.',
+                   'We are looking for an independent office rather than a warehouse or storage unit.',
+                   'Our requirement is a separate office for our own use, not warehouse or storage space.'),
+                  ('We only need a separate, independent office, not a warehouse or storage space.',
+                   'We are after an independent office rather than a warehouse or storage unit.',
+                   'A separate office for our own use is all we need, not warehouse or storage space.'))),
+            (r'\bparking\b',
+             pick('policy_parking',
+                  ('Parking is not one of our requirements; the key points are an independent office, separate water and electricity bills, and total monthly rent within USD 5,000.',
+                   'We do not have a parking requirement. The main requirement is a separate, independent office with its own water and electricity bills and total monthly rent up to USD 5,000.',
+                   'Parking does not affect whether an office works for us; we mainly need an independent office with separate water and electricity bills within our USD 5,000 total monthly budget.'),
+                  ('Parking is not one of our requirements; the key points are an independent office, separate water and electricity bills, and total monthly rent within USD 5,000.',
+                   'We do not have a parking requirement. The main requirement is a separate, independent office with its own water and electricity bills and total monthly rent up to USD 5,000.',
+                   'Parking does not affect whether an office works for us; we mainly need an independent office with separate water and electricity bills within our USD 5,000 total monthly budget.'),
+                  ('Parking is not one of our requirements. What matters is an independent office, separate water and electricity bills, and total monthly rent within USD 5,000.',
+                   'We do not need parking. We mainly need a separate, independent office with its own water and electricity bills within USD 5,000 total monthly rent.',
+                   'Parking does not affect whether an office works for us. We mainly need an independent office with separate water and electricity bills within our USD 5,000 monthly budget.'))),
+            (r'\bhow many (?:offices?|rooms?|suites?|desks?)\b|\boffice count\b|\breception(?: area|ist)?\b|\bfront desk\b|\bconference room\b|\bmeeting room\b|\brestroom\b',
+             pick('policy_office_count',
+                  ('We need one separate, independent office for our own use. We do not have a reception area or conference room requirement.',
+                   'A single independent office is enough for us, and we do not need a reception area or conference room.',
+                   'We only need one independent office for our own use; a reception area or conference room is not required.'),
+                  ('We need one separate, independent office for our own use. We do not have a reception area or conference room requirement.',
+                   'A single independent office is enough for us, and we do not need a reception area or conference room.',
+                   'We only need one independent office for our own use; a reception area or conference room is not required.'),
+                  ('We just need one separate, independent office for our own use. We do not need a reception area or conference room.',
+                   'One independent office is enough for us, and we do not need a reception area or conference room.',
+                   'We only need a single independent office for our own use; no reception area or conference room is required.'))),
+            (r'\bmove[ -]?in\b|\bwhen\b[^?.\n]{0,30}\b(?:move|start|occupy|occupancy|take possession)\b|\bhow soon\b[^?.\n]{0,30}\b(?:need|want|move|start|occupy|take)\b|\bpossession\b|\bstart date\b|\blease start\b',
+             pick('policy_move_in',
+                  ('We do not have a fixed move-in date yet; once we find a suitable independent office we can agree a start date that fits the lease term.',
+                   'Our move-in timing is flexible. We can discuss a start date once we have the office terms and lease length.',
+                   'We have not fixed a move-in date; we are flexible on lease length and can agree the start date with the office terms.'),
+                  ('We do not have a fixed move-in date yet; once we find a suitable independent office we can agree a start date that fits the lease term.',
+                   'Our move-in timing is flexible. We can discuss a start date once we have the office terms and lease length.',
+                   'We have not fixed a move-in date; we are flexible on lease length and can agree the start date with the office terms.'),
+                  ('We have not fixed a move-in date yet. Once we find a suitable independent office, we can agree a start date that fits the lease term.',
+                   'Our move-in timing is flexible, and we can pick a start date once we have the office terms and lease length.',
+                   'We have not fixed a move-in date; lease length is flexible and we can agree the start date with the office terms.'))),
+            (r'\blease\b(?!\s+(?:application|form|documents?|agreement|draft|payment|deposit))|\bterm\b[^?.\n]{0,25}\b(?:ok|okay|work|fine|acceptable|agree|accept)\b|\bhow long\b|租期|租多久',
+             pick('policy_lease',
+                  ('We are flexible on lease length and can discuss the term you offer.',
+                   'We are flexible on lease length and can discuss whatever term you propose.',
+                   'We are flexible on lease length, so we can consider the term you offer.'),
+                  ('We are flexible on lease length and can discuss the term you offer.',
+                   'We are flexible on lease length and can discuss whatever term you propose.',
+                   'We are flexible on lease length, so we can consider the term you offer.'),
+                  ("We're flexible on lease length and can discuss whatever term you offer.",
+                   'We are flexible on lease length and can look at the term you propose.',
+                   'We are flexible on lease length, so the term you offer works for discussion.'))),
+            (r'like to tour|viewing|\b(?:can|could|may|shall) we\b[^?.\n]{0,25}\b(?:schedule|tour|visit|see|view|walk\s*through)\b|\b(?:schedule|arrange|book)\s+(?:a\s+|the\s+)?(?:visit|tour|viewing|walkthrough)\b|\b(?:tour|visit|view|see)\s+(?:it|the (?:office|space|property|suite))\b|\bwould you like to (?:see|show|tour|visit|arrange|schedule)\b|\btour\b|\bwalkthrough\b|\bshow me the\b|\bcan you (?:tour|visit)\b|when.{0,25}(?:tour|visit)|(?:available|free).{0,35}(?:tour|visit)|参观|看房', viewing),
+            (r'\bstill (?:available|looking|in the market|interested|searching|open)\b|\bis (?:the|this|it) (?:office|space|property|suite) still\b|\bare you still\b',
+             pick('policy_still_looking',
+                  ('Yes, we are still looking for a suitable independent office with total monthly rent up to USD 5,000 and flexible lease length. Please let us know if the office is still available.',
+                   'We are still in the market for an independent office within USD 5,000 total monthly rent and flexible lease length. Could you confirm whether the office is still available?',
+                   'Yes, our search is still active for an independent office with total monthly rent up to USD 5,000. Please share whether the office is still available, with its address, size and total monthly rent.'),
+                  ('Yes, we are still looking for a suitable independent office with total monthly rent up to USD 5,000 and flexible lease length. Please let us know if the office is still available.',
+                   'We are still in the market for an independent office within USD 5,000 total monthly rent and flexible lease length. Could you confirm whether the office is still available?',
+                   'Yes, our search is still active for an independent office with total monthly rent up to USD 5,000. Please share whether the office is still available, with its address, size and total monthly rent.'),
+                  ('Yes, we are still looking for a suitable independent office within USD 5,000 total monthly rent and flexible lease length. Let us know if the office is still available.',
+                   'We are still in the market for an independent office within USD 5,000 total monthly rent and flexible lease length. Can you confirm the office is still available?',
+                   'Yes, we are still searching for an independent office with total monthly rent up to USD 5,000. Please say whether the office is still available, with its address, size and total monthly rent.'))),
             (r'which suite|哪个.{0,5}(?:房|办公室)',
              pick('policy_suite',
-                  'Please identify the specific available suite and its address so we can keep each office and its conditions separate.',
-                  'Please identify the specific available suite and its address so we can keep each office and its conditions separate.',
-                  'Could you point us to the specific available suite and its address so we can keep each office and its conditions separate?')),
-            (r'like to tour|viewing|can you (?:tour|visit)|when.{0,25}(?:tour|visit)|(?:available|free).{0,35}(?:tour|visit)|参观|看房', viewing),
+                  ('Please identify the specific available suite and its address so we can keep each office and its conditions separate.',
+                   'Please share the specific suite and its address so we can keep each office and its conditions separate.',
+                   'Could you point us to the specific available suite and its address so we can keep each office and its conditions separate?'),
+                  ('Please identify the specific available suite and its address so we can keep each office and its conditions separate.',
+                   'Please share the specific suite and its address so we can keep each office and its conditions separate.',
+                   'Could you point us to the specific available suite and its address so we can keep each office and its conditions separate?'),
+                  ('Could you point us to the specific available suite and its address so we can keep each office and its conditions separate?',
+                   'Please share the specific suite and its address so we can keep each office and its conditions separate.',
+                   'Which specific suite is it, and what is its address, so we can keep each office and its conditions separate?'))),
             (r'budget|maximum.{0,15}rent|how much.{0,20}(?:rent|pay)|预算|最高.{0,5}租金',
-             (_styled_answer(state, 'budget', 'budget_question_answer', 'inquiry',
-                             values={'budget': 'USD 5,000'}, salt='budget_answer')
-              or 'Our budget for the total monthly rent is up to USD 5,000.')),
-            (r'lease.{0,10}(?:term|length|duration)|how long|租期|租多久',
-             pick('policy_lease',
-                  'We are flexible on lease length and can discuss the term you offer.',
-                  'We are flexible on lease length and can discuss the term you offer.',
-                  "We're flexible on lease length and can discuss whatever term you offer.")),
+             ((_styled_answer(state, 'budget', 'budget_question_answer', 'inquiry',
+                              values={'budget': 'USD 5,000'}, salt='budget_answer')
+               if not reused(_styled_answer(state, 'budget', 'budget_question_answer', 'inquiry',
+                                            values={'budget': 'USD 5,000'}, salt='budget_answer'))
+               else '')
+              or pick('policy_budget',
+                      ('Our budget for the total monthly rent is up to USD 5,000.',
+                       'The total monthly rent budget is up to USD 5,000.',
+                       'We can go up to USD 5,000 per month in total rent.'),
+                      ('Our budget for the total monthly rent is up to USD 5,000.',
+                       'The total monthly rent budget is up to USD 5,000.',
+                       'We can go up to USD 5,000 per month in total rent.'),
+                      ('Our budget for the total monthly rent is up to USD 5,000.',
+                       'We can go up to USD 5,000 a month in total rent.',
+                       'The total monthly rent budget is USD 5,000 at most.')))),
             (r'deposit|payment schedule|押金|押一|付一',
              pick('policy_deposit',
-                  'We prefer a deposit equal to one month of rent, with rent paid monthly. Please let us know if you require a different arrangement.',
-                  'We prefer a deposit equal to one month of rent, with rent paid monthly. Please let us know if you require a different arrangement.',
-                  'We prefer one month of rent as a deposit, with rent paid monthly. Let us know if you need a different arrangement.')),
+                  ('We prefer a deposit equal to one month of rent, with rent paid monthly. Please let us know if you require a different arrangement.',
+                   'Our preferred arrangement is one month of rent as a deposit, with rent paid monthly. Let us know if you need something different.',
+                   'We prefer a one-month deposit and monthly rent payments. Please tell us if you require a different schedule.'),
+                  ('We prefer a deposit equal to one month of rent, with rent paid monthly. Please let us know if you require a different arrangement.',
+                   'Our preferred arrangement is one month of rent as a deposit, with rent paid monthly. Let us know if you need something different.',
+                   'We prefer a one-month deposit and monthly rent payments. Please tell us if you require a different schedule.'),
+                  ('We prefer one month of rent as a deposit, with rent paid monthly. Let us know if you need a different arrangement.',
+                   'Our preferred setup is a one-month deposit with rent paid monthly. Tell us if you need something different.',
+                   'We prefer a deposit of one month of rent and monthly rent payments. Let us know if that does not work.'))),
             (r'what.{0,20}(?:office|space)|requirements|shared|cowork|办公|什么.{0,8}房|要求',
              pick('policy_requirements',
-                  'We need a separate, independent commercial office environment, not shared/coworking space, with full independent water and electricity bills.',
-                  'We need a separate, independent commercial office environment, not shared/coworking space, with full independent water and electricity bills.',
-                  'We need a separate, independent commercial office, not shared or coworking space, with full independent water and electricity bills.')),
-            (r'video|film|record.{0,15}(?:inside|outside)|视频|拍摄',
+                  ('We need a separate, independent office environment, not shared/coworking space, with full independent water and electricity bills.',
+                   'We need a separate, independent office rather than shared or coworking space, with full independent water and electricity bills.',
+                   'Our requirement is a separate, independent office, not shared/coworking space, with its own water and electricity bills.'),
+                  ('We need a separate, independent office environment, not shared/coworking space, with full independent water and electricity bills.',
+                   'We need a separate, independent office rather than shared or coworking space, with full independent water and electricity bills.',
+                   'Our requirement is a separate, independent office, not shared/coworking space, with its own water and electricity bills.'),
+                  ('We need a separate, independent office, not shared or coworking space, with full independent water and electricity bills.',
+                   'We need a separate, independent office rather than shared or coworking space, with its own water and electricity bills.',
+                   'Our requirement is a separate, independent office, not shared/coworking space, with full water and electricity bills.'))),
+            (r'video|film|record.{0,15}(?:inside|outside)|\bsign(?:age)?\b|company.{0,20}name.{0,30}(?:door|entrance|outside)|门牌|招牌|视频|拍摄',
              pick('policy_video',
-                  'We need an indoor video and an outdoor video of the actual premises. The company-name sign only needs to appear outside at the entrance, not indoors. One outdoor clip can cover both the exterior condition and the sign if both are shown clearly.',
-                  'We need an indoor video and an outdoor video of the actual premises. The company-name sign only needs to appear outside at the entrance, not indoors. One outdoor clip can cover both the exterior condition and the sign if both are shown clearly.',
-                  'We need an indoor video and an outdoor video of the actual place. The company-name sign only needs to appear outside at the entrance, not indoors. One outdoor clip can cover both the exterior condition and the sign if both are shown clearly.')),
+                  ('We need an indoor video and an outdoor video of the actual premises. The company-name sign only needs to appear outside at the entrance, not indoors. One outdoor clip can cover both the exterior condition and the sign if both are shown clearly.',
+                   'We need an indoor video and an outdoor video of the actual office. The company-name sign only needs to be outside at the entrance, not indoors. One outdoor clip can cover the exterior condition and the sign when both are clear.',
+                   'An indoor video and an outdoor video of the actual space are needed. The company-name sign only needs to be shown outside at the entrance, not indoors. One outdoor clip can cover the exterior and the sign if both are clearly visible.'),
+                  ('We need an indoor video and an outdoor video of the actual premises. The company-name sign only needs to appear outside at the entrance, not indoors. One outdoor clip can cover both the exterior condition and the sign if both are shown clearly.',
+                   'We need an indoor video and an outdoor video of the actual office. The company-name sign only needs to be outside at the entrance, not indoors. One outdoor clip can cover the exterior condition and the sign when both are clear.',
+                   'An indoor video and an outdoor video of the actual space are needed. The company-name sign only needs to be shown outside at the entrance, not indoors. One outdoor clip can cover the exterior and the sign if both are clearly visible.'),
+                  ('We need an indoor video and an outdoor video of the actual place. The company-name sign only needs to appear outside at the entrance, not indoors. One outdoor clip can cover both the exterior condition and the sign if both are shown clearly.',
+                   'We need an indoor video and an outdoor video of the actual office. The company-name sign only needs to be outside at the entrance, not indoors. One outdoor clip can cover the exterior and the sign if both are clear.',
+                   'We need an indoor video and an outdoor video of the actual space. The company-name sign only needs to be shown outside at the entrance, not indoors. One outdoor clip can cover the exterior and the sign when both are visible.'))),
             (r'tip|compensat|filming.{0,12}(?:fee|cost)|service.{0,12}(?:fee|cost)|charge.{0,15}(?:video|mail)|小费|补偿|拍摄.{0,5}(?:收费|费用)|收费|多少钱',
              pick('policy_tip',
-                  'We are open to negotiating compensation for the requested filming and mail-handling work. Please quote the amount, currency, what it covers and how it is charged; we have not agreed to an amount yet.',
-                  'We are open to negotiating compensation for the requested filming and mail-handling work. Please quote the amount, currency, what it covers and how it is charged; we have not agreed to an amount yet.',
-                  'We are open to negotiating compensation for the filming and mail-handling work. Please quote the amount, currency, what it covers and how it is charged; we have not agreed to an amount yet.')),
+                  ('We are open to negotiating compensation for the requested filming and mail-handling work. Please quote the amount, currency, what it covers and how it is charged; we have not agreed to an amount yet.',
+                   'We are open to negotiating compensation for the filming and mail-handling work. Please quote the amount, currency, scope and billing basis; no amount has been agreed yet.',
+                   'We remain open to negotiating compensation for the filming and mail-handling work. Please quote the amount, currency, what it covers and how it is charged; nothing has been agreed yet.'),
+                  ('We are open to negotiating compensation for the requested filming and mail-handling work. Please quote the amount, currency, what it covers and how it is charged; we have not agreed to an amount yet.',
+                   'We are open to negotiating compensation for the filming and mail-handling work. Please quote the amount, currency, scope and billing basis; no amount has been agreed yet.',
+                   'We remain open to negotiating compensation for the filming and mail-handling work. Please quote the amount, currency, what it covers and how it is charged; nothing has been agreed yet.'),
+                  ('We are open to negotiating compensation for the filming and mail-handling work. Please quote the amount, currency, what it covers and how it is charged; we have not agreed to an amount yet.',
+                   'We are open to negotiating compensation for the filming and mail work. Please quote the amount, currency, scope and billing basis; no amount is agreed yet.',
+                   'We are still open to negotiating compensation for the filming and mail-handling work. Please quote the amount, currency, what it covers and how it is charged; nothing has been agreed yet.'))),
             (r'guarant|subleas|company\s+[AB]\b|担保|转租|[AB]公司',
              pick('policy_guarantee',
-                  'We can discuss a permitted sublease, or Company B as tenant with Company A providing a credit guarantee. Actual company details and terms will be confirmed for the application.',
-                  'We can discuss a permitted sublease, or Company B as tenant with Company A providing a credit guarantee. Actual company details and terms will be confirmed for the application.',
-                  'We can look at a permitted sublease, or Company B as tenant with Company A providing a credit guarantee. Actual company details and terms will be confirmed for the application.')),
+                  ('We can discuss a permitted sublease, or Company B as tenant with Company A providing a credit guarantee. Actual company details and terms will be confirmed for the application.',
+                   'We can discuss a permitted sublease, or Company B as tenant with Company A as credit guarantor. Actual company details and terms will be confirmed for the application.',
+                   'A permitted sublease is an option, and so is Company B as tenant with Company A providing a credit guarantee. Actual company details and terms will be confirmed for the application.'),
+                  ('We can discuss a permitted sublease, or Company B as tenant with Company A providing a credit guarantee. Actual company details and terms will be confirmed for the application.',
+                   'We can discuss a permitted sublease, or Company B as tenant with Company A as credit guarantor. Actual company details and terms will be confirmed for the application.',
+                   'A permitted sublease is an option, and so is Company B as tenant with Company A providing a credit guarantee. Actual company details and terms will be confirmed for the application.'),
+                  ('We can look at a permitted sublease, or Company B as tenant with Company A providing a credit guarantee. Actual company details and terms will be confirmed for the application.',
+                   'We can look at a permitted sublease, or Company B as tenant with Company A as credit guarantor. Actual company details and terms will be confirmed for the application.',
+                   'A permitted sublease is an option, and so is Company B as tenant with Company A providing a credit guarantee. Actual company details and terms will be confirmed for the application.'))),
         ):
             if re.search(pattern, question, re.I):
                 matched = True
                 if answer not in answers:
                     answers.append(answer)
-        if not matched and re.search(r'company|registration|EIN|tax|business|公司|资料|税号', question, re.I):
+        if not matched and _COMPANY_LEGAL_QUESTION.search(question):
             answer = pick('policy_company',
-                          'Company-specific legal details and documents will be confirmed for the application; we can continue discussing suitable offices and rental conditions meanwhile.',
-                          'Company-specific legal details and documents will be confirmed for the application; we can continue discussing suitable offices and rental conditions meanwhile.',
-                          'Company-specific legal details and documents will be confirmed for the application; we can keep discussing suitable offices and rental conditions meanwhile.')
+                          ('Company-specific legal details and documents will be confirmed for the application; we can continue discussing suitable offices and rental conditions meanwhile.',
+                           'Company-specific legal details and documents will be confirmed for the application. We can keep discussing suitable offices and rental conditions in the meantime.',
+                           'Company-specific legal details and documents will be confirmed for the application, so let us continue with suitable offices and rental conditions for now.'),
+                          ('Company-specific legal details and documents will be confirmed for the application; we can continue discussing suitable offices and rental conditions meanwhile.',
+                           'Company-specific legal details and documents will be confirmed for the application. We can keep discussing suitable offices and rental conditions in the meantime.',
+                           'Company-specific legal details and documents will be confirmed for the application, so let us continue with suitable offices and rental conditions for now.'),
+                          ('Company-specific legal details and documents will be confirmed for the application; we can keep discussing suitable offices and rental conditions meanwhile.',
+                           'Company-specific legal details and documents will be confirmed for the application. We can continue with suitable offices and rental conditions in the meantime.',
+                           'Company-specific legal details and documents will be confirmed for the application, so let us continue with suitable offices and rental conditions for now.'))
             if answer not in answers:
                 answers.append(answer)
         elif not matched and state.get('intent') == 'business':
@@ -1025,27 +1301,57 @@ def _policy_answers(state):
             if re.search(r'please advise|let me know when you have a moment|discuss the requirements',question,re.I) or re.search(r'sent me your email|regarding your inquiry|forwarded',current_text,re.I):
                 if re.search(r'please advise',current_text,re.I) and not re.search(r'discuss the requirements',current_text,re.I):
                     answer=pick('policy_referral',
-                        'Thank you for forwarding this. Could the person handling leasing share any available independent offices? We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.',
-                        'Thanks for forwarding this. Could the person handling leasing share any available independent offices? We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.',
-                        'Thanks for passing this on. Could whoever handles leasing share any available independent offices? We need an independent office with total monthly rent up to USD 5,000 and flexible lease length.')
+                        ('Thank you for forwarding this. Could the person handling leasing share any available independent offices? We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.',
+                         'Thanks for forwarding this. Could the person handling leasing share any available independent offices? We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.',
+                         'Thanks for passing this on. Could the person handling leasing share any available independent offices? We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.'),
+                        ('Thanks for forwarding this. Could the person handling leasing share any available independent offices? We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.',
+                         'Thank you for forwarding this. Could the person handling leasing share any available independent offices? We need an independent office with total monthly rent up to USD 5,000 and flexible lease length.',
+                         'Thanks for passing this on. Could the person handling leasing share any available independent offices? We need an independent office with total monthly rent up to USD 5,000 and flexible lease length.'),
+                        ('Thanks for passing this on. Could whoever handles leasing share any available independent offices? We need an independent office with total monthly rent up to USD 5,000 and flexible lease length.',
+                         'Thanks for forwarding this. Could the person handling leasing share any available independent offices? We need an independent office with total monthly rent up to USD 5,000 and flexible lease length.',
+                         'Thank you for forwarding this. Could whoever handles leasing share any available independent offices? We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.'))
                 else:
                     answer=pick('policy_referral_requirements',
-                        'Thank you for reaching out. We are looking for an independent office, not shared or coworking space, with total monthly rent up to USD 5,000 and flexible lease length. Could you share a specific available office with its address, size and total monthly rent?',
-                        'Thanks for reaching out. We are looking for an independent office, not shared or coworking space, with total monthly rent up to USD 5,000 and flexible lease length. Could you share a specific available office with its address, size and total monthly rent?',
-                        "Thanks for getting in touch. We're looking for an independent office, not shared or coworking space, with total monthly rent up to USD 5,000 and a flexible lease length. Could you share a specific available office with its address, size and total monthly rent?")
+                        ('Thank you for getting in touch. We are looking for an independent office, not shared or coworking space, with total monthly rent up to USD 5,000 and flexible lease length. Could you share a specific available office with its address, size and total monthly rent?',
+                         'Thanks for getting in touch. We are looking for an independent office, not shared or coworking space, with total monthly rent up to USD 5,000 and flexible lease length. Could you share a specific available office with its address, size and total monthly rent?',
+                         'Thanks for getting in touch. We are looking for an independent office, not shared or coworking space, with total monthly rent up to USD 5,000 and flexible lease length. Could you share a specific available office with its address, size and total monthly rent?'),
+                        ('Thanks for getting in touch. We are looking for an independent office, not shared or coworking space, with total monthly rent up to USD 5,000 and flexible lease length. Could you share a specific available office with its address, size and total monthly rent?',
+                         'Thank you for getting in touch. We need an independent office, not shared or coworking space, with total monthly rent up to USD 5,000 and flexible lease length. Could you share a specific available office with its address, size and total monthly rent?',
+                         'Thanks for getting in touch. We need an independent office, not shared or coworking space, with total monthly rent up to USD 5,000 and flexible lease length. Could you share a specific available office with its address, size and total monthly rent?'),
+                        ('Thanks for getting in touch. We are looking for an independent office, not shared or coworking space, with total monthly rent up to USD 5,000 and a flexible lease length. Could you share a specific available office with its address, size and total monthly rent?',
+                         'Thanks for getting in touch. We need an independent office, not shared or coworking space, with total monthly rent up to USD 5,000 and flexible lease length. Could you share a specific available office with its address, size and total monthly rent?',
+                         'Thank you for getting in touch. We need an independent office, not shared or coworking space, with total monthly rent up to USD 5,000 and flexible lease length. Could you share a specific available office with its address, size and total monthly rent?'))
                 if answer not in answers:answers.append(answer)
                 continue
             if wants_call and re.search(r'\b(?:call|phone|available|availability|when)\b',question,re.I):
                 continue
+            if not general:
+                continue
             answer = pick('policy_general_inquiry',
-                          'Our inquiry concerns renting an independent office, with total monthly rent up to USD 5,000 and flexible lease length. Could you share the available independent offices and their terms?',
-                          'Our inquiry concerns renting an independent office, with total monthly rent up to USD 5,000 and flexible lease length. Could you share the available independent offices and their terms?',
-                          'We are looking to rent an independent office, with total monthly rent up to USD 5,000 and a flexible lease length. Could you share the available independent offices and their terms?')
+                          ('Our inquiry concerns renting an independent office, with total monthly rent up to USD 5,000 and flexible lease length. Could you share the available independent offices and their terms?',
+                           'We are looking for an independent office to rent, with total monthly rent up to USD 5,000 and a flexible lease length. Please share the available independent offices and their terms.',
+                           'Our company is looking to rent an independent office within a total monthly rent of USD 5,000, on a flexible lease length. Could you send the available independent offices and their terms?'),
+                          ('We are looking to rent an independent office, with total monthly rent up to USD 5,000 and flexible lease length. Could you share the available independent offices and their terms?',
+                           'We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length. Could you share the available independent offices and their terms?',
+                           'Our inquiry concerns renting an independent office, with total monthly rent up to USD 5,000 and flexible lease length. Could you share the available independent offices and their terms?'),
+                          ("We're looking for an independent office with total monthly rent up to USD 5,000 and a flexible lease length. Could you share the available independent offices and their terms?",
+                           'We need an independent office with total monthly rent up to USD 5,000 and flexible lease length. Can you share the available independent offices and their terms?',
+                           "We're looking to rent an independent office, with total monthly rent up to USD 5,000 and flexible lease length. Could you send the available independent offices and their terms?"))
             if answer not in answers:
                 answers.append(answer)
     if wants_call:
-        answers.append('Your request for a call has been noted. ' + callback_sentence(style_id, salt='call_request') +
-            ' We can continue by email in the meantime. We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.')
+        answer = pick('call_request',
+                      ('Thank you for offering a call. We can arrange a time and will follow up to confirm it; you can also send a couple of times that work for you. We can continue by email in the meantime. We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.',
+                       'Thank you for offering a call. We will follow up to arrange a suitable time, or you can share a couple of times that suit you. We can keep going by email in the meantime. We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.',
+                       'We are glad to arrange a call. Our team will follow up to confirm a time, and you can send a couple of times that work for you. We can continue by email in the meantime. We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.'),
+                      ('Thanks for offering a call. We can arrange a time and will follow up to confirm it; you can also send a couple of times that work for you. We can continue by email in the meantime. We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.',
+                       "Thanks for offering a call. We'll follow up to arrange a time that works, or you can suggest a couple of times that suit you. We can keep going by email in the meantime. We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.",
+                       'Happy to arrange a call. We will follow up to set up a time, and you can send a couple of times that work for you. We can keep going by email in the meantime. We are looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.'),
+                      ("Thanks for offering a call. We'll follow up to arrange a time, or let us know a couple of times that suit you. We can keep going by email in the meantime. We're looking for an independent office with total monthly rent up to USD 5,000 and flexible lease length.",
+                       "Happy to set up a call. We'll be in touch to pick a time, or send a couple of times that work for you. We can keep going by email in the meantime. We need an independent office with total monthly rent up to USD 5,000 and flexible lease length.",
+                       'Thanks for the call offer. We can arrange a time and will follow up to confirm it, or you can suggest a couple of times that suit you. We can continue by email in the meantime. We need an independent office with total monthly rent up to USD 5,000 and flexible lease length.'))
+        if answer not in answers:
+            answers.append(answer)
     return list(dict.fromkeys(answers))
 
 

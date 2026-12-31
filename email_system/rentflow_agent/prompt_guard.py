@@ -111,6 +111,11 @@ AI_BOILERPLATE_PHRASES = (
     "自动邮件助手",
     "自动助手",
     "自动回复",
+    # Stiff template sentences removed from the live application replies.
+    "your request for a call has been noted",
+    "keep an eye out for our call",
+    "for preferences we have not yet confirmed",
+    "we have not supplied the exact business activity yet",
 )
 
 # A subset that only ever appears as pure filler. A sentence holding one of these
@@ -591,3 +596,29 @@ def guard_reply(model, reply, inbound, state, style_id=DEFAULT_STYLE):
         *find_scenario_issues(trimmed, state, inbound, style_id=style_id, drop_current=True),
     ]))
     return (trimmed or text), report
+
+
+def sanitize_live_reply(text):
+    """Deterministic guard for the live application path (no model rewrite).
+
+    Audits the outgoing text against the shared AI-boilerplate blacklist and
+    structural writing rules, drops pure filler sentences and softens lists,
+    dashes and repeated exclamation marks. Returns the cleaned text and report.
+    """
+    original = str(text or "")
+    report = audit(original)
+    cleaned = original
+    removed = []
+    if report.get("hits"):
+        candidate, removed = strip_boilerplate_sentences(original)
+        if candidate.strip():
+            cleaned = candidate
+    if report.get("has_list") or report.get("has_dash") or report.get("exclamations", 0) > 1:
+        candidate = clean_structure(cleaned)
+        if candidate.strip():
+            cleaned = candidate
+    final = audit(cleaned)
+    report.update(cleaned=cleaned != original, stripped=removed,
+                  final_hits=final.get("hits", []), final_has_dash=final.get("has_dash", False),
+                  final_has_list=final.get("has_list", False))
+    return cleaned, report

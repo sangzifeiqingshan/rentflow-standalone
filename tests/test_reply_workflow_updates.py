@@ -46,7 +46,8 @@ def test_phone_request_preserves_business_facts_and_captures_source(runtime):
         raw={'intent':'human','updates':[{'field':'rental_available','value':True,'source_id':'current','evidence':'The property is available now.','correction':False}],'questions':['What type of business do you have?']}
         state,_,out=process_turn({},raw,{'current':body},'m','office',preferences={'tenant_business_activity':'Software consulting'})
         assert state['facts']['rental_available']['value'] is True
-        assert 'Software consulting' in out['reply'] and 'call has been noted' in out['reply']
+        assert 'Software consulting' in out['reply'] and 'call has been noted' not in out['reply']
+        assert 'arrange a call' in out['reply'] or 'follow up' in out['reply']
         assert capture(db,aid,'<call@sample.invalid>','thread','agent@sample.invalid',body)
         assert not capture(db,aid,'<call@sample.invalid>','thread','agent@sample.invalid',body)
         r=call_page(db)['requests'][0]

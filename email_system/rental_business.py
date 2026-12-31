@@ -26,7 +26,7 @@ _BUSINESS_VARIANTS = {
         'Our business is Amazon marketplace e-commerce, selling on Amazon.',
     ),
     'casual': (
-        "We sell on Amazon — it's an Amazon marketplace e-commerce business.",
+        "We sell on Amazon, so it's an Amazon marketplace e-commerce business.",
         "We're an Amazon marketplace e-commerce business selling on Amazon.",
         'We run an Amazon marketplace e-commerce business.',
     ),
@@ -34,16 +34,19 @@ _BUSINESS_VARIANTS = {
 
 _CALLBACK_VARIANTS = {
     'formal': (
-        'We will reach out to you by phone later, so please keep an eye on your phone.',
-        'We will contact you by phone in due course; please watch for our call.',
+        'We can arrange a call and will follow up to confirm a suitable time. Please send a couple of times that work for you, or we can continue by email in the meantime.',
+        'We are able to arrange a call and will follow up to confirm a time. Let us know a couple of times that suit you, or we can keep going by email in the meantime.',
+        'We can set up a call and will follow up to agree a time. Please share a couple of times that suit you, or we can continue in writing.',
     ),
     'neutral': (
-        "We'll reach out to you later — please keep an eye on your phone.",
-        "We'll give you a call later, so please watch for our call.",
+        'We can arrange a call and will follow up to confirm a time. Let us know a couple of times that suit you, or we can keep going by email in the meantime.',
+        "Happy to arrange a call. We'll follow up to set up a time, or you can send a couple of times that work for you. Email works too in the meantime.",
+        'We can set up a call and will follow up to pick a time. Send a couple of times that suit you, or we can keep going by email.',
     ),
     'casual': (
-        "We'll reach out to you later — keep an eye on your phone.",
-        "We'll call you later, so keep an eye out for our call.",
+        "We can set up a call and will follow up to pick a time. Send a couple of times that suit you, or we can keep going by email.",
+        "Happy to talk. We'll follow up to arrange a time, or let us know a couple of times that work for you. We can keep going by email too.",
+        "We'll follow up to arrange a call at a time that works for you. Tell us a couple of times that suit you, or we can keep going by email.",
     ),
 }
 
@@ -94,11 +97,33 @@ def business_sentence(value, style_id='standard', salt=''):
     return 'Our business activity is ' + text + '.'
 
 
-def callback_sentence(style_id='standard', salt=''):
-    """Natural wording: we will contact the sender later; no number or time promised."""
+def callback_sentence(style_id='standard', salt='', avoid_texts=()):
+    """Natural wording: we can arrange a call and follow up; no number or specific time promised."""
     formality = style_formality(style_id)
     variants = _CALLBACK_VARIANTS.get(formality, _CALLBACK_VARIANTS['neutral'])
+    if avoid_texts:
+        return _pick_variant(style_id, variants, 'callback|' + str(salt or ''), avoid_texts)
     return style_variant(style_id, variants, salt='callback|' + str(salt or ''))
+
+
+def _pick_variant(style_id, variants, salt, avoid_texts=()):
+    """Deterministic variant that skips wording already used in this thread."""
+    import zlib
+    from .rentflow_agent.styles import get_style
+    variants = tuple(variants)
+    if not variants:
+        return ''
+    if len(variants) == 1:
+        return variants[0]
+    key = f"{get_style(style_id)['id']}|{salt}"
+    start = zlib.crc32(key.encode('utf-8')) % len(variants)
+    avoid = [' '.join(str(text).split()).casefold() for text in avoid_texts or () if str(text or '').strip()]
+    for offset in range(len(variants)):
+        candidate = variants[(start + offset) % len(variants)]
+        norm = ' '.join(candidate.split()).casefold()
+        if not any(norm in prior for prior in avoid):
+            return candidate
+    return variants[start]
 
 
 def handler_sentence(style_id='standard', salt=''):

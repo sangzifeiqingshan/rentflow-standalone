@@ -11,11 +11,11 @@ from .rental_business import business_sentence, callback_sentence, handler_sente
 
 TOPICS = (
     ('sender', r'\bwho are you\b|\bwhat are you\b(?=\s*(?:\?|$|please\b))|\b(?:is this|are you) (?:an? )?(?:ai|bot|automated|robot)\b|你是.{0,5}(?:谁|机器人|ai)'),
-    ('company_name', r'\bcompany name\b|\bname of (?:the|your) company\b|\bwhich company\b|\bwhat company\b|\byour company\b|\btenant company\b|\blegal (?:name|entity)\b|\bcompany behind\b|\bwho is (?:the )?tenant\b|\bcompany (?:details|info|information|profile)\b|公司名称|哪家公司'),
+    ('company_name', r'\bcompany name\b|\bname of (?:the|your) company\b|\bwhich company\b|\bwhat company\b|\bwhat(?:\'s| is) (?:your|the) company\b(?![\'’]?s?\s+(?:business|activity|do|work|industry))|\b(?:your|the) company(?:\'s)?\s+(?:name|registration|details|info|information|profile|entity|legal)\b|\byour company\b(?=\s*please\b)|\bwho are you\b[^?.\n]{0,40}\byour company\b|\btenant company\b|\blegal (?:name|entity)\b|\bcompany behind\b|\bwho is (?:the )?tenant\b|\bcompany (?:details|info|information|profile)\b|公司名称|哪家公司'),
     ('website', r'\bwebsite\b|\bweb site\b|官网|网址'),
-    ('business', r'\btype of (?:business|use|company|occupancy)\b|\bwhat (?:type of )?business\b|\bbusiness (?:activity|type|conduct|occup|you|that)\b|\bwhat (?:will|would) you (?:use|do)\b|主营业务|经营|用途'),
+    ('business', r"\btype of (?:business|use|company|occupancy)\b|\bwhat (?:type of )?business\b|\bbusiness (?:activity|type|conduct|occup|you|that)\b|\bwhat (?:will|would) you (?:use|do)\b|\bwhat does (?:your|the) company do\b|\bwhat (?:is|'s) (?:your|the) company(?:'s)? business\b|\bwhat industry\b|\bwhat (?:kind|type) of (?:work|industry|sector)\b|\bline of business\b|主营业务|经营|用途"),
     ('contact_name', r'\bcontact (?:name|person)\b|\bpoint of contact\b|\bprovide a contact\b|\bconfirm your name\b|\byour name\b|\bwho (?:should|can|do) we (?:contact|speak)\b|联系人姓名'),
-    ('contact_phone', r'\bcontact (?:number|phone)\b|\bphone number\b|\btelephone number\b|\bnumber to discuss\b|\ba number to discuss\b|联系电话'),
+    ('contact_phone', r'\bcontact (?:number|phone)\b|\btelephone number\b|\b(?:your|company|company\'s|business|tenant|our)\b[^?.\n]{0,30}\b(?:phone|telephone|number)\b|\bnumber to discuss\b|\ba number to discuss\b|联系电话'),
 )
 
 PRECONDITION = re.compile(
@@ -26,6 +26,16 @@ PRECONDITION = re.compile(
     r"|(?:need\s+to\s+know[^.\n]{0,60}(?:identity|who|tenant|company|business))", re.I)
 
 ADDRESS_ONLY = re.compile(r'\baddress\b|\bmailing\b|\blocated\b|地址', re.I)
+SIGN_CONTEXT = re.compile(
+    r'\b(?:sign|signage|door|entrance|outside|outdoor|video|film|record|logo|plaque|parking)\b|门牌|招牌', re.I)
+EXPLICIT_IDENTITY = re.compile(
+    r'\b(?:legal name|who are you|what(?:\'s| is) your company name|company details|company profile|'
+    r'company identity|registered|registration|LLC|EIN)\b', re.I)
+
+
+def _avoided(text, avoid):
+    norm = ' '.join(str(text or '').split()).casefold()
+    return bool(norm) and any(norm in prior for prior in avoid)
 
 
 def request_text(text):
@@ -57,6 +67,9 @@ def classify(text):
             topics.add('business')
         if re.search(r'\bname\b|\bcontact\b|姓名|联系人', text, re.I):
             topics.add('contact_name')
+    # "company name on the door/sign" is a signage question, not an identity question.
+    if 'company_name' in topics and SIGN_CONTEXT.search(text) and not EXPLICIT_IDENTITY.search(text):
+        topics.discard('company_name')
     # "company address" belongs to the company address answer, not identity.
     if 'company_name' in topics and ADDRESS_ONLY.search(text) and not re.search(
             r'\b(?:name|who|website|business|type of use|intended use|details|profile)\b|公司名称', text, re.I):
@@ -80,7 +93,7 @@ def _value(preferences, profile, profile_key, preference_key):
     return ''
 
 
-def answer(text, preferences=None, *, style_id='standard', salt=''):
+def answer(text, preferences=None, *, style_id='standard', salt='', avoid_texts=()):
     """Answer identity questions only from configured values; list what is pending."""
     preferences = preferences if isinstance(preferences, dict) else {}
     info = classify(text)
@@ -93,6 +106,7 @@ def answer(text, preferences=None, *, style_id='standard', salt=''):
     contact = _value(preferences, profile, 'contact_name', 'tenant_contact_name')
     topics = set(info['topics'])
     answers, pending = [], []
+    avoid = [' '.join(str(item).split()).casefold() for item in avoid_texts or () if str(item or '').strip()]
 
     def add(message):
         if message and message not in answers:
@@ -111,7 +125,12 @@ def answer(text, preferences=None, *, style_id='standard', salt=''):
         else:
             pending.append('the company website')
     if 'business' in topics or info['precondition']:
-        sentence = business_sentence(business, style_id, salt=salt or legal_name)
+        sentence = ''
+        for attempt in range(4):
+            use_salt = f'{salt}:{attempt}' if attempt else str(salt or '')
+            sentence = business_sentence(business, style_id, salt=use_salt or legal_name)
+            if not sentence or not _avoided(sentence, avoid):
+                break
         if sentence:
             add(sentence)
         else:
@@ -122,8 +141,8 @@ def answer(text, preferences=None, *, style_id='standard', salt=''):
         else:
             pending.append('a named contact person')
     if 'contact_phone' in topics:
-        # No public phone number is shared; the sender is told we will follow up later.
-        add(callback_sentence(style_id, salt='identity_phone'))
+        # No public phone number is shared; the sender is told we will follow up to arrange a call.
+        add(callback_sentence(style_id, salt='identity_phone', avoid_texts=avoid))
     if pending:
         add('The following tenant identity details are still pending confirmation on our side: '
             + ', '.join(dict.fromkeys(pending))
@@ -131,7 +150,8 @@ def answer(text, preferences=None, *, style_id='standard', salt=''):
     # Bound-company facts that identity topics do not cover (EIN, registration,
     # address, company email) come only from the conversation's bound company.
     from .company_library import company_answers
-    for message in company_answers(preferences, text, style_id=style_id, exclude_topics=topics):
+    for message in company_answers(preferences, text, style_id=style_id, exclude_topics=topics,
+                                   salt=salt, avoid_texts=avoid):
         add(message)
     bound = bool(legal_name or business or website or contact)
     info.update(bound=bound, answers=answers, pending=list(dict.fromkeys(pending)),
