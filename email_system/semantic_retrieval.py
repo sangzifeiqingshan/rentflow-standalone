@@ -143,7 +143,7 @@ def reject_irrelevant_matches(audit,plan):
         if not isinstance(row,dict) or not isinstance(row.get('question_id'),str):continue
         q=answers.get(row['question_id'])
         if not q or not q.get('retrieval') or q['disposition']!='answer':continue
-        if row.get('handling')!='deferred' or row.get('substantive') is not False or row.get('source_ids')!=[] or row.get('reply_span')!='':continue
+        if row.get('evidence_relevant') is not False or row.get('handling')!='deferred' or row.get('substantive') is not False or row.get('source_ids')!=[] or row.get('reply_span')!='':continue
         q['retrieval']['rejected_by_independent_review']=True
         q.update(support_ids=[],required_support_ids=[],coverage='none',disposition='defer',
             answer_kind='deferred',must_answer=False,status='pending_human',

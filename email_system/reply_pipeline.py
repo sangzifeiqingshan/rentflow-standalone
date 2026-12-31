@@ -111,6 +111,12 @@ Return JSON only: {"approved":true|false,"checks":[
 "question_reviews":[{"question_id":"one atomic q ID","topic":"same atomic topic","focus_quote":"literal one-facet focus from ORIGINAL mail","evidence_quote":"literal enclosing ORIGINAL question","handling":"answered|clarification_requested|deferred","substantive":true,"reply_span":"exact final body span, empty for deferred","source_ids":["specific confirmed fact IDs, empty for deferred"]}],
 "issues":[{"code":"short error code","detail":"specific correction needed","source_ids":["ledger id"]}]}.
 All TEN check codes are required. If any question, factual claim or scope remains uncertain, approve=false.
+In EACH question_reviews entry add evidence_relevant=true|false: do the plan's supporting facts
+actually provide an answer to THIS question? A company name cannot answer annual turnover.
+If the facts answer it but the draft is vague/missing, evidence_relevant=true: require rewriting,
+do NOT call the facts unavailable or downgrade the question. Only when the retrieved facts
+themselves cannot answer it, set evidence_relevant=false, handling=deferred, substantive=false,
+reply_span="", source_ids=[] and explain the irrelevant-evidence issue in issues[].
 If a question was misinterpreted, return question_corrections and approve=false, rather than
 forcing a good draft to answer the wrong plan. Return [] when no meaning correction is needed.
 A check's pass flag means that its RULE WAS OBEYED, not the value of the underlying fact.

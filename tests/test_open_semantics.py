@@ -276,7 +276,7 @@ def test_independent_review_can_remove_irrelevant_retrieved_facts_before_regener
         value=approved(p['plan'],p['draft'])
         if generations[0]==1:
             value.update(approved=False,issues=[{'code':'irrelevant_evidence','detail':'A name cannot answer annual turnover.'}])
-            value['question_reviews'][0].update(handling='deferred',substantive=False,reply_span='',source_ids=[])
+            value['question_reviews'][0].update(handling='deferred',substantive=False,reply_span='',source_ids=[],evidence_relevant=False)
         return value
     text,audit,draft=pipeline.compose_review(None,Mock(complete=complete),plan,body,out,{})
     assert audit['approved'] and generations[0]==2 and draft['answers'][0]['kind']=='deferred'
@@ -287,3 +287,7 @@ def test_independent_review_can_remove_irrelevant_retrieved_facts_before_regener
     review={'approved':False,'question_reviews':[{'question_id':'q1','handling':'deferred','substantive':False,'reply_span':'','source_ids':[]}]}
     assert reject_irrelevant_matches(review,fixed)==[] and fixed['answers'][0]['disposition']=='answer'
     assert reject_irrelevant_matches({'approved':False,'question_reviews':None},fixed)==[]
+    known,out=plan_for()
+    resolve(Mock(complete=lambda _:response()),known,'mail',out)
+    review['question_reviews'][0]['evidence_relevant']=True
+    assert reject_irrelevant_matches(review,known)==[] and known['answers'][0]['support_ids']==['company.entity_type']
