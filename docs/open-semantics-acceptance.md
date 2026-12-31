@@ -133,3 +133,13 @@ python -m pytest -q --junitxml=artifacts/open-acceptance-regression2.xml
 核心改动：`pipeline_semantics.py`、`semantic_retrieval.py`、`pipeline_decision.py`、`question_loop.py`、`reply_pipeline.py`；客户端仅增加格式错误类型，保留原连接及重试实现。新增专项测试在 `tests/test_open_semantics.py`，金标准与统计入口随代码提交。
 
 该版本尚未合并或发布。以后部署时沿用既有四层功能开关与审计表；不存在需要导入生产的测试数据。旧错误回复不会成为标准答案，旧投递待确认邮件也没有被重发。
+
+## 正式发布记录（2026-12-31 09:27 UTC）
+
+- 用户明确确认“合并到 main 并构建发布上线”。`main` 以 `--no-ff` 依次合并 `codex/open-semantics`（`301c65f`）与 `codex/reply-grouping`（`0211e2a`），无冲突；合并后 `main` 为 `0211e2a`，已普通推送至 `origin/main`（`1640a95..0211e2a`，未改写历史）。
+- 合并后按锁文件离线构建前端，隔离实例全量回归 `1414 passed`（259.84 秒，`artifacts/release-main-regression.xml`）。新镜像 `rentflow-open-semantics:0211e2a` 构建成功，镜像内关键源码及前端 `index.html` 与合并后工作区哈希一致，前端入口资源由旧镜像的 `index-Ci1lkSzC.js` 更新为 `index-ChXJxGzB.js`。
+- 发布前只读确认 `mail_jobs.status='sending'` 为 0、`auto_reply_messages.status in ('processing','retrying')` 为 0。PostgreSQL 自定义格式备份：`instance/production/runtime/system_backups/before-open-semantics-20261231T092434Z/postgres.dump`，26133989 字节；`pg_restore --list` 校验通过（575 行，564 个 TOC 条目）。同目录保存发布前 override 配置、容器清单及数据库计数基线。
+- 本次无数据库表/列变更（代码差异中无建表/加列/迁移，发布前后 `public` 表数均为 96），未执行迁移或数据库恢复。发布前后 `auto_reply_messages` 计数一致（uncertain=15、ignored=600、replied=7，uncertain 记录哈希不变），`mail_jobs` 计数一致（sent=3849、cancelled=1080、queued=51583）。
+- 仅重建 `api`、`worker`、`sender` 三个容器并切换至新镜像，`stop_grace_period: 10m`；`beat` 容器 ID `35ef728b82adce69c4dca3700b596a85f95ff6f94e21ee3de68a2d6f852ccaea`、启动时间 `2026-12-31T02:24:13.828789332Z` 未变，`postgres`、`redis`、`monitor`、`init` 未重建。`instance/production/layered-replies.override.yaml` 与 `reply-memory.override.yaml` 均已更新为新镜像配置。
+- 核验结果：`api` 容器 healthy，`/health/ready` 返回 200（`127.0.0.1:8010`）；`worker` 与 `sender` 的 Celery ping 均返回 pong（2 nodes online，`sender` 仅消费 `mail_send` 队列）；三个容器环境变量 `REPLY_PIPELINE_ENABLED=true`、`MAILPILOT_SKIP_INIT_DB=true`、`LLM_REASONING_EFFORT=low` 保留；首页 HTML 引用新资源且新 JS 静态资源返回 200；`api` 与 `sender` 启动日志无错误。`worker` 启动后 `sync_board_inbox` 任务成功，但其中 5 个邮箱账号输出“看板收件同步失败”WARNING（`RuntimeError`）；本次改动未涉及该同步逻辑，无法从旧容器日志比对，已如实记录。
+- 回滚标签：`rentflow-live:before-open-semantics-20261231-0924`（旧镜像 `rentflow-layered-replies:84d0de7`）。如需回退，使用备份目录中的 `layered-replies.override.yaml` 将镜像改回该标签，仅重建 `api`/`worker`/`sender`，无需回滚数据库。未在线上触发真实发信或回信。
