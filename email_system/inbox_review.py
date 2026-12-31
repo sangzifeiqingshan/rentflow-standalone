@@ -79,7 +79,7 @@ def _sender_key(sender):
     return str(sender or '').strip().casefold()
 
 
-def _contact_links(db):
+def contact_links(db):
     """Operator-level contact merges; thread-scoped cc links stay conversation-local."""
     try:
         rows=db.execute('SELECT alias,canonical,account_id,thread_key,source FROM rental_contact_links').fetchall()
@@ -92,7 +92,7 @@ def _contact_links(db):
     return links
 
 
-def _contact_key(account_id,sender,links):
+def contact_key(account_id,sender,links):
     email=_sender_key(sender)
     if not email:return ''
     seen=set()
@@ -106,7 +106,7 @@ def _contact_key(account_id,sender,links):
     return email
 
 
-def _message_summary(row):
+def message_summary(row):
     return {k:row.get(k) for k in ('id','sender','subject','received_at','status','message_kind',
         'review_label','business_category_label','processing_label','preview')}
 
@@ -123,19 +123,19 @@ def page(db,view='useful',query='',page=1,account_id=None):
         LEFT JOIN reply_resources r ON r.reply_id=m.id
         LEFT JOIN external_inbound i ON i.account_id=m.account_id AND i.message_id=m.message_id
         ORDER BY m.id DESC""")]
-    links=_contact_links(db)
+    links=contact_links(db)
     records=[];by_key={}
     for row in rows:
         try:row['has_property_content']=bool(json.loads(row.pop('resource_json') or '{}').get('has_property_content'))
         except (ValueError,TypeError):row['has_property_content']=False
         row.update(classify(row));row.pop('evidence_json',None)
         # Only real contact mail is grouped; bounces and pure automatic notices keep one row per message.
-        sender_key=_contact_key(row['account_id'],row['sender'],links)
+        sender_key=contact_key(row['account_id'],row['sender'],links)
         if row['message_kind']=='业务来信' and sender_key:
             key=('contact',row['account_id'],sender_key);group_key=f'contact:{row["account_id"]}:{sender_key}'
         else:
             key=('message',row['id']);group_key=f'message:{row["id"]}'
-        summary=_message_summary(row)
+        summary=message_summary(row)
         existing=by_key.get(key)
         if existing:
             existing['messages'].append(summary);existing['message_count']+=1;existing['message_ids'].append(row['id'])

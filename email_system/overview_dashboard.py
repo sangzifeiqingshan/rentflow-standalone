@@ -10,7 +10,7 @@ from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
 from .contact_timezone import is_within_working_hours, next_working_window
-from .inbox_review import classify
+from .inbox_review import classify, contact_key, contact_links, message_summary
 from .operation_logs import redact
 from .runtime import current_runtime
 
@@ -103,6 +103,31 @@ def _mail_rows(db):
         row['source_type_label'] = '自动回复'
         row['error_message'] = redact(row['error_message'])
     return rows
+
+
+def _group_contact_mail(rows, links):
+    """Merge business mail from one contact into one row; keep system notices separate."""
+    records = []
+    by_key = {}
+    for row in rows:
+        sender_key = contact_key(row['account_id'], row['sender'], links) if row.get('message_kind') == '业务来信' else ''
+        if sender_key:
+            key = ('contact', row['account_id'], sender_key)
+            group_key = f'contact:{row["account_id"]}:{sender_key}'
+        else:
+            key = ('message', row['id'])
+            group_key = f'message:{row["id"]}'
+        summary = message_summary(row)
+        existing = by_key.get(key)
+        if existing:
+            existing['messages'].append(summary)
+            existing['message_count'] += 1
+            existing['message_ids'].append(row['id'])
+            continue
+        record = {**row, 'group_key': group_key, 'message_count': 1, 'message_ids': [row['id']], 'messages': [summary]}
+        by_key[key] = record
+        records.append(record)
+    return records
 
 
 def _case_rows(db):
@@ -209,7 +234,7 @@ def dashboard(db, *, scheduled_enabled, auto_reply_enabled, campaign=None, now=N
         'today': [cards[k] for k in ('day_submitted', 'day_pending', 'day_retry', 'day_sending', 'day_uncertain')],
         'business': [cards[k] for k in ('business_mail', 'negotiating', 'calls_open', 'applications_open', 'leased_offices')],
         'replies': [cards[k] for k in ('reply_today', 'reply_waiting')],
-        'issues': issues, 'recent': groups['business_mail'][:8],
+        'issues': issues, 'recent': _group_contact_mail(groups['business_mail'], contact_links(db))[:8],
     }
 
 
@@ -217,6 +242,7 @@ def details(db, metric, query='', page=1, day=None, now=None):
     if metric not in METRICS: raise ValueError('统计项目不存在')
     day, start, end = day_window(day, now)
     query = query.strip()[:200]
+    message_total = None
     if metric in DAY_KEYS - {'reply_today'}:
         where, args = _job_filter(metric, start, end)
         if query:
@@ -230,9 +256,19 @@ def details(db, metric, query='', page=1, day=None, now=None):
         for row in rows: row['error_message'] = redact(row['error_message'])
         fields = 'id:ID,recipients:收件人,account_email:发件邮箱,subject:主题,scheduled_at:计划时间（UTC）,sent_at:服务器接收（UTC）,error_message:说明'
     else:
-        rows = _collections(db, start, end)[metric]
+        groups = _collections(db, start, end)
+        if metric == 'business_mail':
+            message_total = len(groups['business_mail'])
+            rows = _group_contact_mail(groups['business_mail'], contact_links(db))
+        else:
+            rows = groups[metric]
         if query:
-            rows = [r for r in rows if query.casefold() in ' '.join(str(r.get(k) or '') for k in ('recipient', 'recipients', 'sender', 'account_email', 'contact_name', 'subject', 'office_reference', 'property_id', 'error_message')).casefold()]
+            needle = query.casefold()
+            def matches(record):
+                parts = [str(record.get(k) or '') for k in ('recipient', 'recipients', 'sender', 'account_email', 'contact_name', 'subject', 'office_reference', 'property_id', 'error_message')]
+                parts.extend(str(mail.get(k) or '') for mail in (record.get('messages') or []) for k in ('sender', 'subject', 'preview'))
+                return needle in ' '.join(parts).casefold()
+            rows = [r for r in rows if matches(r)]
         total = len(rows); pages = max(1, (total+49)//50); page = max(1, min(int(page), pages)); rows = rows[(page-1)*50:page*50]
         if metric == 'delivery_unknown':
             job_ids = [r['id'] for r in rows if r['source_type'] == 'job']
@@ -243,7 +279,15 @@ def details(db, metric, query='', page=1, day=None, now=None):
         elif metric == 'calls_open': fields = 'id:编号,recipient:联系人,account_email:我方邮箱,processing_label:状态,assignee:负责人,created_at:创建时间（UTC）'
         elif metric in {'negotiating', 'applications_open', 'leased_offices'}: fields = 'recipient:联系人,account_email:我方邮箱,office_reference:办公室,property_id:房源标识,processing_label:当前阶段,updated_at:更新时间（UTC）'
         elif metric == 'delivery_unknown': fields = 'id:编号,source_type_label:记录类型,sender:来信方,recipients:任务收件人,account_email:我方邮箱,subject:主题,error_message:说明'
+        elif metric == 'business_mail': fields = 'id:ID,contact_name:联系人,account_email:我方邮箱,subject:主题,message_count:来信数,processing_label:自动处理进度,received_at:收件时间（加州时间）,next_retry_at:继续处理时间（UTC）'
         else: fields = 'id:ID,contact_name:联系人,account_email:我方邮箱,subject:主题,processing_label:自动处理进度,received_at:收件时间（加州时间）,next_retry_at:继续处理时间（UTC）'
-    return dict(metric=metric, label=METRICS[metric][0], definition=METRICS[metric][2], unit=METRICS[metric][1],
+    definition, unit = METRICS[metric][2], METRICS[metric][1]
+    if metric == 'business_mail':
+        unit = '条'
+        definition += ' 明细按联系人合并：同一我方邮箱下同一发件邮箱的业务来信合并为一行，展示最近一封并标出来信数；卡片仍按来信封数统计。'
+    result = dict(metric=metric, label=METRICS[metric][0], definition=definition, unit=unit,
         date=day if metric in DAY_KEYS else '', rows=rows, total=total, page=page, pages=pages, query=query,
         columns=[dict(key=k, label=v) for k, v in (field.split(':', 1) for field in fields.split(','))])
+    if message_total is not None:
+        result['message_total'] = message_total
+    return result

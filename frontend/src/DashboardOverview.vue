@@ -1,17 +1,19 @@
 <script setup lang="ts">
-import {computed} from 'vue'
+import {computed,ref} from 'vue'
 import DataTable from './DataTable.vue'
 import {californiaTime} from './time'
 const props=defineProps<{data:any}>()
 defineEmits<{action:[path:string,values:Record<string,any>,confirm:string]}>()
 const o=computed(()=>props.data.overview||{})
+const thread=ref<any>(null)
+function openThread(row:any){thread.value=row}
 const submitted=computed(()=>Number(o.value.today?.find((c:any)=>c.key==='day_submitted')?.count||0))
 const progress=computed(()=>o.value.daily_limit?Math.min(100,submitted.value/Number(o.value.daily_limit)*100):0)
 const todayCards=computed(()=>(o.value.today||[]).filter((c:any)=>!['day_pending','day_retry'].includes(c.key)))
 const backlogCards=computed(()=>(o.value.today||[]).filter((c:any)=>['day_pending','day_retry'].includes(c.key)))
 const number=(v:any)=>Number(v||0).toLocaleString()
 const totals:Record<string,[string,string]>={pending:['累计排队收件邮箱','位 · 去重'],contacted:['累计已联系邮箱','位 · 去重'],records:['跨日任务总量','个 · 不含已取消'],sent:['累计提交服务器','封'],failed:['累计明确失败','封'],replies:['累计全部来信','封 · 含通知和退信']}
-const recentColumns=[{key:'contact_name',label:'联系人'},{key:'subject',label:'主题'},{key:'preview',label:'来信摘要'},{key:'processing_label',label:'系统处理进度'},{key:'next_retry_at',label:'继续处理时间（UTC）'}]
+const recentColumns=[{key:'contact_name',label:'联系人'},{key:'subject',label:'主题'},{key:'message_count',label:'来信数'},{key:'preview',label:'来信摘要'},{key:'processing_label',label:'系统处理进度'},{key:'next_retry_at',label:'继续处理时间（UTC）'}]
 </script>
 <template>
  <div class="dashboard-overview">
@@ -40,7 +42,18 @@ const recentColumns=[{key:'contact_name',label:'联系人'},{key:'subject',label
 
   <section class="panel attention-panel" aria-label="需要关注的异常"><div class="section-title"><div><h2>需要关注</h2><p>退信单独归档；投递不确定的邮件保留原记录，禁止重复发送。</p></div><RouterLink to="/rental-ops">运行与恢复 →</RouterLink></div><div class="attention-grid"><RouterLink v-for="card in o.issues||[]" :key="card.key" :to="card.href" :title="card.description" :class="{warning:card.count>0&&card.key!=='bounce_notices'}"><span>{{card.label}} ↗</span><strong>{{number(card.count)}} <small>{{card.unit}}</small></strong></RouterLink></div></section>
 
-  <section aria-label="最近业务来信"><div class="section-title"><div><h2>最近业务来信与处理动态</h2><p>仅展示可跟进来信；点详情可查看原文、附件和联系人流程节点。</p></div><RouterLink to="/overview/business_mail">全部可跟进来信 →</RouterLink></div><DataTable :rows="o.recent||[]" :columns="recentColumns"><template #actions="{row}"><RouterLink :to="row.detail_href">查看详情与看板</RouterLink></template></DataTable></section>
+  <section aria-label="最近业务来信"><div class="section-title"><div><h2>最近业务来信与处理动态</h2><p>仅展示可跟进来信；同一联系人的多封来信合并为一行，点详情可查看原文、附件和联系人流程节点。</p></div><RouterLink to="/overview/business_mail">全部可跟进来信 →</RouterLink></div><DataTable :rows="o.recent||[]" :columns="recentColumns"><template #actions="{row}"><RouterLink :to="row.detail_href">查看详情与看板</RouterLink><el-button v-if="(row.messages?.length||0)>1" text type="primary" @click="openThread(row)">全部 {{row.messages.length}} 封</el-button></template></DataTable></section>
+  <el-dialog :model-value="!!thread" @close="thread=null" :title="thread?('该联系人共 '+thread.messages.length+' 封来信'):''" width="min(850px,94vw)">
+   <template v-if="thread">
+    <p>联系人：{{thread.sender}} · 我方邮箱：{{thread.account_email}}</p>
+    <p class="muted">列表行展示最近一封（#{{thread.id}}）的处理进度；下方按从新到旧列出该联系人的全部来信，点击编号可打开单封详情与原回复。</p>
+    <article v-for="mail in thread.messages" :key="mail.id" class="thread-mail">
+     <h4><RouterLink :to="'/inbox/replies/'+mail.id">#{{mail.id}} {{mail.subject||'（无主题）'}}</RouterLink></h4>
+     <p>{{mail.received_at?californiaTime(mail.received_at):'—'}} 加州时间 · {{mail.review_label}}<template v-if="mail.business_category_label"> · {{mail.business_category_label}}</template> · {{mail.processing_label}}</p>
+     <p v-if="mail.preview" class="muted">{{mail.preview}}</p>
+    </article>
+   </template>
+  </el-dialog>
 
   <details class="panel cumulative-panel"><summary>累计统计与跨日任务 <span>历史总量及全部队列，点击展开</span></summary><p class="hint">以下为跨日队列及历史总量，不是今天的发送目标。到期积压会继续受每日总额、账号额度和收件人去重限制。</p><div class="backlog-row"><RouterLink v-for="card in backlogCards" :key="card.key" :to="card.href" :title="card.description">{{card.label}}（含积压） <b>{{number(card.count)}}</b> 个任务 ↗</RouterLink></div><div class="cumulative-grid"><RouterLink v-for="card in data.overview_cards||[]" :key="card.key" :to="card.href" :title="card.description"><span>{{totals[card.key]?.[0]||card.label}} ↗</span><strong>{{number(card.count)}}</strong><small>{{totals[card.key]?.[1]}}</small></RouterLink></div><div v-if="data.launch_campaign" class="campaign-summary"><b>交叉发送活动 · 跨日累计额度</b><p>计划起始日 {{data.launch_campaign.local_date}} · 总额度 {{number(data.launch_campaign.max_openings)}} · 当前待发 {{number(data.launch_campaign.queued)}} · 已提交 {{number(data.launch_campaign.sent)}} · 明确失败 {{number(data.launch_campaign.failed)}} · 待核对 {{number(data.launch_campaign.unknown)}}</p><span>跨日活动总量与今日额度分别统计。<RouterLink to="/overview/records">查看全部任务 →</RouterLink></span></div></details>
   <p class="data-stamp">页面数据更新于 {{o.generated_at}} UTC · 每 10 秒自动刷新 · 本页展示本地已保存记录，不在打开页面时连接邮箱。</p>
@@ -51,6 +64,9 @@ const recentColumns=[{key:'contact_name',label:'联系人'},{key:'subject',label
 .dashboard-overview>*{min-width:0}
 .dashboard-overview .panel{margin:0;padding:24px}
 .dashboard-overview h2{margin:0;font-size:19px;line-height:1.6}
+.thread-mail{border-top:1px solid #eef1f6;padding:12px 0}
+.thread-mail h4{margin:0 0 6px}
+.muted{color:#65758d}
 .dashboard-overview small{display:inline}
 .section-title,.status-line{display:flex;justify-content:space-between;align-items:center;gap:18px;flex-wrap:wrap}
 .section-title{margin-bottom:16px}

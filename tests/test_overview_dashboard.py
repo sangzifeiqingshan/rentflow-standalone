@@ -79,7 +79,12 @@ def test_every_card_matches_its_exact_drilldown_without_side_effects(board_db):
     for group in ('today','business','replies','issues'):
         for card in data[group]:
             selected=parse_qs(urlparse(card['href']).query).get('date',[None])[0]
-            assert details(db,card['key'],day=selected,now=NOW)['total']==card['count']
+            drill=details(db,card['key'],day=selected,now=NOW)
+            if card['key']=='business_mail':
+                # The card counts mails; the drilldown merges one contact into one row.
+                assert drill['message_total']==card['count'] and drill['total']==1
+            else:
+                assert drill['total']==card['count']
     db.set_trace_callback(None)
     assert not any(s.lstrip().upper().startswith(('INSERT','UPDATE','DELETE','COMMIT','BEGIN','ALTER','CREATE')) for s in statements)
     assert 'DO-NOT-LEAK' not in json.dumps(data)
@@ -100,6 +105,41 @@ def test_proactive_today_excludes_replies_future_and_cancelled_jobs(board_db):
     assert details(db,'day_submitted','literal_100%',now=NOW)['total']==1
     assert details(db,'day_submitted',"' OR 1=1 --",now=NOW)['total']==0
     assert details(db,'day_submitted','literal_100X',now=NOW)['total']==0
+
+
+def test_dashboard_recent_and_business_mail_group_same_contact(board_db):
+    _,db,a=board_db
+    db.execute("INSERT INTO rental_contact_links(alias,canonical,source) VALUES('alias@cresa.com','rscott@cresa.com','operator')")
+    for number,sender,subject,status,received_at in [
+        (1,'rscott@cresa.com','First question','replied','2026-12-30 17:00:00'),
+        (2,' RScott@Cresa.COM ','Second question','replied','2026-12-30 17:10:00'),
+        (3,'rscott@cresa.com','Latest question','uncertain','2026-12-30 17:20:00'),
+        (4,'other@cresa.com','Other contact','replied','2026-12-30 17:15:00'),
+        (5,'alias@cresa.com','Alias follow-up','replied','2026-12-30 17:25:00'),
+    ]:
+        mail(db,a,number,sender=sender,subject=subject,status=status,received_at=received_at)
+    db.commit()
+    ids={r['subject']:r['id'] for r in db.execute('SELECT id,subject FROM auto_reply_messages')}
+    data=dashboard(db,scheduled_enabled=True,auto_reply_enabled=True,now=NOW)
+    recent=data['recent']
+    assert [r['subject'] for r in recent]==['Alias follow-up','Other contact']
+    contact=recent[0]
+    assert contact['id']==ids['Alias follow-up'] and contact['message_count']==4
+    assert contact['message_ids']==[ids[s] for s in ('Alias follow-up','Latest question','Second question','First question')]
+    assert [m['subject'] for m in contact['messages']]==['Alias follow-up','Latest question','Second question','First question']
+    assert recent[1]['message_count']==1
+    assert all('body' not in r and 'evidence_json' not in r for r in recent)
+    detail=details(db,'business_mail',now=NOW)
+    assert detail['total']==2 and detail['message_total']==5 and detail['unit']=='条'
+    assert '按联系人合并' in detail['definition']
+    assert any(c['key']=='message_count' and c['label']=='来信数' for c in detail['columns'])
+    merged=next(r for r in detail['rows'] if r['group_key'].startswith('contact:'))
+    assert merged['message_count']==4 and merged['id']==ids['Alias follow-up']
+    found=details(db,'business_mail',query='First question',now=NOW)
+    assert found['total']==1 and found['rows'][0]['message_count']==4
+    # The card keeps counting mails; the drilldown counts merged contact records.
+    cards={c['key']:c['count'] for c in data['business']}
+    assert cards['business_mail']==5
 
 
 def test_business_progress_excludes_bounces_pure_autoreplies_and_unconfirmed_leases(board_db):

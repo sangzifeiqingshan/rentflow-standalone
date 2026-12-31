@@ -37,12 +37,12 @@ function search(page=1){router.push({path:props.data.metric==='replies'?route.pa
  </div>
  <p v-if="data.metric==='replies'"><el-button text type="primary" @click="choose('pending')">待整理业务邮件 {{data.review_counts?.pending||0}} 条（暂不算无效）</el-button> · <RouterLink to="/inbox/follow-up?view=contacts">按联系人查看往来与流程</RouterLink></p>
  <p v-if="data.metric==='replies'&&data.business_category_counts" class="muted">业务分类：<template v-for="(label,key) in data.business_category_labels" :key="key"><span>{{label}} {{data.business_category_counts[key]||0}} 条 · </span></template>可用信息数为有业务正文的来信记录数，不是合格房源数。</p>
- <section class="panel"><h2>{{data.label}} <span class="overview-total">{{data.total??0}} {{data.unit||''}}</span></h2><p v-if="data.date">加州日期：{{data.date}} · America/Los_Angeles</p><p>{{data.definition}}</p>
+ <section class="panel"><h2>{{data.label}} <span class="overview-total">{{data.total??0}} {{data.unit||''}}</span><span v-if="data.message_total!=null" class="overview-total">共 {{data.message_total}} 封来信</span></h2><p v-if="data.date">加州日期：{{data.date}} · America/Los_Angeles</p><p>{{data.definition}}</p>
   <RouterLink v-if="data.metric==='records'" to="/overview/cancelled">查看已取消历史任务（不会发送）</RouterLink>
   <form class="overview-search" @submit.prevent="search()"><el-input v-model="query" placeholder="搜索邮箱、发件人或主题" clearable aria-label="搜索明细"/><el-button native-type="submit" type="primary">查询</el-button></form>
  </section>
  <DataTable :rows="displayRows" :columns="columns"><template #actions="{row}">
-  <RouterLink v-if="row.detail_href" :to="row.detail_href">查看详情</RouterLink>
+  <template v-if="row.detail_href"><RouterLink :to="row.detail_href">查看详情</RouterLink><el-button v-if="(row.messages?.length||0)>1" text type="primary" @click="openThread(row)">全部 {{row.messages.length}} 封</el-button></template>
   <RouterLink v-else-if="contact" :to="{path:'/rental-contacts',query:{q:row.email}}">联系人资料</RouterLink>
  <template v-else-if="data.metric==='replies'"><RouterLink :to="'/inbox/replies/'+row.id">查看详情</RouterLink><el-button v-if="(row.messages?.length||0)>1" text type="primary" @click="openThread(row)">全部 {{row.messages.length}} 封</el-button></template><el-button v-else text type="primary" @click="openDetail(row)">查看详情</el-button>
  </template></DataTable>
