@@ -56,6 +56,10 @@ class LLMTemporaryError(RuntimeError):
         self.retry_after=retry_after
 
 
+class LLMResponseFormatError(LLMTemporaryError):
+    """A completed model response needs bounded structured-output correction."""
+
+
 def retry_after_seconds(value,now=None):
     """Bound server backoff without sleeping in a request worker."""
     from datetime import datetime,timezone
@@ -169,7 +173,7 @@ class OpenAICompatibleClient:
         try:
             decision = json.loads(fenced[1] if fenced else content)
         except ValueError:
-            raise LLMTemporaryError("模型正文未返回有效 JSON") from None
+            raise LLMResponseFormatError("模型正文未返回有效 JSON") from None
         if not isinstance(decision, dict):
-            raise LLMTemporaryError("模型正文未返回 JSON 对象")
+            raise LLMResponseFormatError("模型正文未返回 JSON 对象")
         return decision

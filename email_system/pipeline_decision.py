@@ -60,7 +60,7 @@ def interpretation_context(state,history):
 
 
 def build(app,db,root,account,recipient,message_key,state,understanding,*,extra_requirements=None,job_instruction='',job_id=0,stop_contact=False):
-    from .rental_requirements import LABELS,plan as qualification_plan
+    from .rental_requirements import LABELS,HARD_EXPECTED,plan as qualification_plan
     from .rental_autonomy import PHASES
     from .rental_location_policy import active_field
     from .rental_business import contact_name
@@ -86,6 +86,10 @@ def build(app,db,root,account,recipient,message_key,state,understanding,*,extra_
         'video_requirements':['indoor condition','outdoor condition','company-name signage outside only'],
         'phone_handling':'continue rental discussion by email; never promise a call or human follow-up. A request is recorded ONLY if decision.phone_request_recorded exists; procedure is not proof of completion. Do not invent a phone number or call time.',
         'payment_and_signing':'no model authority to pay, sign, commit to a lease or alter business conditions'}
+    # Expose the SAME qualification rules as requirements, not landlord facts.
+    # This permits a grounded explanation of "why not?" without a new rule.
+    fixed['qualification_requirements']={field:value for field,value in HARD_EXPECTED.items()
+        if active_field(field) and (field!='commercial_address' or auth['commercial_required'])}
     for key,value in fixed.items():add('policy.'+key,'policy',value)
     call=db.execute('SELECT id FROM rental_call_requests WHERE account_id=? AND message_id=?',(account,str(message_key))).fetchone()
     if call:add('decision.phone_request_recorded','decision','Phone request recorded for sales follow-up; no call time has been promised.')
@@ -111,7 +115,7 @@ def build(app,db,root,account,recipient,message_key,state,understanding,*,extra_
                 office=office_id,certainty='unconfirmed',freshness='historical_report',
                 evidence=[{'source_id':quote.get('source_id',''),'quote':quote.get('evidence','')}])
         # Model observations annotate uncertainty; they cannot authorize an action.
-        uncertain=[o for o in understanding.get('observations',[]) if o['certainty']!='confirmed'
+        uncertain=[o for o in understanding.get('observations',[]) if o['certainty']!='confirmed' and o.get('field')
             and (o.get('resolved_office_id')==office_id if o.get('resolved_office_id') else
                  ((not o['property_ref'] and not multi) or o['property_ref'].casefold()==ref.casefold()))]
         all_uncertain.extend(uncertain)
@@ -148,6 +152,7 @@ def build(app,db,root,account,recipient,message_key,state,understanding,*,extra_
                 'purpose':'clarify' if is_conflict else 'negotiate' if is_negotiation else 'confirm',
                 'required':True})
         for i,item in enumerate(uncertain[:2]):
+            if not item.get('field'):continue
             if not any(a['office']==office_id and a['field']==item['field'] for a in asks):
                 asks.append({'id':'clarify.'+office_id+'.'+str(i),'office':office_id,'property_ref':ref,
                     'field':item['field'],'purpose':'clarify','evidence':item['evidence'],'required':True})

@@ -122,6 +122,10 @@ def test_reviewer_discovers_an_additional_unknown_question_and_regenerates(layer
     def complete(messages):
         if 'UNDERSTANDING stage only' in messages[0]['content']:return semantic(body)
         payload=json.loads(messages[1]['content'])
+        from email_system.semantic_retrieval import RESOLVER
+        if messages[0]['content']==RESOLVER:
+            return {'resolutions':[{'question_id':q['id'],'matches':[],'missing_aspects':[q['text']],
+                'needs_clarification':False} for q in payload['questions']]}
         if messages[0]['content']==pipeline.GENERATOR:return compose_fixture(payload['plan'])
         value=approved(payload['plan'],payload['draft']);reviews[0]+=1
         if reviews[0]==1:value.update(approved=False,missing_question_texts=['insurance coverage'])
